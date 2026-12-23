@@ -1,0 +1,187 @@
+"""模組基底類別：由規格建立模組，並定義引擎呼叫的執行方法。"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from fractions import Fraction
+from types import MappingProxyType
+from typing import Any, ClassVar
+
+import numpy as np
+
+from labcontrol.core.spec import (
+    BlockSpec,
+    ParameterError,
+    PortSpec,
+    SampleTime,
+    Shape,
+    SpecError,
+    check_ports,
+)
+
+Signals = Sequence[Any]
+
+
+def _empty() -> np.ndarray:
+    return np.zeros(0)
+
+
+@dataclass(frozen=True)
+class BlockState:
+    """初始狀態。兩種狀態都存成一維 ``float64`` 陣列；布林以 0 與 1 表示。"""
+
+    continuous: np.ndarray = field(default_factory=_empty)
+    discrete: np.ndarray = field(default_factory=_empty)
+
+    def __post_init__(self) -> None:
+        for name in ("continuous", "discrete"):
+            # 一律複製，避免執行時改到參數或其他模組的資料。
+            value = np.array(getattr(self, name), dtype=np.float64)
+            if value.ndim != 1 or not np.all(np.isfinite(value)):
+                raise SpecError("初始狀態不合規定", fix="使用一維且數值有限的陣列")
+            object.__setattr__(self, name, value)
+
+
+@dataclass(frozen=True)
+class InitContext:
+    """編譯後才知道的資訊。``period`` 只有離散執行時才有值。"""
+
+    input_shapes: tuple[Shape, ...]
+    period: Fraction | None = None
+
+
+class Block:
+    """所有模組的基底。子類別提供 ``spec``，並覆寫需要的方法。
+
+    執行方法的 ``u`` 與回傳的輸出都依埠的順序排列。``outputs`` 收到的 ``u`` 中，
+    非直接饋通的輸入是 None，因為當下還沒有算出它的值。
+
+    ``outputs``、``derivatives``、``zero_crossings`` 會被求解器重複呼叫，不可改變狀態、
+    不可修改傳入的陣列，也不可有其他副作用。
+    """
+
+    spec: ClassVar[BlockSpec]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if "spec" in cls.__dict__ and not isinstance(cls.spec, BlockSpec):
+            raise SpecError(f"類別 {cls.__name__} 的 spec 不是 BlockSpec", fix="改用 BlockSpec 建立")
+
+    def __init__(self, name: str, params: Mapping[str, Any] | None = None) -> None:
+        if not isinstance(getattr(self, "spec", None), BlockSpec):
+            raise SpecError(f"類別 {type(self).__name__} 沒有規格", fix="在類別中定義 spec")
+        self.name = name
+        values = {p.name: p.default for p in self.spec.params}
+        values.update(self._check_params(params or {}))
+        self.params: Mapping[str, Any] = MappingProxyType(values)
+        self.prepare()
+        self.input_ports, self.output_ports, self.sample_time = self._structure()
+
+    # --- 由參數決定的結構，預設與 spec 相同 ---
+
+    def define_inputs(self) -> tuple[PortSpec, ...]:
+        return self.spec.inputs
+
+    def define_outputs(self) -> tuple[PortSpec, ...]:
+        return self.spec.outputs
+
+    def define_sample_time(self) -> SampleTime:
+        return self.spec.sample_time
+
+    def output_shapes(self, input_shapes: tuple[Shape, ...]) -> tuple[Shape, ...]:
+        """由輸入維度決定輸出維度。跟隨輸入的輸出採逐元素運算規則：純量可配合任何維度。"""
+        follow: Shape = ()
+        for port, shape in zip(self.input_ports, input_shapes, strict=True):
+            if port.shape is not None or shape == ():
+                continue
+            if follow not in ((), shape):
+                raise SpecError(
+                    f"輸入維度 {shape} 與其他輸入的 {follow} 不同",
+                    fix="讓各輸入的維度相同，或改用純量",
+                    block=self.name,
+                    port=port.name,
+                )
+            follow = shape
+        return tuple(follow if p.shape is None else p.shape for p in self.output_ports)
+
+    # --- 執行方法 ---
+
+    def prepare(self) -> None:
+        """由參數計算係數並檢查參數組合。建立時與每次調整參數後呼叫，不可更動狀態。"""
+
+    def initialize(self, context: InitContext) -> BlockState:
+        """每次開始模擬時呼叫，回傳初始狀態。"""
+        return BlockState()
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        if self.output_ports:
+            raise self._not_implemented("outputs", "有輸出埠")
+        return ()
+
+    def derivatives(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        if xc.size:
+            raise self._not_implemented("derivatives", "有連續狀態")
+        return xc
+
+    def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        """只在取樣時刻、每個主要時間步呼叫一次，回傳新的離散狀態；不可就地修改 ``xd``。"""
+        if xd.size:
+            raise self._not_implemented("update", "有離散狀態")
+        return xd
+
+    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        return _empty()
+
+    def terminate(self) -> None:
+        """釋放資源；發生例外時也會呼叫。"""
+
+    # --- 執行中調整參數 ---
+
+    def tune(self, changes: Mapping[str, Any]) -> None:
+        """一次套用多個參數；任何一個不合格就全部不套用。由引擎在主要時間步之間呼叫。"""
+        checked = self._check_params(changes)
+        fixed = [p.label for p in self.spec.params if p.name in checked and not p.tunable]
+        if fixed:
+            raise ParameterError(
+                f"參數「{'、'.join(fixed)}」不能在執行中調整", fix="停止模擬後再修改", block=self.name
+            )
+        previous = self.params
+        self.params = MappingProxyType({**previous, **checked})
+        try:
+            self.prepare()
+            if self._structure() != (self.input_ports, self.output_ports, self.sample_time):
+                raise ParameterError(
+                    "這次調整會改變埠、直接饋通或取樣時間",
+                    fix="停止模擬後再修改",
+                    block=self.name,
+                )
+        except Exception:
+            self.params = previous
+            self.prepare()
+            raise
+
+    # --- 內部 ---
+
+    def _structure(self) -> tuple[tuple[PortSpec, ...], tuple[PortSpec, ...], SampleTime]:
+        inputs, outputs = tuple(self.define_inputs()), tuple(self.define_outputs())
+        check_ports(inputs, outputs, self.name)
+        return inputs, outputs, self.define_sample_time()
+
+    def _check_params(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        specs = {p.name: p for p in self.spec.params}
+        unknown = [str(name) for name in params if name not in specs]
+        if unknown:
+            raise ParameterError(
+                f"沒有參數「{'、'.join(unknown)}」",
+                fix=f"可用的參數：{'、'.join(specs) or '（無）'}",
+                block=self.name,
+            )
+        return {name: specs[name].check(value, self.name) for name, value in params.items()}
+
+    def _not_implemented(self, method: str, why: str) -> SpecError:
+        return SpecError(
+            f"{why}，但沒有實作 {method}",
+            fix=f"在類別 {type(self).__name__} 實作 {method}",
+            block=self.name,
+        )

@@ -109,3 +109,17 @@ def test_non_gui_layers_do_not_load_qt_at_runtime():
         "assert not loaded, loaded\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_creating_blocks_does_not_load_pint():
+    # 單位換算只在編輯與檢查時需要；引擎載入模組規格時不應付出載入 pint 的時間。
+    code = (
+        "import sys\n"
+        "from labcontrol.core.block import Block\n"
+        "from labcontrol.core.spec import BlockSpec, ParamSpec\n"
+        "p = ParamSpec('t', '時間', 1.0, unit='s')\n"
+        "spec = BlockSpec('a.b', '甲', '測試', '說明', params=(p,))\n"
+        "type('A', (Block,), {'spec': spec})('甲', {'t': 2})\n"
+        "assert 'pint' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

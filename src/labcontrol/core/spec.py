@@ -1,0 +1,381 @@
+"""模組的靜態規格：埠、參數、取樣時間。編輯器、檢查與存檔只需要這些資料。"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+from fractions import Fraction
+from numbers import Integral, Real
+from types import MappingProxyType
+from typing import Any
+
+import numpy as np
+
+from labcontrol.core.errors import LabControlError
+from labcontrol.core.units import Quantity, UnitError, is_si, si_factor
+
+Shape = tuple[int, ...]
+
+
+class SpecError(LabControlError):
+    """模組開發者寫錯規格或沒有遵守模組介面。"""
+
+
+class ParameterError(LabControlError):
+    """使用者輸入的參數不合規格。"""
+
+
+def _require(condition: bool, reason: str, fix: str, block: str | None = None) -> None:
+    if not condition:
+        raise SpecError(reason, fix=fix, block=block)
+
+
+def _check_name(name: str, label: str) -> None:
+    _require(
+        isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_]*", name) is not None,
+        f"名稱「{name}」不合規定",
+        "使用小寫英文字母開頭，只含小寫英文字母、數字與底線",
+    )
+    _require(bool(label.strip()), f"「{name}」沒有顯示名稱", "填入 label")
+
+
+class SignalKind(Enum):
+    NUMBER = "number"
+    BOOLEAN = "boolean"
+
+
+@dataclass(frozen=True)
+class PortSpec:
+    """一個輸入或輸出埠。
+
+    ``shape`` 為 None 時，輸入可接任何維度，輸出則跟隨輸入。``unit`` 為 None 表示未指定，
+    與無單位的 ``"1"`` 不同。``feedthrough`` 只對輸入有意義：該輸入是否在同一時刻影響輸出。
+    不是必接的輸入，未連接時使用 ``default``。
+    """
+
+    name: str
+    label: str
+    kind: SignalKind = SignalKind.NUMBER
+    shape: Shape | None = ()
+    unit: str | None = None
+    feedthrough: bool = True
+    required: bool = True
+    default: float | bool | None = None
+
+    def __post_init__(self) -> None:
+        _check_name(self.name, self.label)
+        _require(
+            self.shape is None
+            or (
+                isinstance(self.shape, tuple)
+                and len(self.shape) <= 2
+                and all(type(n) is int and n > 0 for n in self.shape)
+            ),
+            f"埠「{self.name}」的維度「{self.shape}」不合規定",
+            "純量用 ()、向量用 (n,)、矩陣用 (m, n)，n 與 m 為正整數",
+        )
+        _require(
+            self.required == (self.default is None),
+            f"埠「{self.name}」的必接設定與預設值不一致",
+            "必接的埠不設 default；非必接的埠必須設 default",
+        )
+        if self.default is not None:
+            boolean = isinstance(self.default, bool)
+            _require(
+                boolean == (self.kind is SignalKind.BOOLEAN)
+                and (boolean or (isinstance(self.default, Real) and math.isfinite(self.default))),
+                f"埠「{self.name}」的預設值與型別不符",
+                "數值埠用有限的數值，布林埠用 True 或 False",
+            )
+        _require(
+            self.kind is SignalKind.NUMBER or self.unit is None,
+            f"布林埠「{self.name}」不能有單位",
+            "移除 unit",
+        )
+
+
+class ParamKind(Enum):
+    REAL = "real"
+    INTEGER = "integer"
+    BOOLEAN = "boolean"
+    TEXT = "text"
+    CHOICE = "choice"
+    ARRAY = "array"
+
+
+_KIND_NAMES = {
+    ParamKind.REAL: "數值",
+    ParamKind.INTEGER: "整數",
+    ParamKind.BOOLEAN: "布林值（True 或 False）",
+    ParamKind.TEXT: "文字",
+    ParamKind.CHOICE: "選項",
+    ParamKind.ARRAY: "數值陣列",
+}
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    """一個參數。預設值與上下限都以 ``unit`` 表示，而 ``unit`` 必須是 SI 單位。
+
+    ``choices`` 是「存檔用的值 → 顯示名稱」。``ndim`` 是陣列允許的維度數。
+    """
+
+    name: str
+    label: str
+    default: Any
+    kind: ParamKind = ParamKind.REAL
+    unit: str | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    exclusive_minimum: bool = False
+    exclusive_maximum: bool = False
+    choices: Mapping[str, str] | None = None
+    ndim: tuple[int, ...] = (1,)
+    tunable: bool = False
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        _check_name(self.name, self.label)
+        where = f"參數「{self.name}」"
+        numeric = self.kind in (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)
+        limits = [x for x in (self.minimum, self.maximum) if x is not None]
+        _require(
+            numeric or (self.unit is None and not limits),
+            f"{where}不是數值，不能有單位或上下限",
+            "移除 unit、minimum 與 maximum",
+        )
+        _require(
+            all(math.isfinite(x) for x in limits) and limits == sorted(limits),
+            f"{where}的上下限不合規定",
+            "下限不可大於上限；沒有限制時用 None",
+        )
+        _require(
+            (self.kind is ParamKind.CHOICE) == bool(self.choices),
+            f"{where}的選項設定不合規定",
+            "選項參數必須列出 choices，其他型別不可設定",
+        )
+        _require(
+            set(self.ndim) <= {0, 1, 2} and bool(self.ndim),
+            f"{where}的維度數不合規定",
+            "ndim 只能包含 0、1、2",
+        )
+        if self.choices:
+            object.__setattr__(self, "choices", MappingProxyType(dict(self.choices)))
+        try:
+            object.__setattr__(self, "default", self.check(self.default))
+        except LabControlError as error:
+            raise SpecError(f"{where}的預設值不合規格：{error.reason}", fix=error.fix) from error
+
+    def check(self, value: Any, block: str | None = None) -> Any:
+        """檢查並回傳計算用的值（SI）；不合規格時丟出指出模組與修正方式的錯誤。"""
+        shown = str(value)
+        factor = 1.0
+        if isinstance(value, Quantity):
+            factor = self._factor(value.unit, block)
+            value = value.value
+
+        if self.kind is ParamKind.BOOLEAN:
+            if not isinstance(value, (bool, np.bool_)):
+                raise self._type_error(shown, block)
+            return bool(value)
+        if self.kind is ParamKind.TEXT:
+            if not isinstance(value, str):
+                raise self._type_error(shown, block)
+            return value
+        if self.kind is ParamKind.CHOICE:
+            assert self.choices is not None
+            if not isinstance(value, str) or value not in self.choices:
+                options = "、".join(f"{key}（{label}）" for key, label in self.choices.items())
+                raise self._error(f"沒有「{shown}」這個選項", f"改用其中一項：{options}", block)
+            return value
+
+        array = self._to_array(value, shown, block)
+        if self.kind is ParamKind.INTEGER:
+            if factor != 1.0:
+                raise self._error("是整數，不能做單位換算", f"直接以「{self.unit or 1}」輸入", block)
+            self._check_range(array, shown, block)
+            return int(value)
+        with np.errstate(over="ignore"):
+            array = array * factor
+        self._check_range(array, shown, block)
+        if self.kind is ParamKind.REAL:
+            return float(array)
+        array = np.array(array, dtype=np.float64)
+        array.flags.writeable = False
+        return array
+
+    def _to_array(self, value: Any, shown: str, block: str | None) -> np.ndarray:
+        if self.kind is not ParamKind.ARRAY:
+            wanted = Integral if self.kind is ParamKind.INTEGER else Real
+            if isinstance(value, bool) or not isinstance(value, wanted):
+                raise self._type_error(shown, block)
+            try:
+                return np.asarray(float(value))
+            except OverflowError:
+                raise self._error("的值超出可計算的範圍", "改用較小的數值", block) from None
+        try:
+            array = np.asarray(value)
+            has_bool = any(
+                isinstance(x, (bool, np.bool_)) for x in np.asarray(value, dtype=object).flat
+            )
+        except ValueError:  # 各列長度不同
+            raise self._error("的各列長度不同", "讓每一列的元素個數相同", block) from None
+        if array.size == 0:
+            raise self._error("是空的", "至少填入一個數值", block)
+        if array.dtype.kind not in "iuf" or has_bool:
+            raise self._type_error(shown, block)
+        if array.ndim not in self.ndim:
+            allowed = "或".join(("純量", "向量", "矩陣")[n] for n in sorted(self.ndim))
+            raise self._error(f"的維度數是 {array.ndim}，不合規格", f"改用{allowed}", block)
+        return array.astype(np.float64)
+
+    def _check_range(self, array: np.ndarray, shown: str, block: str | None) -> None:
+        if not np.all(np.isfinite(array)):
+            raise self._error(f"的值「{shown}」不是有限的數值", "改用有限的數值", block)
+        low, high = self.minimum, self.maximum
+        too_low = low is not None and np.any(array <= low if self.exclusive_minimum else array < low)
+        too_high = high is not None and np.any(
+            array >= high if self.exclusive_maximum else array > high
+        )
+        if too_low or too_high:
+            unit = f" {self.unit}" if self.unit not in (None, "1") else ""
+            rules = []
+            if low is not None:
+                rules.append(f"{'大於' if self.exclusive_minimum else '大於或等於'} {low}{unit}")
+            if high is not None:
+                rules.append(f"{'小於' if self.exclusive_maximum else '小於或等於'} {high}{unit}")
+            raise self._error(f"的值「{shown}」超出範圍", f"輸入{'，且'.join(rules)}的值", block)
+
+    def _factor(self, unit: str, block: str | None) -> float:
+        if self.kind in (ParamKind.BOOLEAN, ParamKind.TEXT, ParamKind.CHOICE):
+            raise self._error(f"不能有單位（收到「{unit}」）", "移除單位", block)
+        try:
+            return si_factor(unit, self.unit)
+        except UnitError as error:
+            raise self._error(f"的單位有誤：{error.reason}", error.fix, block) from error
+
+    def _type_error(self, shown: str, block: str | None) -> ParameterError:
+        name = _KIND_NAMES[self.kind]
+        return self._error(f"的值「{shown}」型別不符", f"改用{name}", block)
+
+    def _error(self, reason: str, fix: str, block: str | None) -> ParameterError:
+        return ParameterError(f"參數「{self.label}」{reason}", fix=fix, block=block)
+
+
+@dataclass(frozen=True)
+class SampleTime:
+    """取樣時間。離散的週期與偏移（秒）以有理數儲存，避免長時間累積浮點誤差。
+
+    請用 ``continuous()``、``inherited()``、``discrete()`` 建立。
+    """
+
+    mode: str
+    period: Fraction | None = None
+    offset: Fraction = Fraction(0)
+
+    def __post_init__(self) -> None:
+        if self.mode == "discrete":
+            valid = self.period is not None and self.period > 0 and 0 <= self.offset < self.period
+            fix = "週期須大於 0，偏移須大於或等於 0 且小於週期"
+        else:
+            valid = (
+                self.mode in ("continuous", "inherited") and self.period is None and not self.offset
+            )
+            fix = "連續與繼承不可設定週期或偏移"
+        if not valid:
+            raise SpecError(
+                f"取樣時間不合規定（{self.mode}，週期 {self.period}，偏移 {self.offset}）", fix=fix
+            )
+
+    @classmethod
+    def continuous(cls) -> SampleTime:
+        return cls("continuous")
+
+    @classmethod
+    def inherited(cls) -> SampleTime:
+        return cls("inherited")
+
+    @classmethod
+    def discrete(
+        cls, period: str | float | Fraction, offset: str | float | Fraction = 0
+    ) -> SampleTime:
+        return cls("discrete", _exact_seconds(period), _exact_seconds(offset))
+
+
+def _exact_seconds(value: str | float | Fraction) -> Fraction:
+    if isinstance(value, float):
+        # 15 位有效數字能還原使用者輸入的十進位值，並去除單位換算的尾差（9 ms → 0.009）。
+        value = format(value, ".15g")
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        return Fraction(value)
+    except (ValueError, TypeError, ZeroDivisionError):
+        raise SpecError(f"「{value}」不是有效的時間", fix="輸入秒數，例如 0.01") from None
+
+
+@dataclass(frozen=True)
+class BlockSpec:
+    """一種模組的完整規格。``type_id`` 寫入模型檔，發布後不可更改。"""
+
+    type_id: str
+    label: str
+    category: str
+    description: str
+    inputs: tuple[PortSpec, ...] = ()
+    outputs: tuple[PortSpec, ...] = ()
+    params: tuple[ParamSpec, ...] = ()
+    sample_time: SampleTime = SampleTime("inherited")
+    version: int = 1
+
+    def __post_init__(self) -> None:
+        part = r"[a-z][a-z0-9_]*"
+        _require(
+            isinstance(self.type_id, str)
+            and re.fullmatch(rf"{part}(\.{part})+", self.type_id) is not None,
+            f"類型代號「{self.type_id}」不合規定",
+            "使用以點分隔的小寫英文名稱，例如 labcontrol.sources.step",
+        )
+        for field in ("label", "category", "description"):
+            _require(
+                bool(getattr(self, field).strip()), f"沒有填寫 {field}", f"填入 {field}", self.type_id
+            )
+        _require(
+            type(self.version) is int and self.version >= 1,
+            "規格版本不合規定",
+            "使用從 1 開始的整數",
+            self.type_id,
+        )
+        check_ports(self.inputs, self.outputs, self.type_id)
+        _check_unique([p.name for p in self.params], "參數", self.type_id)
+
+    def check_units(self) -> None:
+        """確認埠與參數都使用 SI 單位。需要載入 pint，因此只在註冊與測試時呼叫。"""
+        for item in (*self.inputs, *self.outputs, *self.params):
+            if item.unit is None:
+                continue
+            try:
+                valid = is_si(item.unit)
+            except UnitError as error:
+                raise SpecError(
+                    f"「{item.name}」的單位有誤：{error.reason}", fix=error.fix, block=self.type_id
+                ) from error
+            _require(
+                valid,
+                f"「{item.name}」的單位「{item.unit}」不是 SI 單位",
+                "規格一律使用 SI 單位，使用者輸入的其他單位會自動換算",
+                self.type_id,
+            )
+
+
+def _check_unique(names: list[str], what: str, block: str) -> None:
+    repeated = sorted({n for n in names if names.count(n) > 1})
+    _require(not repeated, f"{what}名稱重複：{'、'.join(repeated)}", "改用不同的名稱", block)
+
+
+def check_ports(inputs: tuple[PortSpec, ...], outputs: tuple[PortSpec, ...], block: str) -> None:
+    """輸入與輸出合起來名稱不可重複，錯誤訊息才能只用埠名稱指出位置。"""
+    _check_unique([p.name for p in (*inputs, *outputs)], "埠", block)
