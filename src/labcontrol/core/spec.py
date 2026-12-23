@@ -14,14 +14,23 @@ from typing import Any
 
 import numpy as np
 
-from labcontrol.core.errors import LabControlError
-from labcontrol.core.units import Quantity, UnitError, is_si, si_factor
-
-Shape = tuple[int, ...]
-
-
-class SpecError(LabControlError):
-    """模組開發者寫錯規格或沒有遵守模組介面。"""
+from labcontrol.core.errors import LabControlError, SpecError
+from labcontrol.core.signals import (
+    EnumSpec,
+    Shape,
+    SignalError,
+    SignalKind,
+    describe_shape,
+)
+from labcontrol.core.units import (
+    Conversion,
+    Quantity,
+    Temperature,
+    UnitError,
+    conversion,
+    is_si,
+    is_temperature,
+)
 
 
 class ParameterError(LabControlError):
@@ -42,18 +51,14 @@ def _check_name(name: str, label: str) -> None:
     _require(bool(label.strip()), f"「{name}」沒有顯示名稱", "填入 label")
 
 
-class SignalKind(Enum):
-    NUMBER = "number"
-    BOOLEAN = "boolean"
-
-
 @dataclass(frozen=True)
 class PortSpec:
     """一個輸入或輸出埠。
 
     ``shape`` 為 None 時，輸入可接任何維度，輸出則跟隨輸入。``unit`` 為 None 表示未指定，
     與無單位的 ``"1"`` 不同。``feedthrough`` 只對輸入有意義：該輸入是否在同一時刻影響輸出。
-    不是必接的輸入，未連接時使用 ``default``。
+    不是必接的輸入，未連接時使用 ``default``。列舉埠須提供 ``enum``，預設值填整數值。
+    單位為 K 的埠須以 ``temperature`` 指明是溫度或溫差。
     """
 
     name: str
@@ -64,6 +69,8 @@ class PortSpec:
     feedthrough: bool = True
     required: bool = True
     default: float | bool | None = None
+    enum: EnumSpec | None = None
+    temperature: Temperature | None = None
 
     def __post_init__(self) -> None:
         _check_name(self.name, self.label)
@@ -82,19 +89,81 @@ class PortSpec:
             f"埠「{self.name}」的必接設定與預設值不一致",
             "必接的埠不設 default；非必接的埠必須設 default",
         )
-        if self.default is not None:
-            boolean = isinstance(self.default, bool)
-            _require(
-                boolean == (self.kind is SignalKind.BOOLEAN)
-                and (boolean or (isinstance(self.default, Real) and math.isfinite(self.default))),
-                f"埠「{self.name}」的預設值與型別不符",
-                "數值埠用有限的數值，布林埠用 True 或 False",
-            )
+        _require(
+            (self.kind is SignalKind.ENUM) == isinstance(self.enum, EnumSpec),
+            f"埠「{self.name}」的列舉設定不合規定",
+            "列舉埠必須提供 enum，其他型別不可設定",
+        )
         _require(
             self.kind is SignalKind.NUMBER or self.unit is None,
-            f"布林埠「{self.name}」不能有單位",
+            f"{self.kind.label}埠「{self.name}」不能有單位",
             "移除 unit",
         )
+        _check_temperature(f"埠「{self.name}」", self.unit, self.temperature)
+        if self.default is not None:
+            _require(
+                np.ndim(self.default) == 0,
+                f"埠「{self.name}」的預設值不是純量",
+                "改用單一數值，會套用到所有元素",
+            )
+            try:
+                value = self.check(self.default, ())
+            except SignalError as error:
+                raise SpecError(
+                    f"埠「{self.name}」的預設值不合規格：{error.reason}", fix=error.fix
+                ) from error
+            _require(
+                bool(np.isfinite(value)), f"埠「{self.name}」的預設值不是有限的數值", "改用有限的數值"
+            )
+
+    def check(self, value: Any, shape: Shape | None = None, block: str | None = None) -> Any:
+        """把訊號值轉成標準型別並檢查維度；``shape`` 省略時使用埠本身的維度。
+
+        純量回傳 NumPy 純量，向量與矩陣回傳陣列（可能與傳入的陣列共用記憶體）。
+        數值允許 NaN 與無限大，因為計算結果可能發散，由引擎另行處理。
+        """
+        shape = self.shape if shape is None else shape
+        try:
+            array = np.asarray(value)
+        except ValueError:  # 各列長度不同
+            raise self._signal_error("的各列長度不同", "讓每一列的元素個數相同", block) from None
+        allowed = {SignalKind.NUMBER: "iuf", SignalKind.BOOLEAN: "b", SignalKind.ENUM: "iu"}
+        if array.dtype.kind not in allowed[self.kind]:
+            raise self._signal_error(
+                f"需要{self.kind.label}，收到的值型別不符",
+                f"改接{self.kind.label}訊號，或先用轉換或比較模組處理",
+                block,
+            )
+        if shape is not None and array.shape != shape:
+            raise self._signal_error(
+                f"需要{describe_shape(shape)}，收到{describe_shape(array.shape)}",
+                "讓兩端的維度相同",
+                block,
+            )
+        if self.enum is not None:
+            unknown = sorted({int(x) for x in array.flat} - set(self.enum.members))
+            if unknown:
+                raise self._signal_error(
+                    f"的列舉「{self.enum.name}」沒有 {'、'.join(map(str, unknown))} 這個值",
+                    f"改用其中一項：{self.enum.describe()}",
+                    block,
+                )
+        return array.astype(self.kind.dtype, copy=False)[()]
+
+    def _signal_error(self, reason: str, fix: str, block: str | None) -> SignalError:
+        # 沒有指定模組時無法標示埠的位置，改寫在原因裡。
+        if block is None:
+            return SignalError(f"埠「{self.name}」{reason}", fix=fix)
+        return SignalError(f"訊號{reason}", fix=fix, block=block, port=self.name)
+
+
+def _check_temperature(where: str, unit: str | None, temperature: Temperature | None) -> None:
+    # 單位是否真的是溫度需要 pint 判斷，由 BlockSpec.check_units 檢查。
+    _require(
+        temperature is None or (isinstance(temperature, Temperature) and unit is not None),
+        f"{where}的 temperature 設定不合規定",
+        "使用 Temperature，並把 unit 設為 K；不是溫度時移除 temperature",
+    )
 
 
 class ParamKind(Enum):
@@ -121,6 +190,7 @@ class ParamSpec:
     """一個參數。預設值與上下限都以 ``unit`` 表示，而 ``unit`` 必須是 SI 單位。
 
     ``choices`` 是「存檔用的值 → 顯示名稱」。``ndim`` 是陣列允許的維度數。
+    單位為 K 的參數須以 ``temperature`` 指明是溫度或溫差；溫度沒有設定下限時，下限為 0 K。
     """
 
     name: str
@@ -136,11 +206,15 @@ class ParamSpec:
     ndim: tuple[int, ...] = (1,)
     tunable: bool = False
     description: str = ""
+    temperature: Temperature | None = None
 
     def __post_init__(self) -> None:
         _check_name(self.name, self.label)
         where = f"參數「{self.name}」"
         numeric = self.kind in (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)
+        _check_temperature(where, self.unit, self.temperature)
+        if self.temperature is Temperature.ABSOLUTE and self.minimum is None:
+            object.__setattr__(self, "minimum", 0.0)
         limits = [x for x in (self.minimum, self.maximum) if x is not None]
         _require(
             numeric or (self.unit is None and not limits),
@@ -172,9 +246,9 @@ class ParamSpec:
     def check(self, value: Any, block: str | None = None) -> Any:
         """檢查並回傳計算用的值（SI）；不合規格時丟出指出模組與修正方式的錯誤。"""
         shown = str(value)
-        factor = 1.0
+        convert = Conversion(1.0)
         if isinstance(value, Quantity):
-            factor = self._factor(value.unit, block)
+            convert = self._conversion(value.unit, block)
             value = value.value
 
         if self.kind is ParamKind.BOOLEAN:
@@ -194,12 +268,12 @@ class ParamSpec:
 
         array = self._to_array(value, shown, block)
         if self.kind is ParamKind.INTEGER:
-            if factor != 1.0:
+            if convert != Conversion(1.0):
                 raise self._error("是整數，不能做單位換算", f"直接以「{self.unit or 1}」輸入", block)
             self._check_range(array, shown, block)
             return int(value)
         with np.errstate(over="ignore"):
-            array = array * factor
+            array = np.asarray(convert.apply(array))
         self._check_range(array, shown, block)
         if self.kind is ParamKind.REAL:
             return float(array)
@@ -249,11 +323,11 @@ class ParamSpec:
                 rules.append(f"{'小於' if self.exclusive_maximum else '小於或等於'} {high}{unit}")
             raise self._error(f"的值「{shown}」超出範圍", f"輸入{'，且'.join(rules)}的值", block)
 
-    def _factor(self, unit: str, block: str | None) -> float:
+    def _conversion(self, unit: str, block: str | None) -> Conversion:
         if self.kind in (ParamKind.BOOLEAN, ParamKind.TEXT, ParamKind.CHOICE):
             raise self._error(f"不能有單位（收到「{unit}」）", "移除單位", block)
         try:
-            return si_factor(unit, self.unit)
+            return conversion(unit, self.unit, self.temperature)
         except UnitError as error:
             raise self._error(f"的單位有誤：{error.reason}", error.fix, block) from error
 
@@ -359,6 +433,7 @@ class BlockSpec:
                 continue
             try:
                 valid = is_si(item.unit)
+                thermal = is_temperature(item.unit)
             except UnitError as error:
                 raise SpecError(
                     f"「{item.name}」的單位有誤：{error.reason}", fix=error.fix, block=self.type_id
@@ -367,6 +442,12 @@ class BlockSpec:
                 valid,
                 f"「{item.name}」的單位「{item.unit}」不是 SI 單位",
                 "規格一律使用 SI 單位，使用者輸入的其他單位會自動換算",
+                self.type_id,
+            )
+            _require(
+                thermal == (item.temperature is not None),
+                f"「{item.name}」的單位「{item.unit}」與 temperature 設定不一致",
+                "單位是 K 時指明溫度或溫差；其他單位移除 temperature",
                 self.type_id,
             )
 

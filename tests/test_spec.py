@@ -3,6 +3,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
+from labcontrol.core.signals import SignalKind
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -10,10 +11,9 @@ from labcontrol.core.spec import (
     ParamSpec,
     PortSpec,
     SampleTime,
-    SignalKind,
     SpecError,
 )
-from labcontrol.core.units import Quantity
+from labcontrol.core.units import Quantity, Temperature
 
 PERIOD = ParamSpec("period", "週期", 0.1, unit="s", minimum=0, exclusive_minimum=True, maximum=10)
 COUNT = ParamSpec("count", "次數", 3, ParamKind.INTEGER, minimum=1, maximum=5)
@@ -139,6 +139,46 @@ def test_specs_must_use_si_units():
         spec = BlockSpec("a.b", "甲", "測試", "說明", (PortSpec("u", "輸入", unit=unit),))
         with pytest.raises(SpecError, match=unit):
             spec.check_units()
+
+
+AMBIENT = ParamSpec("ambient", "環境溫度", 293.15, unit="K", temperature=Temperature.ABSOLUTE)
+RISE = ParamSpec("rise", "溫升", 10.0, unit="K", temperature=Temperature.DIFFERENCE)
+
+
+def test_temperature_and_difference_parameters_convert_differently():
+    assert AMBIENT.check(Quantity(25, "degC")) == pytest.approx(298.15, rel=1e-14)
+    assert RISE.check(Quantity(25, "degC")) == 25.0
+    assert RISE.check(Quantity(-5, "degC")) == -5.0
+    assert AMBIENT.check(Quantity(-459.67, "degF")) == 0.0
+    points = ParamSpec(
+        "points", "溫度點", [300.0], ParamKind.ARRAY, unit="K", temperature=Temperature.ABSOLUTE
+    )
+    np.testing.assert_allclose(points.check(Quantity([0, 100], "degC")), [273.15, 373.15])
+
+
+@pytest.mark.parametrize(
+    ("spec", "value", "clue"),
+    [
+        (AMBIENT, Quantity(-300, "degC"), "大於或等於 0"),
+        (AMBIENT, Quantity(5, "delta_degC"), "是溫差"),
+        (ParamSpec("x", "溫度", 1.0, unit="K"), Quantity(5, "degC"), "溫度還是溫差"),
+        (ParamSpec("x", "溫度", 1, ParamKind.INTEGER, "K"), Quantity(5, "degF"), "單位有誤"),
+    ],
+)
+def test_wrong_temperatures_are_rejected(spec, value, clue):
+    with pytest.raises(ParameterError, match=clue):
+        spec.check(value, "加熱器")
+
+
+def test_kelvin_must_state_temperature_or_difference():
+    port = PortSpec("t", "溫度", unit="K", temperature=Temperature.ABSOLUTE)
+    BlockSpec("a.b", "甲", "測試", "說明", (port,), params=(AMBIENT, RISE)).check_units()
+    for unit, temperature in (("K", None), ("s", Temperature.ABSOLUTE)):
+        wrong = PortSpec("t", "溫度", unit=unit, temperature=temperature)
+        with pytest.raises(SpecError, match="temperature"):
+            BlockSpec("a.b", "甲", "測試", "說明", (wrong,)).check_units()
+    with pytest.raises(SpecError, match="temperature"):
+        PortSpec("t", "溫度", temperature=Temperature.ABSOLUTE)
 
 
 def test_sample_time_keeps_exact_decimal():

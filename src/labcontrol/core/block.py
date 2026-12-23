@@ -10,12 +10,12 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from labcontrol.core.signals import Shape, describe_shape
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
     PortSpec,
     SampleTime,
-    Shape,
     SpecError,
     check_ports,
 )
@@ -97,7 +97,7 @@ class Block:
                 continue
             if follow not in ((), shape):
                 raise SpecError(
-                    f"輸入維度 {shape} 與其他輸入的 {follow} 不同",
+                    f"輸入是{describe_shape(shape)}，與其他輸入的{describe_shape(follow)}不同",
                     fix="讓各輸入的維度相同，或改用純量",
                     block=self.name,
                     port=port.name,

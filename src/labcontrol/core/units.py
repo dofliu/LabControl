@@ -1,12 +1,14 @@
 """單位換算。pint 只在編輯與檢查時使用，並延後到第一次換算才載入。
 
-目前只支援純倍率換算；攝氏等有零點偏移的單位與分貝由 M0-3 處理，在那之前一律拒絕。
+支援倍率換算，以及溫度的零點偏移。分貝等對數單位一律拒絕。
 """
 
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass
+from enum import Enum
 from functools import lru_cache
 from typing import Any
 
@@ -14,10 +16,18 @@ from labcontrol.core.errors import LabControlError
 
 _ANGLE = re.compile(r"radian|degree(?!_)|turn|revolution|grade|arcminute|arcsecond")
 _CYCLE = re.compile(r"hertz")
+_EPSILON = sys.float_info.epsilon
 
 
 class UnitError(LabControlError):
     """單位無法辨識，或與需要的單位不相容。"""
+
+
+class Temperature(Enum):
+    """以 K 為單位的量是溫度還是溫差，兩者由 °C 換算的方式不同。"""
+
+    ABSOLUTE = "absolute"
+    DIFFERENCE = "difference"
 
 
 @dataclass(frozen=True)
@@ -42,44 +52,110 @@ def _parse(unit: str) -> Any:
     if not isinstance(unit, str) or not unit.strip():
         raise UnitError("單位是空白的", fix="填入單位；沒有單位時填 1")
     try:
-        return _registry().parse_units(unit)
+        # pint 不認得單一字元的 ℃ 與 ℉。
+        return _registry().parse_units(unit.replace("℃", "°C").replace("℉", "°F"))
     except Exception as error:  # pint 對不同的錯誤寫法會丟出多種例外，包含 tokenize 的例外
         raise UnitError(
             f"無法辨識單位「{unit}」", fix="確認單位的拼法與大小寫，例如 ms、rad/s、N*m"
         ) from error
 
 
+@dataclass(frozen=True)
+class Conversion:
+    """單位換算：目標值 = 原值 × ``factor`` ＋ ``offset``。"""
+
+    factor: float
+    offset: float = 0.0
+
+    def apply(self, value: Any) -> Any:
+        """由原單位換算為目標單位；接受純量或 NumPy 陣列。"""
+        return self._clean(value * self.factor + self.offset, self.offset)
+
+    def invert(self, value: Any) -> Any:
+        """由目標單位換回原單位，供顯示使用。"""
+        return self._clean((value - self.offset) / self.factor, self.offset / self.factor)
+
+    @staticmethod
+    def _clean(result: Any, offset: float) -> Any:
+        # 與偏移量幾乎相消時只剩捨入誤差；不歸零的話，-459.67 °F 可能變成略低於 0 K 而被拒絕。
+        if offset == 0.0:
+            return result
+        return result * (abs(result) > 4 * _EPSILON * abs(offset))
+
+
 @lru_cache(maxsize=1024)
-def si_factor(unit: str, target: str | None = None) -> float:
-    """回傳 ``unit`` 換算為 ``target`` 要乘上的倍率；``target`` 為 None 時換算為 SI 基本單位。"""
+def conversion(
+    unit: str, target: str | None = None, temperature: Temperature | None = None
+) -> Conversion:
+    """回傳 ``unit`` 換算為 ``target`` 的方式；``target`` 為 None 時換算為 SI 基本單位。
+
+    ``temperature`` 指明換算的量是溫度或溫差。25 °C 的溫度是 298.15 K，溫差則是 25 K。
+    沒有指明時，°C 與 °F 一律拒絕，不自行猜測。
+    """
     source = _parse(unit)
-    ureg = _registry()
     destination = None if target is None else _parse(target)
-    if destination is not None:
-        # pint 把弧度視為 1，會讓 1 Hz 變成 1 rad/s（正確為 2π rad/s），因此不自動互換。
-        for a, b in ((source, destination), (destination, source)):
-            if _CYCLE.search(str(a)) and _ANGLE.search(str(b)):
-                raise UnitError(
-                    f"「{unit}」與「{target}」不能自動互換：頻率與角速度相差 2π",
-                    fix=f"自行換算後，以「{target}」輸入",
-                )
+    _reject_frequency_mixup(unit, source, target, destination)
+    source_factor, source_offset = _to_base(unit, source, temperature)
+    if destination is None:
+        return Conversion(source_factor, source_offset)
+    if source.dimensionality != destination.dimensionality:
+        raise UnitError(
+            f"單位「{unit}」不能換算為「{target}」", fix=f"改用與「{target}」同類的單位"
+        )
+    target_factor, target_offset = _to_base(str(target), destination, temperature)
+    return Conversion(
+        source_factor / target_factor, (source_offset - target_offset) / target_factor
+    )
+
+
+def _reject_frequency_mixup(unit: str, source: Any, target: str | None, destination: Any) -> None:
+    """pint 把弧度視為 1，會讓 1 Hz 變成 1 rad/s（正確為 2π rad/s），因此不自動互換。"""
+    if destination is None:
+        return
+    for a, b in ((source, destination), (destination, source)):
+        if _CYCLE.search(str(a)) and _ANGLE.search(str(b)):
+            raise UnitError(
+                f"「{unit}」與「{target}」不能自動互換：頻率與角速度相差 2π",
+                fix=f"自行換算後，以「{target}」輸入",
+            )
+
+
+def _to_base(unit: str, parsed: Any, temperature: Temperature | None) -> tuple[float, float]:
+    """回傳換算為 SI 基本單位的倍率與偏移。"""
+    ureg = _registry()
     try:
-        zero, one = (
-            float((q.to_base_units() if destination is None else q.to(destination)).magnitude)
-            for q in (ureg.Quantity(0.0, source), ureg.Quantity(1.0, source))
-        )
-    except Exception as error:
+        zero, one = (float(ureg.Quantity(x, parsed).to_base_units().magnitude) for x in (0.0, 1.0))
+    except Exception as error:  # 分貝與其他單位相乘時，不同版本的 pint 丟出不同例外
+        raise UnitError(f"單位「{unit}」不能換算為 SI 單位", fix="改用可直接相乘換算的單位") from error
+    thermal = _is_temperature(parsed)
+    if zero == 0.0:
+        if thermal and temperature is Temperature.ABSOLUTE and "delta_" in str(parsed):
+            raise UnitError(f"「{unit}」是溫差，這裡需要溫度", fix="改用 K、degC 或 degF")
+        return one, 0.0
+    if not thermal:
         raise UnitError(
-            f"單位「{unit}」不能換算為「{target or 'SI 單位'}」",
-            fix=f"改用與「{target}」同類的單位" if target else "改用可直接相乘換算的單位",
-        ) from error
-    if zero != 0.0:
-        raise UnitError(
-            f"目前不支援「{unit}」：它不能只用倍率換算", fix="改用 SI 單位，例如溫度用 K"
+            f"不支援對數單位「{unit}」：不能只用倍率換算，且振幅與功率的算法不同",
+            fix="改輸入倍率，例如 20 dB 的振幅倍率是 10、功率倍率是 100",
         )
-    return one
+    if temperature is None:
+        raise UnitError(
+            f"無法判斷「{unit}」是溫度還是溫差", fix="溫度改用 K 輸入，溫差改用 delta_degC 輸入"
+        )
+    # 倍率取自溫差單位；用兩個溫度相減會損失有效位數。
+    factor = float(ureg.Quantity(1.0, f"delta_{parsed}").to_base_units().magnitude)
+    return factor, zero if temperature is Temperature.ABSOLUTE else 0.0
 
 
 def is_si(unit: str) -> bool:
-    """單位是否不需倍率就等於 SI，計算迴圈使用的單位都必須如此。"""
-    return abs(si_factor(unit) - 1.0) < 1e-12
+    """單位是否不需換算就等於 SI，計算迴圈使用的單位都必須如此。"""
+    si = conversion(unit, temperature=Temperature.ABSOLUTE if is_temperature(unit) else None)
+    return abs(si.factor - 1.0) < 1e-12 and si.offset == 0.0
+
+
+def is_temperature(unit: str) -> bool:
+    """是否為單純的溫度或溫差單位；K/W 等複合單位不算。"""
+    return _is_temperature(_parse(unit))
+
+
+def _is_temperature(parsed: Any) -> bool:
+    return dict(parsed.dimensionality) == {"[temperature]": 1}

@@ -39,3 +39,7 @@ class LabControlError(Exception):
 
 class MissingDependencyError(LabControlError):
     """缺少選用套件；只影響需要它的功能。"""
+
+
+class SpecError(LabControlError):
+    """模組開發者寫錯規格或沒有遵守模組介面。"""
