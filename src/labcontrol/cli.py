@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import importlib.metadata
+import io
 import platform
 import sys
 from collections.abc import Sequence
@@ -58,6 +60,14 @@ def _run_gui() -> int:
             f"沒有安裝圖形介面套件：{'、'.join(absent)}",
             fix="在專案目錄執行 pip install -e .[gui]",
         )
+    try:
+        importlib.import_module("PySide6.QtWidgets")
+        importlib.import_module("pyqtgraph")
+    except ImportError as error:  # 套件已安裝，但缺少系統程式庫或檔案損壞
+        raise MissingDependencyError(
+            f"圖形介面套件無法載入：{error}",
+            fix="Linux 依 docs/USER_GUIDE.md 的「常見問題」安裝系統程式庫；其他情形重新安裝 PySide6 與 pyqtgraph",
+        ) from error
     from labcontrol.gui.app import run
 
     return run()
@@ -72,7 +82,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _tolerate_encoding() -> None:
+    """輸出導向檔案時，Windows 可能使用不支援中文的編碼；改以跳脫字元輸出，不讓程式中斷。"""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _tolerate_encoding()
     args = build_parser().parse_args(argv)
     try:
         return _show_info() if args.command == "info" else _run_gui()

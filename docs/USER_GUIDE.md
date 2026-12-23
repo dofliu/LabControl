@@ -77,8 +77,9 @@ py-modules = ["my_blocks"]
 | 情形 | 處理方式 |
 |---|---|
 | 顯示「沒有安裝圖形介面套件」 | 在專案目錄執行 `pip install -e ".[gui]"` |
-| Linux 顯示找不到 `libEGL.so.1` | Ubuntu 執行 `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1` |
+| Linux 顯示「圖形介面套件無法載入」，原因是找不到 `libEGL.so.1` | Ubuntu 執行 `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1` |
 | `labcontrol info` 顯示 `[停用]` | 依該行下方的「修正方式」處理；不需要該外掛時以 `pip uninstall` 移除 |
+| 將輸出存成檔案後，中文變成 `\u5167` 這類代碼 | 系統編碼不支援中文；先設定環境變數 `PYTHONUTF8=1` 再執行 |
 
 ## 硬體安全
 

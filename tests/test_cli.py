@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 
@@ -39,3 +40,27 @@ def test_module_entry_point():
         [sys.executable, "-m", "labcontrol", "--version"], capture_output=True, text=True, check=True
     )
     assert __version__ in result.stdout
+
+
+@pytest.mark.parametrize("arguments", [["info"], ["--help"]])
+def test_output_survives_encoding_without_chinese(arguments):
+    # 英文版 Windows 將輸出導向檔案時，預設編碼是 cp1252。
+    result = subprocess.run(
+        [sys.executable, "-m", "labcontrol", *arguments],
+        capture_output=True,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert b"LabControl" in result.stdout
+
+
+def test_broken_gui_package_is_explained(monkeypatch, capsys):
+    def fail(name):
+        raise ImportError("libEGL.so.1: cannot open shared object file")
+
+    monkeypatch.setattr(cli, "_package_version", lambda name: "1")
+    monkeypatch.setattr(cli.importlib, "import_module", fail)
+    assert cli.main(["gui"]) == 2
+    message = capsys.readouterr().err
+    assert "libEGL.so.1" in message
+    assert "修正方式" in message

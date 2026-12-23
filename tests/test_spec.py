@@ -201,3 +201,17 @@ def test_invalid_sample_times_are_rejected(arguments):
 def test_period_is_only_for_discrete():
     with pytest.raises(SpecError):
         SampleTime("continuous", Fraction(1))
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        lambda: PortSpec("u", "輸入", kind="number"),
+        lambda: ParamSpec("k", "增益", 1.0, kind="real"),
+        lambda: SampleTime("discrete", 0.1),
+        lambda: BlockSpec("a.b", "甲", "測試", "說明", sample_time=0.1),
+    ],
+)
+def test_wrong_types_in_spec_are_rejected(create):
+    with pytest.raises(SpecError, match="型別不符"):
+        create()

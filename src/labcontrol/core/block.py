@@ -10,7 +10,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from labcontrol.core.signals import Shape, describe_shape
+from labcontrol.core.signals import Shape, SignalError, describe_shape
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -96,7 +96,7 @@ class Block:
             if port.shape is not None or shape == ():
                 continue
             if follow not in ((), shape):
-                raise SpecError(
+                raise SignalError(
                     f"輸入是{describe_shape(shape)}，與其他輸入的{describe_shape(follow)}不同",
                     fix="讓各輸入的維度相同，或改用純量",
                     block=self.name,
@@ -125,10 +125,21 @@ class Block:
         return xc
 
     def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        """只在取樣時刻、每個主要時間步呼叫一次，回傳新的離散狀態；不可就地修改 ``xd``。"""
+        """在每個取樣時刻呼叫一次，回傳新的離散狀態；不可就地修改 ``xd``。
+
+        連續模組也可以有離散狀態（例如記住前一次的輸入），每個主要時間步都算取樣時刻。
+        """
         if xd.size:
             raise self._not_implemented("update", "有離散狀態")
         return xd
+
+    def reset(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        """回傳重設後的連續狀態，供彈跳、外部重設等狀態跳變使用；預設不變。
+
+        每個主要時間步與 ``update`` 同時呼叫一次，兩者收到的都是更新前的狀態。
+        不可就地修改 ``xc``。
+        """
+        return xc
 
     def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
         return _empty()

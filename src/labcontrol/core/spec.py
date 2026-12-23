@@ -51,6 +51,15 @@ def _check_name(name: str, label: str) -> None:
     _require(bool(label.strip()), f"「{name}」沒有顯示名稱", "填入 label")
 
 
+def _check_type(where: str, value: object, wanted: type, block: str | None = None) -> None:
+    _require(
+        isinstance(value, wanted),
+        f"{where}「{value}」型別不符",
+        f"改用 {wanted.__name__}",
+        block,
+    )
+
+
 @dataclass(frozen=True)
 class PortSpec:
     """一個輸入或輸出埠。
@@ -74,6 +83,7 @@ class PortSpec:
 
     def __post_init__(self) -> None:
         _check_name(self.name, self.label)
+        _check_type(f"埠「{self.name}」的 kind", self.kind, SignalKind)
         _require(
             self.shape is None
             or (
@@ -211,6 +221,7 @@ class ParamSpec:
     def __post_init__(self) -> None:
         _check_name(self.name, self.label)
         where = f"參數「{self.name}」"
+        _check_type(f"{where}的 kind", self.kind, ParamKind)
         numeric = self.kind in (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)
         _check_temperature(where, self.unit, self.temperature)
         if self.temperature is Temperature.ABSOLUTE and self.minimum is None:
@@ -352,6 +363,8 @@ class SampleTime:
 
     def __post_init__(self) -> None:
         if self.mode == "discrete":
+            for value in (self.period, self.offset):
+                _check_type("取樣時間", value, Fraction)
             valid = self.period is not None and self.period > 0 and 0 <= self.offset < self.period
             fix = "週期須大於 0，偏移須大於或等於 0 且小於週期"
         else:
@@ -423,6 +436,7 @@ class BlockSpec:
             "使用從 1 開始的整數",
             self.type_id,
         )
+        _check_type("取樣時間", self.sample_time, SampleTime, self.type_id)
         check_ports(self.inputs, self.outputs, self.type_id)
         _check_unique([p.name for p in self.params], "參數", self.type_id)
 

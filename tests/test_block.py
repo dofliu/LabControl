@@ -9,6 +9,7 @@ from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
 
 from labcontrol.core.block import Block, BlockState, InitContext
+from labcontrol.core.signals import SignalError
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -150,6 +151,74 @@ def test_discrete_lifecycle_matches_difference_equation():
     assert block.closed
 
 
+class BouncingBall(Block):
+    """自由落體與彈跳：觸地時速度反向並乘上恢復係數；離散狀態記錄彈跳次數。"""
+
+    spec = BlockSpec(
+        "test.ball",
+        "彈跳球",
+        "測試",
+        "連續狀態跳變",
+        outputs=(PortSpec("h", "高度", unit="m"), PortSpec("n", "次數")),
+        params=(ParamSpec("e", "恢復係數", 0.5, minimum=0, maximum=1),),
+        sample_time=SampleTime.continuous(),
+    )
+
+    def initialize(self, context):
+        return BlockState([1.0, 0.0], [0.0])
+
+    def outputs(self, t, u, xc, xd):
+        return (xc[0], xd[0])
+
+    def derivatives(self, t, u, xc, xd):
+        return np.array([xc[1], -9.81])
+
+    def zero_crossings(self, t, u, xc, xd):
+        return xc[:1]
+
+    def _landed(self, xc):
+        return xc[0] <= 1e-9 and xc[1] < 0
+
+    def reset(self, t, u, xc, xd):
+        return np.array([0.0, -self.params["e"] * xc[1]]) if self._landed(xc) else xc
+
+    def update(self, t, u, xc, xd):
+        return xd + self._landed(xc)
+
+
+def test_reset_supports_state_jumps():
+    block = BouncingBall("球")
+    state = block.initialize(InitContext(()))
+    xc, xd, t, hits = state.continuous, state.discrete, 0.0, []
+
+    def event(t, x):
+        return block.zero_crossings(t, (), x, xd)[0]
+
+    event.terminal, event.direction = True, -1
+    for _ in range(3):
+        solution = solve_ivp(
+            lambda t, x: block.derivatives(t, (), x, xd),
+            (t, t + 2),
+            xc,
+            events=event,
+            rtol=1e-10,
+            atol=1e-12,
+        )
+        t, end = solution.t[-1], solution.y[:, -1]
+        xc, xd = block.reset(t, (), end, xd), block.update(t, (), end, xd)
+        hits.append(t)
+    # 解析解：第一次落地 T = sqrt(2h/g)，之後每次滯空 2T·e^k；e = 0.5 時為 T、2T、2.5T。
+    # 求解器相對誤差 1e-10，累積後保守取 1e-8。
+    first = math.sqrt(2 / 9.81)
+    np.testing.assert_allclose(hits, [first, 2 * first, 2.5 * first], atol=1e-8)
+    assert block.outputs(t, (), xc, xd) == (0.0, 3.0)
+
+
+def test_reset_keeps_state_by_default():
+    xc = np.array([1.0])
+    assert Lag("甲").reset(0, (1.0,), xc, np.zeros(0)) is xc
+
+
 def test_feedthrough_depends_on_parameters():
     assert Lag("甲", {"direct": 1.0}).input_ports[0].feedthrough
 
@@ -216,7 +285,7 @@ def test_output_shape_follows_inputs(shapes, expected):
 
 
 def test_mismatched_shapes_name_the_port():
-    with pytest.raises(SpecError) as caught:
+    with pytest.raises(SignalError) as caught:
         Sum("和").output_shapes(((3,), (2,)))
     assert (caught.value.block, caught.value.port) == ("和", "b")
 
