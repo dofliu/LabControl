@@ -354,7 +354,8 @@ class ParamSpec:
 class SampleTime:
     """取樣時間。離散的週期與偏移（秒）以有理數儲存，避免長時間累積浮點誤差。
 
-    請用 ``continuous()``、``inherited()``、``discrete()`` 建立。
+    請用 ``continuous()``、``inherited()``、``discrete()``、``constant()`` 建立。
+    常值只給沒有輸入、輸出不隨時間改變的模組使用，下游推導繼承的取樣時間時會忽略它。
     """
 
     mode: str
@@ -369,9 +370,11 @@ class SampleTime:
             fix = "週期須大於 0，偏移須大於或等於 0 且小於週期"
         else:
             valid = (
-                self.mode in ("continuous", "inherited") and self.period is None and not self.offset
+                self.mode in ("continuous", "inherited", "constant")
+                and self.period is None
+                and not self.offset
             )
-            fix = "連續與繼承不可設定週期或偏移"
+            fix = "連續、繼承與常值不可設定週期或偏移"
         if not valid:
             raise SpecError(
                 f"取樣時間不合規定（{self.mode}，週期 {self.period}，偏移 {self.offset}）", fix=fix
@@ -384,6 +387,10 @@ class SampleTime:
     @classmethod
     def inherited(cls) -> SampleTime:
         return cls("inherited")
+
+    @classmethod
+    def constant(cls) -> SampleTime:
+        return cls("constant")
 
     @classmethod
     def discrete(

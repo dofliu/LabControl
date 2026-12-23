@@ -177,7 +177,12 @@ class Block:
     def _structure(self) -> tuple[tuple[PortSpec, ...], tuple[PortSpec, ...], SampleTime]:
         inputs, outputs = tuple(self.define_inputs()), tuple(self.define_outputs())
         check_ports(inputs, outputs, self.name)
-        return inputs, outputs, self.define_sample_time()
+        sample_time = self.define_sample_time()
+        if sample_time.mode == "constant" and inputs:
+            raise SpecError(
+                "取樣時間是常值，但有輸入埠", fix="改用繼承，常值只給沒有輸入的模組使用", block=self.name
+            )
+        return inputs, outputs, sample_time
 
     def _check_params(self, params: Mapping[str, Any]) -> dict[str, Any]:
         specs = {p.name: p for p in self.spec.params}
