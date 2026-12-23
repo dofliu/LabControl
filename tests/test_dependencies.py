@@ -1,0 +1,111 @@
+"""檢查藍圖第 3 節的相依方向：只能由上往下。"""
+
+from __future__ import annotations
+
+import ast
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import labcontrol
+
+ROOT = Path(labcontrol.__file__).parent
+# 由下往上；每一層只能使用自己與排在前面的層。
+LAYERS = ("core", "io", "analysis", "blocks", "engine", "apps", "gui")
+GUI_ONLY = {"PySide6", "shiboken6", "pyqtgraph"}
+
+
+def imported_modules(source: str, package: str) -> set[str]:
+    """列出原始碼 import 的完整模組名稱；相對 import 以 package 還原。"""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = package.split(".")
+                parent = ".".join(parts[: len(parts) - node.level + 1])
+                base = f"{parent}.{base}" if base else parent
+            found.add(base)
+            found.update(f"{base}.{alias.name}" for alias in node.names)
+    return found
+
+
+def violations(source: str, package: str) -> list[str]:
+    layer = package.split(".")[1]
+    allowed = LAYERS[: LAYERS.index(layer) + 1]
+    bad = []
+    for name in sorted(imported_modules(source, package)):
+        parts = name.split(".")
+        if parts[0] in GUI_ONLY and layer != "gui":
+            bad.append(name)
+        elif parts[0] == "labcontrol" and len(parts) > 1:
+            # 分層以外只允許套件本身的屬性，例如 __version__。
+            if parts[1] not in allowed and parts[1] != "__version__":
+                bad.append(name)
+    return bad
+
+
+def test_every_package_is_a_known_layer():
+    packages = {p.parent.name for p in ROOT.glob("*/__init__.py")}
+    assert packages == set(LAYERS)
+
+
+@pytest.mark.parametrize("layer", LAYERS)
+def test_layer_only_depends_downwards(layer):
+    bad = {}
+    for path in (ROOT / layer).rglob("*.py"):
+        package = ".".join(("labcontrol", *path.parent.relative_to(ROOT).parts))
+        found = violations(path.read_text(encoding="utf-8"), package)
+        if found:
+            bad[str(path.relative_to(ROOT))] = found
+    assert not bad
+
+
+@pytest.mark.parametrize(
+    ("source", "package"),
+    [
+        ("import labcontrol.gui.app", "labcontrol.core"),
+        ("from labcontrol import gui", "labcontrol.engine"),
+        ("from ..gui import app", "labcontrol.blocks"),
+        ("from ... import engine", "labcontrol.blocks.sources"),
+        ("def f():\n    import PySide6.QtCore", "labcontrol.io"),
+        ("import labcontrol.cli", "labcontrol.apps"),
+    ],
+)
+def test_checker_detects_violations(source, package):
+    assert violations(source, package)
+
+
+@pytest.mark.parametrize(
+    ("source", "package"),
+    [
+        ("from labcontrol.core import errors", "labcontrol.blocks"),
+        ("from ..core import errors", "labcontrol.io"),
+        ("from labcontrol import __version__", "labcontrol.core"),
+        ("import PySide6", "labcontrol.gui"),
+    ],
+)
+def test_checker_accepts_valid_imports(source, package):
+    assert not violations(source, package)
+
+
+def test_non_gui_layers_do_not_load_qt_at_runtime():
+    # 逐一列出檔案，不用 pkgutil.walk_packages：它會自行載入 gui 套件。
+    modules = ["labcontrol.cli"]
+    for layer in LAYERS:
+        if layer != "gui":
+            for path in (ROOT / layer).rglob("*.py"):
+                parts = path.relative_to(ROOT).with_suffix("").parts
+                modules.append(".".join(("labcontrol", *parts)).removesuffix(".__init__"))
+    code = (
+        "import importlib, sys\n"
+        f"for name in {modules!r}:\n"
+        "    importlib.import_module(name)\n"
+        "loaded = {'PySide6', 'pyqtgraph', 'labcontrol.gui'} & set(sys.modules)\n"
+        "assert not loaded, loaded\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

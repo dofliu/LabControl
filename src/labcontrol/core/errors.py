@@ -1,0 +1,41 @@
+"""使用者看得懂的錯誤：哪個模組、哪個埠、什麼原因、如何修正。"""
+
+from __future__ import annotations
+
+
+class LabControlError(Exception):
+    """所有可預期錯誤的基底。
+
+    ``reason`` 與 ``fix`` 以繁體中文撰寫，介面直接顯示，因此兩者都必填。
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        fix: str,
+        block: str | None = None,
+        port: str | None = None,
+    ) -> None:
+        if not reason.strip() or not fix.strip():
+            raise ValueError("錯誤必須同時說明原因與修正方式")
+        if port is not None and block is None:
+            raise ValueError("指定埠時必須同時指定模組")
+        self.reason = reason
+        self.fix = fix
+        self.block = block
+        self.port = port
+        super().__init__(reason)
+
+    def __str__(self) -> str:
+        where = ""
+        if self.block is not None:
+            where = f"模組「{self.block}」"
+            if self.port is not None:
+                where += f"的埠「{self.port}」"
+            where += "："
+        return f"{where}{self.reason}\n修正方式：{self.fix}"
+
+
+class MissingDependencyError(LabControlError):
+    """缺少選用套件；只影響需要它的功能。"""

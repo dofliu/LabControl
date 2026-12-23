@@ -1,0 +1,46 @@
+# LabControl
+
+用於科學運算、模型建立、控制系統設計與計算模擬的 Python 桌面軟體。目標是用同一個模型走完：建模 → 模擬分析 → 控制設計 → 接硬體執行 → 實測比對。
+
+> **目前版本 0.0.1，只有程式骨架。** 可以安裝並開啟空視窗，還不能建立或執行模型，也沒有任何硬體功能。
+
+## 安裝
+
+需要 Python 3.12 以上。
+
+```bash
+git clone https://github.com/dofliu/LabControl.git
+cd LabControl
+python -m venv .venv
+```
+
+啟用虛擬環境：Windows 執行 `.venv\Scripts\activate`，Linux 或 macOS 執行 `source .venv/bin/activate`。接著安裝：
+
+```bash
+pip install -e ".[gui]"
+```
+
+不需要圖形介面時改用 `pip install -e .`。
+
+## 使用
+
+```bash
+labcontrol          # 開啟圖形介面
+labcontrol info     # 顯示版本與套件安裝情形
+```
+
+## 文件
+
+| 文件 | 內容 |
+|---|---|
+| [docs/BLUEPRINT.md](docs/BLUEPRINT.md) | 功能範圍、優先級、里程碑與安全規則 |
+| [ROADMAP.md](ROADMAP.md) | 工作清單與目前進度 |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 使用說明 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架構、規格與套件選擇 |
+| [docs/MODULES.md](docs/MODULES.md) | 模組目錄與驗證情形 |
+| [docs/TESTING.md](docs/TESTING.md) | 測試方法 |
+| [docs/DEVLOG.md](docs/DEVLOG.md) | 開發紀錄 |
+
+## 授權
+
+尚未決定。第三方套件的授權列在 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 第 9 節。

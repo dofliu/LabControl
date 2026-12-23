@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "labcontrol"
+description = "科學運算、模型建立、控制設計與計算模擬的 Python 桌面軟體"
+readme = "README.md"
+requires-python = ">=3.12"
+dynamic = ["version"]
+# 授權方式尚未決定（見 docs/BLUEPRINT.md 第 10 節），決定後再補 license 欄位。
+dependencies = [
+    "numpy>=2.1",
+    "scipy>=1.15",
+    "pint>=0.24.4",
+]
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.8", "pyqtgraph>=0.13.7"]
+# python-control 目前只用於獨立比對，不是執行時相依。
+test = ["pytest>=8", "pytest-qt>=4.4", "control>=0.10.1"]
+
+[project.scripts]
+labcontrol = "labcontrol.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "labcontrol.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+qt_api = "pyside6"
