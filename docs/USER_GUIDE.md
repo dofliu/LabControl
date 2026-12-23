@@ -15,12 +15,70 @@
 
 建立模型、模擬、操作面板與硬體連線都還沒有完成，進度見 [ROADMAP](../ROADMAP.md)。
 
+## 外掛模組
+
+外掛是另外安裝的 Python 套件，可以增加模組種類。用 `pip install` 裝在同一個虛擬環境即可，不需要設定。目前可以載入並檢查外掛，但模擬功能完成前還不能執行其中的模組。
+
+執行 `labcontrol info` 查看狀態：`[模組]` 列出各來源的模組數，`[停用]` 說明無法使用的外掛、原因與修正方式。某個外掛有問題時，其他外掛與程式仍可使用。
+
+> 外掛安裝後擁有與 LabControl 相同的權限，沒有隔離保護。只安裝來源可信的外掛。
+
+### 製作外掛
+
+建立一個資料夾，放入兩個檔案。`my_blocks.py`：
+
+```python
+from labcontrol.core.block import Block
+from labcontrol.core.spec import BlockSpec, ParamSpec, PortSpec
+
+
+class Offset(Block):
+    spec = BlockSpec(
+        type_id="my_blocks.offset",
+        label="偏移",
+        category="數學",
+        description="輸出 = 輸入 + 偏移量",
+        inputs=(PortSpec("u", "輸入"),),
+        outputs=(PortSpec("y", "輸出"),),
+        params=(ParamSpec("offset", "偏移量", 0.0, tunable=True),),
+    )
+
+    def outputs(self, t, u, xc, xd):
+        return (u[0] + self.params["offset"],)
+
+
+BLOCKS = [Offset]
+```
+
+`pyproject.toml`：
+
+```toml
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "my-blocks"
+version = "0.1.0"
+
+[project.entry-points."labcontrol.blocks"]
+main = "my_blocks:BLOCKS"
+
+[tool.setuptools]
+py-modules = ["my_blocks"]
+```
+
+在該資料夾執行 `pip install -e .`，再執行 `labcontrol info`，應出現 `外掛「my-blocks：main」：1 個`。
+
+類型代號（`type_id`）會寫入模型檔，發布後不要更改，也不可使用 `labcontrol.` 開頭。單位一律使用 SI。模組介面的完整規則見[架構文件](ARCHITECTURE.md#2-模組介面已實作)。
+
 ## 常見問題
 
 | 情形 | 處理方式 |
 |---|---|
 | 顯示「沒有安裝圖形介面套件」 | 在專案目錄執行 `pip install -e ".[gui]"` |
 | Linux 顯示找不到 `libEGL.so.1` | Ubuntu 執行 `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1` |
+| `labcontrol info` 顯示 `[停用]` | 依該行下方的「修正方式」處理；不需要該外掛時以 `pip uninstall` 移除 |
 
 ## 硬體安全
 

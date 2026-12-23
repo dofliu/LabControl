@@ -26,7 +26,7 @@ pip install -e ".[gui]"
 
 ```bash
 labcontrol          # 開啟圖形介面
-labcontrol info     # 顯示版本與套件安裝情形
+labcontrol info     # 顯示版本、套件安裝情形與外掛狀態
 ```
 
 ## 文件

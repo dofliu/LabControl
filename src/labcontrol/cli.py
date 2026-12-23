@@ -31,7 +31,24 @@ def _show_info() -> int:
             version = _package_version(name)
             print(f"[{kind}] {name}: {version or '未安裝'}")
             missing |= version is None and kind == "必要"
-    return 1 if missing else 0
+    if missing:
+        return 1  # 載入模組庫需要全部的必要套件
+    _show_library()
+    return 0
+
+
+def _show_library() -> None:
+    from labcontrol.blocks.library import load_library
+    from labcontrol.core.registry import BUILTIN
+
+    registry = load_library()
+    sources = [registry.source(cls.spec.type_id) for cls in registry]
+    print(f"[模組] 內建：{sources.count(BUILTIN)} 個")
+    for source in dict.fromkeys(sources):
+        if source != BUILTIN:
+            print(f"[模組] 外掛「{source}」：{sources.count(source)} 個")
+    for problem in registry.problems:
+        print(f"[停用] {problem}")
 
 
 def _run_gui() -> int:
@@ -51,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"LabControl {__version__}")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("gui", help="開啟圖形介面（未指定指令時的預設動作）")
-    commands.add_parser("info", help="顯示版本與套件安裝情形")
+    commands.add_parser("info", help="顯示版本、套件安裝情形與外掛狀態")
     return parser
 
 
