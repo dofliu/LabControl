@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from fractions import Fraction
-from math import ceil
+from math import ceil, isfinite
 from types import TracebackType
 from typing import Any, Self
 
@@ -14,7 +14,15 @@ from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, SpecError
 from labcontrol.core.spec import exact_seconds
 from labcontrol.engine.compiler import Plan, Step, common_divisor
-from labcontrol.engine.solvers import FIXED_STEP_SOLVERS
+from labcontrol.engine.solvers import FIXED_STEP_SOLVERS, VARIABLE_STEP_SOLVERS
+
+# 變步長在一個主要時間步內的上限，避免無止盡地計算。
+MAX_SUBSTEPS = 100_000
+MAX_EVENTS = 1000
+# 尋找事件時，在求解器的每一步中檢查的位置（占該步的比例）。
+_SAMPLES = (0.25, 0.5, 0.75, 1.0)
+# 剛發生事件或剛開始時，另外檢查很靠近起點的位置，才不會漏掉緊接著的下一個事件。
+_FIRST_SAMPLES = (*(2.0**-k for k in range(20, 2, -1)), *_SAMPLES)
 
 
 class SimulationError(LabControlError):
@@ -44,22 +52,39 @@ class _Runner:
         self.xc = self.xd = np.zeros(0)
         self.has_update = type(step.block).update is not Block.update
         self.has_reset = type(step.block).reset is not Block.reset
+        self.has_crossings = type(step.block).zero_crossings is not Block.zero_crossings
 
 
 class Simulation:
-    """以固定步長執行一份計畫。
+    """以定步長或變步長求解器執行一份計畫。
 
     ``start`` 計算時刻 0 的輸出，``advance`` 前進一個主要時間步，兩者完成後 ``time`` 與
     ``signals`` 都是同一時刻的值。離散模組只在自己的取樣時刻計算，其他時刻保持前一次的輸出；
     取樣週期與偏移都須是步長的整數倍。發生例外時會先釋放所有模組再丟出，之後須重新 ``start``。
 
+    使用變步長求解器時，``step`` 是主要時間步的最大間隔，求解器在其中自行決定步長，使誤差符合
+    ``rtol`` 與 ``atol``。模組的零交越發生在主要時間步之間時，會在該時刻多停一次，
+    因此 ``advance`` 可能停在步長的整數倍以外。定步長求解器不使用這兩個容許誤差，也不尋找零交越。
+
     計畫中的模組實例由模擬使用，同一份計畫不可同時給兩個模擬執行。
     """
 
-    def __init__(self, plan: Plan, step: str | float | Fraction, solver: str = "rk4") -> None:
-        if solver not in FIXED_STEP_SOLVERS:
+    def __init__(
+        self,
+        plan: Plan,
+        step: str | float | Fraction,
+        solver: str = "rk4",
+        *,
+        rtol: float = 1e-6,
+        atol: float = 1e-9,
+    ) -> None:
+        if solver not in FIXED_STEP_SOLVERS and solver not in VARIABLE_STEP_SOLVERS:
+            names = "、".join([*FIXED_STEP_SOLVERS, *VARIABLE_STEP_SOLVERS])
+            raise SimulationError(f"沒有求解器「{solver}」", fix=f"可用的求解器：{names}")
+        if not (1e-13 <= rtol < 1 and 0 < atol and isfinite(atol)):
             raise SimulationError(
-                f"沒有求解器「{solver}」", fix=f"可用的求解器：{'、'.join(FIXED_STEP_SOLVERS)}"
+                f"容許誤差不合規定（相對 {rtol:g}、絕對 {atol:g}）",
+                fix="相對誤差輸入 1e-13 以上、小於 1 的值，絕對誤差輸入大於 0 的值",
             )
         self.plan = plan
         self.step = _seconds(step, "步長")
@@ -69,7 +94,9 @@ class Simulation:
         if self._h == 0:
             raise SimulationError("步長太小，無法計算", fix="加大步長")
         self._check_periods()
-        self._solve = FIXED_STEP_SOLVERS[solver]
+        self._solve = FIXED_STEP_SOLVERS.get(solver)
+        self._adaptive = VARIABLE_STEP_SOLVERS.get(solver)
+        self._tolerances = {"rtol": float(rtol), "atol": float(atol)}
 
         # 訊號表：所有輸出訊號、未連接輸入的預設值，最後一格固定是 None。
         table: list[Any] = [None] * len(plan.signals)
@@ -99,6 +126,8 @@ class Simulation:
         ]
         self._constant = [r for r in self._runners if r.mode == "constant"]
         self._continuous = [r for r in self._runners if r.mode == "continuous"]
+        # 離散模組只在取樣時刻改變，不需要尋找它們的零交越。
+        self._watched = [r for r in self._continuous if r.has_crossings]
         self._rates = list(dict.fromkeys(r.rate for r in self._runners if r.rate is not None))
         self._due_cache: dict[tuple[bool, ...], list[_Runner]] = {}
         self._checks = [
@@ -109,13 +138,14 @@ class Simulation:
         self._opened: list[_Runner] = []
         self._current: _Runner | None = None
         self._count = 0
+        self._restart()
         self.running = False
 
     # --- 狀態 ---
 
     @property
     def time(self) -> float:
-        return self._time(self._count)
+        return self._time(self._count) if self._event is None else self._event
 
     @property
     def signals(self) -> tuple[Any, ...]:
@@ -129,11 +159,12 @@ class Simulation:
         """由時刻 0 開始；執行中呼叫會先結束原本的模擬。"""
         self.close()
         self._count = 0
+        self._restart()
         self._compute(self._start)
         self.running = True
 
     def advance(self) -> None:
-        """前進一個主要時間步。"""
+        """前進一個主要時間步；變步長求解器遇到零交越時，先停在該時刻。"""
         self._require_running()
         self._compute(self._advance)
 
@@ -144,8 +175,8 @@ class Simulation:
     ) -> None:
         """執行到 ``stop_time``；尚未開始時先開始。完成後可再呼叫以繼續往後執行。
 
-        ``on_step`` 在每個主要時間步算完輸出後呼叫，包含開始的時刻；接續執行時，
-        上次結束的時刻已經呼叫過，不再重複。
+        ``on_step`` 在每個主要時間步算完輸出後呼叫，包含開始的時刻與零交越的時刻；
+        接續執行時，上次結束的時刻已經呼叫過，不再重複。
         """
         stop = _seconds(stop_time, "結束時間")
         count = stop / self.step
@@ -229,6 +260,20 @@ class Simulation:
                     block=item.block.name,
                 )
 
+    def _restart(self) -> None:
+        """清除變步長的紀錄；開始模擬時使用。"""
+        self._event: float | None = None  # 停在零交越時的時刻，介於 _count 與下一個主要時間步之間
+        self._events = 0  # 目前主要時間步內的事件數
+        self._fresh = True  # 剛開始、剛發生事件或剛調整參數
+        self._substep: float | None = None  # 求解器建議的下一步大小
+        # 各零交越函數目前在哪一側（1、-1，未知為 0），以及各模組的函數個數。
+        self._sides = np.zeros(0)
+        self._crossing_sizes: list[int] = []
+
+    def _due_now(self) -> list[_Runner]:
+        # 零交越的時刻不是取樣時刻，離散模組保持原本的輸出。
+        return self._due(self._count) if self._event is None else self._continuous
+
     def _due(self, count: int) -> list[_Runner]:
         """這個主要時間步要計算的模組，依執行順序：所有連續模組與到達取樣時刻的離散模組。"""
         hits = tuple([count % period == offset for period, offset in self._rates])
@@ -292,22 +337,197 @@ class Simulation:
         self._outputs(self._runners, self._time(0))
 
     def _advance(self) -> None:
-        t = self._time(self._count)
-        if self._apply_updates(self._due(self._count), t):
+        t = self.time
+        if self._apply_updates(self._due_now(), t):
             self._outputs(self._continuous, t)
         following = self._time(self._count + 1)
-        if self._dynamic:
+        if self._adaptive is not None:
+            reached = self._integrate(t, following)
+            if reached < following:
+                self._event = reached
+                self._outputs(self._continuous, reached)
+                return
+        elif self._dynamic:
             x = self._solve(self._stage, t, following, self._h, self._x, self._derivatives(t))
             self._check_finite(x, following)
             self._set_state(x)
+        self._event = None
+        self._events = 0
         self._count += 1
         self._outputs(self._due(self._count), following)
 
     def _retune(self) -> None:
         """重算目前時刻的輸出，包含平常不重算的常值模組；常值模組沒有輸入，可以先算。"""
-        t = self._time(self._count)
-        self._outputs(self._constant, t)
-        self._outputs(self._due(self._count), t)
+        self._fresh, self._substep = True, None
+        self._outputs(self._constant, self.time)
+        self._outputs(self._due_now(), self.time)
+
+    # --- 變步長與零交越 ---
+
+    def _integrate(self, t: float, end: float) -> float:
+        """由 ``t`` 積分到 ``end`` 或第一個零交越，設定該時刻的狀態並回傳時刻。"""
+        samples = _FIRST_SAMPLES if self._fresh else _SAMPLES
+        self._fresh = False
+        zero = self._arrange_sides(self._crossings(t)) if self._watched else None
+        for start, stop, state in self._substeps(t, end):
+            if zero is not None:
+                event = self._find_event(start, stop, state, zero, samples)
+                samples = _SAMPLES
+                if event is not None:
+                    self._fresh, self._substep = True, None
+                    self._set_state(state(event).copy())
+                    return event
+        self._set_state(state(end).copy())
+        return end
+
+    def _substeps(
+        self, t: float, end: float
+    ) -> Iterator[tuple[float, float, Callable[[float], np.ndarray]]]:
+        """求解器走的每一步：起點、終點，以及其中任一時刻的狀態。"""
+        initial = self._x
+        if not self._dynamic:
+            yield t, end, lambda _: initial
+            return
+        # 起點的微分不是有限值時，SciPy 無法決定步長。
+        slope = self._derivatives(t)
+        self._check_finite(slope, t, "狀態的微分")
+
+        def derivative(time: float, x: np.ndarray) -> np.ndarray:
+            nonlocal slope
+            slope = self._stage(time, x.copy())
+            self._current = None  # 之後的例外來自求解器，不是模組
+            return slope
+
+        self._current = None
+        first = None if self._substep is None else min(self._substep, end - t)
+        solver = None
+        try:
+            solver = self._adaptive(
+                derivative, t, initial, end, first_step=first, **self._tolerances
+            )
+            for _ in range(MAX_SUBSTEPS):
+                solver.step()
+                if solver.status == "failed":
+                    raise self._stuck(solver.t, slope)
+                stop, x = solver.t, solver.y
+                inside = solver.dense_output() if self._watched else None
+                # 終點直接使用求解器的結果；內插值在終點會有捨入誤差。
+                yield (
+                    solver.t_old,
+                    stop,
+                    lambda time, stop=stop, x=x, inside=inside: x if time == stop else inside(time),
+                )
+                if solver.status == "finished":
+                    self._substep = solver.h_abs
+                    return
+        except (ValueError, np.linalg.LinAlgError) as error:
+            # 隱式求解器遇到無限大或 NaN 的雅可比矩陣時丟出；模組自己的例外照原樣丟出。
+            if self._current is not None or isinstance(error, LabControlError):
+                raise
+            raise self._stuck(t if solver is None else solver.t, slope) from error
+        raise SimulationError(
+            f"計算到 {solver.t:g} 秒時，求解器在一個主要時間步內已走了 {MAX_SUBSTEPS} 步",
+            fix="系統同時有很快與很慢的變化時改用 radau 求解器；也可以縮小步長或放寬容許誤差",
+        )
+
+    def _stuck(self, t: float, slope: np.ndarray) -> DivergenceError:
+        size = np.where(np.isfinite(slope), np.abs(slope), np.inf)
+        index = int(np.argmax(size))
+        runner = next(r for r in self._dynamic if r.part.start <= index < r.part.stop)
+        return DivergenceError(
+            f"計算到 {t:g} 秒時，求解器的步長已縮到最小，仍無法達到容許誤差；此模組的狀態變化最快",
+            fix="檢查參數、回授的正負號，以及輸入是否除以零；狀態可能在這個時刻趨近無限大",
+            block=runner.block.name,
+        )
+
+    def _crossings(self, t: float) -> np.ndarray:
+        """以目前的狀態與訊號計算所有零交越函數。"""
+        values = []
+        for runner in self._watched:
+            self._current = runner
+            value = runner.block.zero_crossings(t, self._inputs(runner), runner.xc, runner.xd)
+            value = np.asarray(value, dtype=np.float64)
+            if value.ndim != 1:
+                raise SpecError(
+                    f"zero_crossings 回傳的維度是 {value.shape}，應為一維",
+                    fix="讓 zero_crossings 回傳一維陣列",
+                    block=runner.block.name,
+                )
+            values.append(value)
+        sizes = [v.size for v in values]
+        if not self._crossing_sizes:
+            self._crossing_sizes = sizes
+            self._sides = np.zeros(sum(sizes))
+        for runner, size, previous in zip(self._watched, sizes, self._crossing_sizes, strict=True):
+            if size != previous:
+                raise SpecError(
+                    f"zero_crossings 回傳的個數在執行中由 {previous} 變成 {size}",
+                    fix="固定回傳相同的個數；暫時不需要的函數回傳固定的非零值",
+                    block=runner.block.name,
+                )
+        return np.concatenate(values)
+
+    def _arrange_sides(self, values: np.ndarray) -> np.ndarray:
+        """依目前的值更新 ``_sides``，回傳哪些值剛好為 0。
+
+        為 0 的函數保留先前的紀錄：剛停在交越點時算在交越後的一側，退回原側才是新的事件。
+        """
+        known = (values != 0) & ~np.isnan(values)
+        self._sides = np.where(known, np.sign(values), self._sides)
+        return values == 0
+
+    def _find_event(
+        self,
+        start: float,
+        stop: float,
+        state: Callable[[float], np.ndarray],
+        zero: np.ndarray,
+        samples: tuple[float, ...],
+    ) -> float | None:
+        """找出 ``start`` 之後第一次變號的時刻；沒有時回傳 None。
+
+        回傳的時刻已經變號或剛好為 0，不會停在交越之前。``zero`` 標示從起點起一直為 0 的函數，
+        它們停留在 0 不算事件；離開 0 後會就地更新。
+        """
+        sides = self._sides
+
+        def changed(t: float) -> np.ndarray:
+            self._set_state(state(t).copy())
+            self._outputs(self._continuous, t)
+            values = self._crossings(t)
+            hits = (values * sides < 0) | ((values == 0) & ~zero & (sides != 0))
+            left = ~hits & (values != 0) & ~np.isnan(values)
+            sides[left] = np.sign(values[left])
+            zero[left] = False
+            return hits
+
+        before = start
+        for ratio in samples:
+            after = stop if ratio == 1 else start + ratio * (stop - start)
+            if after <= before:
+                continue
+            hits = changed(after)
+            if not hits.any():
+                before = after
+                continue
+            width = 4 * np.spacing(after)
+            while after - before > width:
+                middle = before + (after - before) / 2
+                if (found := changed(middle)).any():
+                    after, hits = middle, found
+                else:
+                    before = middle
+            self._events += 1
+            if self._events > MAX_EVENTS:
+                owners = np.repeat(np.arange(len(self._watched)), self._crossing_sizes)
+                raise SimulationError(
+                    f"{after:g} 秒附近，一個主要時間步內的切換超過 {MAX_EVENTS} 次",
+                    fix="加入遲滯或最短切換時間，讓系統不會來回切換；也可以改用定步長求解器",
+                    block=self._watched[owners[np.argmax(hits)]].block.name,
+                )
+            sides[hits] *= -1
+            return float(after)
+        return None
 
     def _stage(self, t: float, x: np.ndarray) -> np.ndarray:
         """求解器在步長中間試算：由假設的狀態算出微分。"""
@@ -387,15 +607,17 @@ class Simulation:
             self._set_state(x)
         return x is not None or any(runner.mode == "continuous" for runner, _ in discrete)
 
-    def _check_finite(self, x: np.ndarray, t: float) -> None:
+    def _check_finite(self, x: np.ndarray, t: float, what: str = "狀態") -> None:
         if not np.isfinite(x).all():
             for runner in self._dynamic:
-                self._require_finite(x[runner.part], runner, t)
+                self._require_finite(x[runner.part], runner, t, what)
 
-    def _require_finite(self, value: np.ndarray, runner: _Runner, t: float) -> None:
+    def _require_finite(
+        self, value: np.ndarray, runner: _Runner, t: float, what: str = "狀態"
+    ) -> None:
         if not np.isfinite(value).all():
             raise DivergenceError(
-                f"計算到 {t:g} 秒時，狀態變成無限大或 NaN",
+                f"計算到 {t:g} 秒時，{what}變成無限大或 NaN",
                 fix="先縮小步長；仍然發散時，檢查參數、回授的正負號，以及輸入是否除以零",
                 block=runner.block.name,
             )

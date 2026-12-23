@@ -66,7 +66,9 @@ class Block:
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         if "spec" in cls.__dict__ and not isinstance(cls.spec, BlockSpec):
-            raise SpecError(f"類別 {cls.__name__} 的 spec 不是 BlockSpec", fix="改用 BlockSpec 建立")
+            raise SpecError(
+                f"類別 {cls.__name__} 的 spec 不是 BlockSpec", fix="改用 BlockSpec 建立"
+            )
 
     def __init__(self, name: str, params: Mapping[str, Any] | None = None) -> None:
         if not isinstance(getattr(self, "spec", None), BlockSpec):
@@ -142,6 +144,11 @@ class Block:
         return xc
 
     def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        """回傳一維陣列；任何一個值變號時，變步長求解器會停在變號的時刻。
+
+        停下的時刻是主要時間步，會呼叫 ``update`` 與 ``reset``；此時的值已經變號或剛好為 0，
+        不會停在變號之前，因此值為 0 時須當成已經變號。個數在執行中不可改變。以離散方式執行與定步長求解時不使用。
+        """
         return _empty()
 
     def terminate(self) -> None:
@@ -155,7 +162,9 @@ class Block:
         fixed = [p.label for p in self.spec.params if p.name in checked and not p.tunable]
         if fixed:
             raise ParameterError(
-                f"參數「{'、'.join(fixed)}」不能在執行中調整", fix="停止模擬後再修改", block=self.name
+                f"參數「{'、'.join(fixed)}」不能在執行中調整",
+                fix="停止模擬後再修改",
+                block=self.name,
             )
         previous = self.params
         self.params = MappingProxyType({**previous, **checked})
@@ -180,7 +189,9 @@ class Block:
         sample_time = self.define_sample_time()
         if sample_time.mode == "constant" and inputs:
             raise SpecError(
-                "取樣時間是常值，但有輸入埠", fix="改用繼承，常值只給沒有輸入的模組使用", block=self.name
+                "取樣時間是常值，但有輸入埠",
+                fix="改用繼承，常值只給沒有輸入的模組使用",
+                block=self.name,
             )
         return inputs, outputs, sample_time
 

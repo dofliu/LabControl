@@ -437,7 +437,7 @@ def test_bad_step(step):
 
 def test_bad_settings():
     plan, _ = decay()
-    with pytest.raises(SimulationError, match="可用的求解器：euler、rk4"):
+    with pytest.raises(SimulationError, match="可用的求解器：euler、rk4、rk45、dop853、radau"):
         Simulation(plan, 0.1, "ode45")
     sim = Simulation(plan, "0.3")
     with pytest.raises(SimulationError, match="整數倍"):

@@ -1,4 +1,4 @@
-"""定步長求解器：由 ``t0`` 的狀態算出 ``t1`` 的狀態。"""
+"""求解器：定步長由 ``t0`` 的狀態算出 ``t1`` 的狀態；變步長使用 SciPy。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
 import numpy as np
+from scipy.integrate import DOP853, RK45, OdeSolver, Radau
 
 Derivative = Callable[[float, np.ndarray], np.ndarray]
 # 參數依序為：微分函數、t0、t1、步長、t0 的狀態、t0 的微分（主迴圈已算好，不需重算）。
@@ -29,3 +30,8 @@ def rk4(f: Derivative, t0: float, t1: float, h: float, x: np.ndarray, k1: np.nda
 
 
 FIXED_STEP_SOLVERS: Mapping[str, FixedStepSolver] = MappingProxyType({"euler": euler, "rk4": rk4})
+
+# 只收單步法：每個主要時間步都重新開始，多步法（例如 BDF）會一直停在低階。
+VARIABLE_STEP_SOLVERS: Mapping[str, type[OdeSolver]] = MappingProxyType(
+    {"rk45": RK45, "dop853": DOP853, "radau": Radau}
+)
