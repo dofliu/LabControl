@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from fractions import Fraction
-from math import ceil, isfinite
+from math import ceil, isfinite, nextafter
 from types import TracebackType
 from typing import Any, Self
 
@@ -348,7 +348,9 @@ class Simulation:
                 self._outputs(self._continuous, reached)
                 return
         elif self._dynamic:
-            x = self._solve(self._stage, t, following, self._h, self._x, self._derivatives(t))
+            # 終點的試算屬於這一步，須使用終點跳變之前的輸入，因此取終點前一個浮點數。
+            end = nextafter(following, t)
+            x = self._solve(self._stage, t, end, self._h, self._x, self._derivatives(t))
             self._check_finite(x, following)
             self._set_state(x)
         self._event = None
@@ -392,9 +394,12 @@ class Simulation:
         slope = self._derivatives(t)
         self._check_finite(slope, t, "狀態的微分")
 
+        # 與定步長相同：終點的試算使用跳變之前的輸入。
+        before_end = nextafter(end, t)
+
         def derivative(time: float, x: np.ndarray) -> np.ndarray:
             nonlocal slope
-            slope = self._stage(time, x.copy())
+            slope = self._stage(min(time, before_end), x.copy())
             self._current = None  # 之後的例外來自求解器，不是模組
             return slope
 

@@ -2,7 +2,7 @@
 
 用於科學運算、模型建立、控制系統設計與計算模擬的 Python 桌面軟體。目標是用同一個模型走完：建模 → 模擬分析 → 控制設計 → 接硬體執行 → 實測比對。
 
-> **目前版本 0.0.1，只有程式骨架。** 可以安裝並開啟空視窗，還不能建立或執行模型，也沒有任何硬體功能。
+> **目前版本 0.0.1，仍在開發初期。** 圖形介面只有空視窗；可以用 Python 建立並執行模型，但內建模組只有 7 個訊號源。沒有任何硬體功能。
 
 ## 安裝
 
@@ -38,6 +38,7 @@ labcontrol info     # 顯示版本、套件安裝情形與外掛狀態
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 使用說明 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架構、規格與套件選擇 |
 | [docs/MODULES.md](docs/MODULES.md) | 模組目錄與驗證情形 |
+| [docs/blocks/](docs/blocks/sources.md) | 各模組的公式、參數與例子 |
 | [docs/TESTING.md](docs/TESTING.md) | 測試方法 |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | 開發紀錄 |
 

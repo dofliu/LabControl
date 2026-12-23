@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from labcontrol.blocks import sources
 from labcontrol.core.block import Block
 from labcontrol.core.registry import BlockRegistry
 
-# 只列已達到完成定義的模組。首批模組於 M1 加入。
-BUILTIN_BLOCKS: tuple[type[Block], ...] = ()
+# 只列可以使用的模組；完成情形見 docs/MODULES.md。
+BUILTIN_BLOCKS: tuple[type[Block], ...] = (*sources.BLOCKS,)
 
 
 def load_library() -> BlockRegistry:

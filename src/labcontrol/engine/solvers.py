@@ -9,6 +9,7 @@ import numpy as np
 from scipy.integrate import DOP853, RK45, OdeSolver, Radau
 
 Derivative = Callable[[float, np.ndarray], np.ndarray]
+# t1 由主迴圈取終點前一個浮點數，終點若有跳變，不會提前用到跳變後的值；步長仍是完整的一步。
 # 參數依序為：微分函數、t0、t1、步長、t0 的狀態、t0 的微分（主迴圈已算好，不需重算）。
 FixedStepSolver = Callable[[Derivative, float, float, float, np.ndarray, np.ndarray], np.ndarray]
 
