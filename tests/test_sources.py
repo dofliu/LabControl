@@ -1,12 +1,8 @@
 """訊號源模組。預期值由解析解或有理數計算求得，不使用被測模組的算式。"""
 
-import contextlib
-import io
 import math
 import random
-import re
 from fractions import Fraction
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -22,7 +18,6 @@ from labcontrol.engine.compiler import compile_model
 from labcontrol.engine.simulation import Simulation
 
 VARIABLE = ["rk45", "dop853", "radau"]
-DOC = Path(__file__).parents[1] / "docs" / "blocks" / "sources.md"
 
 
 class Lag(Block):
@@ -307,26 +302,3 @@ def test_bad_parameters_are_explained(kind, params, text):
     with pytest.raises(ParameterError, match=text) as caught:
         model.add(f"labcontrol.sources.{kind}", "訊號甲", params)
     assert caught.value.block == "訊號甲" and caught.value.fix
-
-
-# --- 說明文件 ---
-
-
-def test_documentation_lists_every_block_and_parameter():
-    text = DOC.read_text("utf-8")
-    sections = dict(re.findall(r"^## \S+ `(\w+)`\n(.*?)(?=^## )", text, re.M | re.S))
-    specs = {b.spec.type_id.rsplit(".", 1)[1]: b.spec for b in sources.BLOCKS}
-    assert set(sections) == set(specs)
-    for name, spec in specs.items():
-        documented = re.findall(r"^\| `(\w+)` \| (\S+)", sections[name], re.M)
-        assert documented == [(p.name, p.label) for p in spec.params]
-
-
-def test_documented_example_prints_what_it_says():
-    text = DOC.read_text("utf-8")
-    code = re.search(r"```python\n(.*?)```", text, re.S).group(1)
-    expected = re.search(r"```text\n(.*?)```", text, re.S).group(1)
-    printed = io.StringIO()
-    with contextlib.redirect_stdout(printed):
-        exec(compile(code, str(DOC), "exec"), {})
-    assert printed.getvalue() == expected

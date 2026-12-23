@@ -1,0 +1,44 @@
+"""內建模組的說明文件：與規格一致，例子可以執行。新增模組類別時把它加入 ``DOCS``。"""
+
+import contextlib
+import io
+import re
+from pathlib import Path
+
+import pytest
+
+from labcontrol.blocks import math_ops, sources
+from labcontrol.blocks.library import BUILTIN_BLOCKS
+
+ROOT = Path(__file__).parents[1] / "docs"
+DOCS = {"sources.md": sources.BLOCKS, "math.md": math_ops.BLOCKS}
+
+
+def test_every_builtin_block_is_documented_and_listed():
+    assert [b for blocks in DOCS.values() for b in blocks] == list(BUILTIN_BLOCKS)
+    listed = re.findall(r"^\| \S+ \| \[(\S+)\]\(blocks/(\S+)\) \| (?:可用|完成) \|",
+                        (ROOT / "MODULES.md").read_text("utf-8"), re.M)  # fmt: skip
+    assert listed == [(b.spec.label, name) for name, blocks in DOCS.items() for b in blocks]
+
+
+@pytest.mark.parametrize("name", DOCS)
+def test_documentation_lists_every_block_and_parameter(name):
+    text = (ROOT / "blocks" / name).read_text("utf-8")
+    sections = dict(re.findall(r"^## \S+ `(\w+)`\n(.*?)(?=^## )", text, re.M | re.S))
+    specs = {b.spec.type_id.rsplit(".", 1)[1]: b.spec for b in DOCS[name]}
+    assert set(sections) == set(specs)
+    for key, spec in specs.items():
+        table = sections[key].split("\n### ")[0]  # 小節中的表格不是參數
+        documented = re.findall(r"^\| `(\w+)` \| (\S+)", table, re.M)
+        assert documented == [(p.name, p.label) for p in spec.params]
+
+
+@pytest.mark.parametrize("name", DOCS)
+def test_documented_example_prints_what_it_says(name):
+    text = (ROOT / "blocks" / name).read_text("utf-8")
+    code = re.search(r"```python\n(.*?)```", text, re.S).group(1)
+    expected = re.search(r"```text\n(.*?)```", text, re.S).group(1)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        exec(compile(code, name, "exec"), {})
+    assert printed.getvalue() == expected

@@ -124,6 +124,7 @@ class Simulation:
             )
             for item, inputs in layout
         ]
+        self._producers = {i: r for r in self._runners for i in r.outputs}
         self._constant = [r for r in self._runners if r.mode == "constant"]
         self._continuous = [r for r in self._runners if r.mode == "continuous"]
         # 離散模組只在取樣時刻改變，不需要尋找它們的零交越。
@@ -266,6 +267,7 @@ class Simulation:
         self._events = 0  # 目前主要時間步內的事件數
         self._fresh = True  # 剛開始、剛發生事件或剛調整參數
         self._substep: float | None = None  # 求解器建議的下一步大小
+        self._origin = ""  # 求解器試算中，訊號最先變成無限大或 NaN 的位置
         # 各零交越函數目前在哪一側（1、-1，未知為 0），以及各模組的函數個數。
         self._sides = np.zeros(0)
         self._crossing_sizes: list[int] = []
@@ -350,8 +352,13 @@ class Simulation:
         elif self._dynamic:
             # 終點的試算屬於這一步，須使用終點跳變之前的輸入，因此取終點前一個浮點數。
             end = nextafter(following, t)
-            x = self._solve(self._stage, t, end, self._h, self._x, self._derivatives(t))
-            self._check_finite(x, following)
+            initial = self._x
+            x = self._solve(self._stage, t, end, self._h, initial, self._derivatives(t))
+            if not np.isfinite(x).all():
+                # 重算這一步以找出起因；平常不檢查每次試算，以免拖慢模擬。
+                slope = self._traced_stage(t, initial.copy())
+                self._solve(self._traced_stage, t, end, self._h, initial, slope)
+                self._check_finite(x, following, origin=self._origin)
             self._set_state(x)
         self._event = None
         self._events = 0
@@ -392,14 +399,15 @@ class Simulation:
             return
         # 起點的微分不是有限值時，SciPy 無法決定步長。
         slope = self._derivatives(t)
-        self._check_finite(slope, t, "狀態的微分")
+        if not np.isfinite(slope).all():
+            self._check_finite(slope, t, "狀態的微分", self._trace(slope))
 
         # 與定步長相同：終點的試算使用跳變之前的輸入。
         before_end = nextafter(end, t)
 
         def derivative(time: float, x: np.ndarray) -> np.ndarray:
             nonlocal slope
-            slope = self._stage(min(time, before_end), x.copy())
+            slope = self._traced_stage(min(time, before_end), x.copy())
             self._current = None  # 之後的例外來自求解器，不是模組
             return slope
 
@@ -439,8 +447,10 @@ class Simulation:
         size = np.where(np.isfinite(slope), np.abs(slope), np.inf)
         index = int(np.argmax(size))
         runner = next(r for r in self._dynamic if r.part.start <= index < r.part.stop)
+        origin = "" if np.isfinite(slope).all() else self._origin
         return DivergenceError(
-            f"計算到 {t:g} 秒時，求解器的步長已縮到最小，仍無法達到容許誤差；此模組的狀態變化最快",
+            f"計算到 {t:g} 秒時，求解器的步長已縮到最小，仍無法達到容許誤差；"
+            f"此模組的狀態變化最快{origin}",
             fix="檢查參數、回授的正負號，以及輸入是否除以零；狀態可能在這個時刻趨近無限大",
             block=runner.block.name,
         )
@@ -540,6 +550,36 @@ class Simulation:
         self._outputs(self._continuous, t)
         return self._derivatives(t)
 
+    def _traced_stage(self, t: float, x: np.ndarray) -> np.ndarray:
+        """與 ``_stage`` 相同，另外記下由有限的狀態算出無限大或 NaN 的起因。"""
+        slope = self._stage(t, x)
+        if not np.isfinite(slope).all() and np.isfinite(x).all():
+            self._origin = self._trace(slope)
+        return slope
+
+    def _trace(self, slope: np.ndarray) -> str:
+        """由第一個微分不是有限值的模組往上游找起因，回傳接在錯誤原因後面的說明。"""
+        index = int(np.argmin(np.isfinite(slope)))
+        runner = next(r for r in self._dynamic if r.part.start <= index < r.part.stop)
+        return self._trace_inputs(runner)
+
+    def _trace_inputs(self, runner: _Runner) -> str:
+        """沿著不是有限值的訊號往上游走，直到輸入都是有限值的模組。"""
+
+        def bad(positions: tuple[int, ...]) -> int | None:
+            values = ((i, self._table[i]) for i in positions)
+            return next((i for i, v in values if v is not None and not np.isfinite(v).all()), None)
+
+        found, following = None, bad(runner.inputs)
+        while following is not None:  # 直接饋通不會繞成一圈，因此一定會結束
+            found = following
+            following = bad(self._producers[found].feed)
+        if found is None:
+            return ""
+        port = self.plan.signals[found].ref.port
+        name = self._producers[found].block.name
+        return f"。訊號最先在模組「{name}」的輸出「{port}」變成無限大或 NaN"
+
     def _set_state(self, x: np.ndarray) -> None:
         # 每次都是新的陣列，因此模組直接回傳狀態時，先前的訊號不會被改寫。
         self._x = _frozen(x)
@@ -597,13 +637,15 @@ class Simulation:
                 value = block.update(t, u, runner.xc, runner.xd)
                 if value is not runner.xd:
                     value = _checked_state(value, runner.xd.size, runner, "update").copy()
-                    self._require_finite(value, runner, t)
+                    if not np.isfinite(value).all():
+                        raise self._diverged(runner, t, "狀態", self._trace_inputs(runner))
                     discrete.append((runner, value))
             if runner.has_reset and runner.xc.size:
                 value = block.reset(t, u, runner.xc, runner.xd)
                 if value is not runner.xc:
                     value = _checked_state(value, runner.xc.size, runner, "reset")
-                    self._require_finite(value, runner, t)
+                    if not np.isfinite(value).all():
+                        raise self._diverged(runner, t, "狀態", self._trace_inputs(runner))
                     x = self._x.copy() if x is None else x
                     x[runner.part] = value
         for runner, value in discrete:
@@ -612,20 +654,17 @@ class Simulation:
             self._set_state(x)
         return x is not None or any(runner.mode == "continuous" for runner, _ in discrete)
 
-    def _check_finite(self, x: np.ndarray, t: float, what: str = "狀態") -> None:
-        if not np.isfinite(x).all():
-            for runner in self._dynamic:
-                self._require_finite(x[runner.part], runner, t, what)
+    def _check_finite(self, x: np.ndarray, t: float, what: str = "狀態", origin: str = "") -> None:
+        for runner in self._dynamic:
+            if not np.isfinite(x[runner.part]).all():
+                raise self._diverged(runner, t, what, origin)
 
-    def _require_finite(
-        self, value: np.ndarray, runner: _Runner, t: float, what: str = "狀態"
-    ) -> None:
-        if not np.isfinite(value).all():
-            raise DivergenceError(
-                f"計算到 {t:g} 秒時，{what}變成無限大或 NaN",
-                fix="先縮小步長；仍然發散時，檢查參數、回授的正負號，以及輸入是否除以零",
-                block=runner.block.name,
-            )
+    def _diverged(self, runner: _Runner, t: float, what: str, origin: str) -> DivergenceError:
+        return DivergenceError(
+            f"計算到 {t:g} 秒時，{what}變成無限大或 NaN{origin}",
+            fix="先縮小步長；仍然發散時，檢查參數、回授的正負號，以及輸入是否除以零",
+            block=runner.block.name,
+        )
 
 
 def _seconds(value: str | float | Fraction, what: str) -> Fraction:
