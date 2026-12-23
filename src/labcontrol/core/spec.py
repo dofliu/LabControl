@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
@@ -442,28 +442,33 @@ class BlockSpec:
 
     def check_units(self) -> None:
         """確認埠與參數都使用 SI 單位。需要載入 pint，因此只在註冊與測試時呼叫。"""
-        for item in (*self.inputs, *self.outputs, *self.params):
-            if item.unit is None:
-                continue
-            try:
-                valid = is_si(item.unit)
-                thermal = is_temperature(item.unit)
-            except UnitError as error:
-                raise SpecError(
-                    f"「{item.name}」的單位有誤：{error.reason}", fix=error.fix, block=self.type_id
-                ) from error
-            _require(
-                valid,
-                f"「{item.name}」的單位「{item.unit}」不是 SI 單位",
-                "規格一律使用 SI 單位，使用者輸入的其他單位會自動換算",
-                self.type_id,
-            )
-            _require(
-                thermal == (item.temperature is not None),
-                f"「{item.name}」的單位「{item.unit}」與 temperature 設定不一致",
-                "單位是 K 時指明溫度或溫差；其他單位移除 temperature",
-                self.type_id,
-            )
+        check_si_units((*self.inputs, *self.outputs, *self.params), self.type_id)
+
+
+def check_si_units(items: Iterable[PortSpec | ParamSpec], block: str) -> None:
+    """確認單位都是 SI，且溫度與溫差有標明。"""
+    for item in items:
+        if item.unit is None:
+            continue
+        try:
+            valid = is_si(item.unit)
+            thermal = is_temperature(item.unit)
+        except UnitError as error:
+            raise SpecError(
+                f"「{item.name}」的單位有誤：{error.reason}", fix=error.fix, block=block
+            ) from error
+        _require(
+            valid,
+            f"「{item.name}」的單位「{item.unit}」不是 SI 單位",
+            "規格一律使用 SI 單位，使用者輸入的其他單位會自動換算",
+            block,
+        )
+        _require(
+            thermal == (item.temperature is not None),
+            f"「{item.name}」的單位「{item.unit}」與 temperature 設定不一致",
+            "單位是 K 時指明溫度或溫差；其他單位移除 temperature",
+            block,
+        )
 
 
 def _check_unique(names: list[str], what: str, block: str) -> None:
