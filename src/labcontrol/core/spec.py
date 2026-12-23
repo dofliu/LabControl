@@ -396,10 +396,11 @@ class SampleTime:
     def discrete(
         cls, period: str | float | Fraction, offset: str | float | Fraction = 0
     ) -> SampleTime:
-        return cls("discrete", _exact_seconds(period), _exact_seconds(offset))
+        return cls("discrete", exact_seconds(period), exact_seconds(offset))
 
 
-def _exact_seconds(value: str | float | Fraction) -> Fraction:
+def exact_seconds(value: str | float | Fraction) -> Fraction:
+    """把秒數轉成精確的有理數；時刻都由它計算，不累加浮點數。"""
     if isinstance(value, float):
         # 15 位有效數字能還原使用者輸入的十進位值，並去除單位換算的尾差（9 ms → 0.009）。
         value = format(value, ".15g")
