@@ -126,9 +126,8 @@ Sawtooth = make(
     reset=lambda self, t, u, xc, xd: np.zeros(1) if xc[0] >= 1 - 1e-9 else xc,
     update=lambda self, t, u, xc, xd: xd + (xc[0] >= 1 - 1e-9),
 )
-Discrete = make("discrete", (), (Y,), (), SampleTime.discrete("0.1"))
 BLOCKS = [
-    Const, Time, Gain, Add, Multiply, Sine, Matrix, Integrator, Memory, Sawtooth, Discrete,
+    Const, Time, Gain, Add, Multiply, Sine, Matrix, Integrator, Memory, Sawtooth,
 ]  # fmt: skip
 
 
@@ -452,13 +451,6 @@ def test_bad_settings():
     assert sim.running
 
 
-def test_discrete_blocks_are_refused_for_now():
-    plan, _ = build({"取樣": ("discrete", {})}, [])
-    with pytest.raises(SimulationError, match="離散") as caught:
-        Simulation(plan, 0.1)
-    assert caught.value.block == "取樣"
-
-
 # --- 錯誤與資源釋放 ---
 
 
@@ -575,6 +567,12 @@ OUT = (PortSpec("y", "輸出"),)
             },
             DivergenceError,
             "NaN",
+        ),
+        (
+            SampleTime.discrete(1),
+            {"initialize": lambda *a: BlockState([0.0]), "outputs": lambda *a: (0.0,)},
+            SpecError,
+            "離散方式執行，但有連續狀態",
         ),
         (
             SampleTime.constant(),

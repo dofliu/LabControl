@@ -176,11 +176,12 @@ def _merge(a: SampleTime, b: SampleTime) -> SampleTime:
         return b
     assert a.period is not None and b.period is not None
     # 兩組時刻都落在同一個等間隔網格上的最大間隔。
-    period = _common_divisor(a.period, b.period, a.offset - b.offset)
+    period = common_divisor(a.period, b.period, a.offset - b.offset)
     return SampleTime("discrete", period, a.offset % period)
 
 
-def _common_divisor(*values: Fraction) -> Fraction:
+def common_divisor(*values: Fraction) -> Fraction:
+    """能整除所有值的最大有理數；0 不影響結果。"""
     scale = lcm(*(x.denominator for x in values))
     return Fraction(gcd(*(int(x * scale) for x in values)), scale)
 
