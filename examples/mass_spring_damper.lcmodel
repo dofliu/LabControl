@@ -1,7 +1,7 @@
 {
   "format": "labcontrol-model",
-  "format_version": 1,
-  "app_version": "0.1.0",
+  "format_version": 2,
+  "app_version": "0.2.0",
   "simulation": {
     "solver": "rk4",
     "step": "0.001",
@@ -16,6 +16,7 @@
       "type": "labcontrol.sources.step",
       "type_version": 1,
       "name": "步階力",
+      "position": [0, 0],
       "params": {
         "final_value": 10,
         "step_time": 0.5
@@ -26,6 +27,7 @@
       "type": "labcontrol.sources.sine",
       "type_version": 1,
       "name": "正弦力",
+      "position": [0, 100],
       "params": {
         "amplitude": 0,
         "frequency": 1
@@ -36,6 +38,7 @@
       "type": "labcontrol.math.sum",
       "type_version": 1,
       "name": "外力",
+      "position": [180, 50],
       "params": {
         "signs": "++"
       }
@@ -45,6 +48,7 @@
       "type": "labcontrol.sources.constant",
       "type_version": 1,
       "name": "質量",
+      "position": [360, 170],
       "params": {
         "value": {"value": 1, "unit": "kg"}
       }
@@ -54,6 +58,7 @@
       "type": "labcontrol.math.gain",
       "type_version": 1,
       "name": "阻尼力",
+      "position": [900, 60],
       "params": {
         "gain": {"value": 2, "unit": "N*s/m"}
       }
@@ -63,6 +68,7 @@
       "type": "labcontrol.math.gain",
       "type_version": 1,
       "name": "彈簧力",
+      "position": [1080, 210],
       "params": {
         "gain": {"value": 100, "unit": "N/m"}
       }
@@ -72,6 +78,7 @@
       "type": "labcontrol.math.sum",
       "type_version": 1,
       "name": "合力",
+      "position": [360, 50],
       "params": {
         "signs": "+--"
       }
@@ -81,6 +88,7 @@
       "type": "labcontrol.math.product",
       "type_version": 1,
       "name": "加速度",
+      "position": [540, 110],
       "params": {
         "operations": "*/"
       }
@@ -90,6 +98,7 @@
       "type": "labcontrol.continuous.integrator",
       "type_version": 1,
       "name": "速度",
+      "position": [720, 110],
       "params": {}
     },
     {
@@ -97,6 +106,7 @@
       "type": "labcontrol.continuous.integrator",
       "type_version": 1,
       "name": "位移",
+      "position": [900, 160],
       "params": {}
     },
     {
@@ -104,6 +114,7 @@
       "type": "labcontrol.output.scope",
       "type_version": 1,
       "name": "示波器",
+      "position": [1080, 90],
       "params": {
         "inputs": 3
       }

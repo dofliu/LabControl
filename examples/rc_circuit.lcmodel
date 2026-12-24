@@ -1,7 +1,7 @@
 {
   "format": "labcontrol-model",
-  "format_version": 1,
-  "app_version": "0.1.0",
+  "format_version": 2,
+  "app_version": "0.2.0",
   "simulation": {
     "solver": "rk4",
     "step": "0.0001",
@@ -16,6 +16,7 @@
       "type": "labcontrol.sources.step",
       "type_version": 1,
       "name": "電源電壓",
+      "position": [0, 10],
       "params": {
         "final_value": 5,
         "step_time": {"value": 10, "unit": "ms"}
@@ -26,6 +27,7 @@
       "type": "labcontrol.sources.constant",
       "type_version": 1,
       "name": "電阻",
+      "position": [180, 100],
       "params": {
         "value": {"value": 1, "unit": "kohm"}
       }
@@ -35,6 +37,7 @@
       "type": "labcontrol.sources.constant",
       "type_version": 1,
       "name": "電容",
+      "position": [360, 150],
       "params": {
         "value": {"value": 10, "unit": "uF"}
       }
@@ -44,6 +47,7 @@
       "type": "labcontrol.math.sum",
       "type_version": 1,
       "name": "電阻電壓",
+      "position": [180, 0],
       "params": {
         "signs": "+-"
       }
@@ -53,6 +57,7 @@
       "type": "labcontrol.math.product",
       "type_version": 1,
       "name": "電流",
+      "position": [360, 50],
       "params": {
         "operations": "*/"
       }
@@ -62,6 +67,7 @@
       "type": "labcontrol.math.product",
       "type_version": 1,
       "name": "電容電壓變化率",
+      "position": [540, 100],
       "params": {
         "operations": "*/"
       }
@@ -71,6 +77,7 @@
       "type": "labcontrol.continuous.integrator",
       "type_version": 1,
       "name": "電容電壓",
+      "position": [720, 100],
       "params": {}
     },
     {
@@ -78,6 +85,7 @@
       "type": "labcontrol.output.scope",
       "type_version": 1,
       "name": "示波器",
+      "position": [900, 90],
       "params": {
         "inputs": 3
       }

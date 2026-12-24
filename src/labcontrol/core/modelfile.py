@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 from fractions import Fraction
 from numbers import Integral, Real
-from types import MappingProxyType
+from types import MappingProxyType, NoneType
 from typing import Any
 
 from labcontrol.core.documents import DocumentFormat, Upgrades, render
@@ -18,11 +18,17 @@ from labcontrol.core.model import Connection, Model, SavedBlock
 from labcontrol.core.registry import BlockRegistry
 
 FORMAT = "labcontrol-model"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 SUFFIX = ".lcmodel"
 
+
+def _add_positions(data: dict[str, Any]) -> dict[str, Any]:
+    """第 2 版加入模組的位置，以及逐行儲存的多行文字；第 1 版的模組都沒有位置。"""
+    return {**data, "blocks": [{**block, "position": None} for block in data["blocks"]]}
+
+
 # 第 n 版 → 把第 n 版的內容換成第 n+1 版的函式。改變格式時提高 FORMAT_VERSION 並在此加入一項。
-UPGRADES: Upgrades = MappingProxyType({})
+UPGRADES: Upgrades = MappingProxyType({1: _add_positions})
 
 # 不接受很大的指數，否則精確換算會耗盡記憶體。
 _SECONDS = re.compile(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,3})?|\d+/\d+", re.ASCII)
@@ -120,8 +126,9 @@ def dump_model(model: Model, settings: SimulationSettings | None = None) -> str:
                 "type": node.type_id,
                 "type_version": node.version,
                 "name": node.name,
+                "position": model.position(node.id),
                 "params": {
-                    name: document.encode(node.params[name], f"參數「{name}」", node.name)
+                    name: _encode_param(node.params[name], name, node.name)
                     for name in sorted(node.params)
                 },
             }
@@ -133,6 +140,13 @@ def dump_model(model: Model, settings: SimulationSettings | None = None) -> str:
         ],
     }
     return render(data) + "\n"
+
+
+def _encode_param(value: Any, name: str, block: str) -> Any:
+    """多行文字逐行儲存，用 git 比對時才看得出改了哪一行。"""
+    if isinstance(value, str) and "\n" in value:
+        return {"lines": value.split("\n")}
+    return _document().encode(value, f"參數「{name}」", block)
 
 
 # --- 載入 ---
@@ -177,11 +191,31 @@ def parse_model(text: str, registry: BlockRegistry) -> ModelFile:
 
 def _saved_block(item: Any, number: int) -> SavedBlock:
     document, where = _document(), f"第 {number} 個模組"
-    document.fields(item, where, id=str, type=str, type_version=int, name=str, params=dict)
+    document.fields(
+        item,
+        where,
+        id=str,
+        type=str,
+        type_version=int,
+        name=str,
+        position=(list, NoneType),
+        params=dict,
+    )
     if item["type_version"] < 1:
         raise document.invalid("type_version", "使用從 1 開始的整數", where)
-    params = {name: document.decode(value, name, where) for name, value in item["params"].items()}
-    return SavedBlock(item["id"], item["type"], item["type_version"], item["name"], params)
+    params = {name: _decode_param(value, name, where) for name, value in item["params"].items()}
+    return SavedBlock(
+        item["id"], item["type"], item["type_version"], item["name"], params, item["position"]
+    )
+
+
+def _decode_param(value: Any, name: str, where: str) -> Any:
+    if not isinstance(value, dict) or set(value) != {"lines"}:
+        return _document().decode(value, name, where)
+    lines = value["lines"]
+    if not isinstance(lines, list) or not lines or not all(isinstance(x, str) for x in lines):
+        raise _document().invalid(name, '多行文字使用 {"lines": ["第一行", "第二行"]}', where)
+    return "\n".join(lines)
 
 
 def _saved_link(item: Any, number: int) -> tuple[tuple[str, str], tuple[str, str]]:

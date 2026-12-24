@@ -1,7 +1,7 @@
 {
   "format": "labcontrol-model",
-  "format_version": 1,
-  "app_version": "0.1.0",
+  "format_version": 2,
+  "app_version": "0.2.0",
   "simulation": {
     "solver": "rk4",
     "step": "0.0001",
@@ -16,6 +16,7 @@
       "type": "labcontrol.sources.step",
       "type_version": 1,
       "name": "目標轉速",
+      "position": [0, 0],
       "params": {
         "final_value": {"value": 200, "unit": "rad/s"},
         "step_time": {"value": 20, "unit": "ms"}
@@ -26,6 +27,7 @@
       "type": "labcontrol.sources.step",
       "type_version": 1,
       "name": "負載轉矩",
+      "position": [900, 100],
       "params": {
         "final_value": {"value": 0.1, "unit": "N*m"},
         "step_time": {"value": 350, "unit": "ms"}
@@ -36,6 +38,7 @@
       "type": "labcontrol.control.pid",
       "type_version": 1,
       "name": "速度控制器",
+      "position": [180, 10],
       "params": {
         "ki": 5,
         "kp": 0.2,
@@ -51,6 +54,7 @@
       "type": "labcontrol.math.gain",
       "type_version": 1,
       "name": "電阻壓降",
+      "position": [900, 200],
       "params": {
         "gain": {"value": 2, "unit": "ohm"}
       }
@@ -60,6 +64,7 @@
       "type": "labcontrol.math.gain",
       "type_version": 1,
       "name": "反電動勢",
+      "position": [1620, 170],
       "params": {
         "gain": {"value": 0.05, "unit": "V*s/rad"}
       }
@@ -69,6 +74,7 @@
       "type": "labcontrol.sources.constant",
       "type_version": 1,
       "name": "電感",
+      "position": [360, 160],
       "params": {
         "value": {"value": 1, "unit": "mH"}
       }
@@ -78,6 +84,7 @@
       "type": "labcontrol.math.sum",
       "type_version": 1,
       "name": "電感電壓",
+      "position": [360, 40],
       "params": {
         "signs": "+--"
       }
@@ -87,6 +94,7 @@
       "type": "labcontrol.math.product",
       "type_version": 1,
       "name": "電流變化率",
+      "position": [540, 100],
       "params": {
         "operations": "*/"
       }
@@ -96,6 +104,7 @@
       "type": "labcontrol.continuous.integrator",
       "type_version": 1,
       "name": "電流",
+      "position": [720, 100],
       "params": {}
     },
     {
@@ -103,6 +112,7 @@
       "type": "labcontrol.math.gain",
       "type_version": 1,
       "name": "馬達轉矩",
+      "position": [900, 0],
       "params": {
         "gain": {"value": 0.05, "unit": "N*m/A"}
       }
@@ -112,6 +122,7 @@
       "type": "labcontrol.math.gain",
       "type_version": 1,
       "name": "摩擦轉矩",
+      "position": [1620, 270],
       "params": {
         "gain": {"value": 1e-05, "unit": "N*m*s/rad"}
       }
@@ -121,6 +132,7 @@
       "type": "labcontrol.sources.constant",
       "type_version": 1,
       "name": "轉動慣量",
+      "position": [1080, 210],
       "params": {
         "value": {"value": 5e-05, "unit": "kg*m^2"}
       }
@@ -130,6 +142,7 @@
       "type": "labcontrol.math.sum",
       "type_version": 1,
       "name": "淨轉矩",
+      "position": [1080, 90],
       "params": {
         "signs": "+--"
       }
@@ -139,6 +152,7 @@
       "type": "labcontrol.math.product",
       "type_version": 1,
       "name": "角加速度",
+      "position": [1260, 150],
       "params": {
         "operations": "*/"
       }
@@ -148,6 +162,7 @@
       "type": "labcontrol.continuous.integrator",
       "type_version": 1,
       "name": "轉速",
+      "position": [1440, 150],
       "params": {}
     },
     {
@@ -155,6 +170,7 @@
       "type": "labcontrol.output.scope",
       "type_version": 1,
       "name": "示波器",
+      "position": [1620, 10],
       "params": {
         "inputs": 5
       }

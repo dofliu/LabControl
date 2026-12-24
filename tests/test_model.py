@@ -441,3 +441,33 @@ def test_check_is_repeatable(model):
     assert [str(p) for p in first.problems] == [str(p) for p in second.problems]
     assert first.shapes == second.shapes
     assert all(isinstance(p.error, LabControlError) for p in first.problems)
+
+
+def test_positions(model):
+    a, b = model.add("test.sum"), model.add("test.sum")
+    assert model.position(a) is None
+    model.place({a: (10, -20), b: (0, 0)})
+    model.rename(a, "甲")
+    model.set_params(a, {"count": 3})
+    assert model.position(a) == (10, -20)
+    assert (model.position(a).x, model.position(a).y) == (10, -20)
+    model.place({b: None})
+    assert model.position(b) is None
+    model.remove(a)
+    with pytest.raises(ModelError, match="沒有識別碼"):
+        model.position(a)
+    assert model.position(model.add("test.sum")) is None
+
+
+@pytest.mark.parametrize(
+    "bad", [(1,), (1, 2, 3), (0.5, 0), (1.0, 2), (True, 0), ("1", "2"), (10**7 + 1, 0), (0, -(10**8))]
+)
+def test_bad_position_changes_nothing(model, bad):
+    a, b = model.add("test.sum"), model.add("test.sum", "乙")
+    model.place({a: (1, 2)})
+    with pytest.raises(ModelError, match="位置") as caught:
+        model.place({a: (5, 6), b: bad})
+    assert caught.value.block == "乙"
+    with pytest.raises(ModelError, match="沒有識別碼"):
+        model.place({a: (5, 6), "b99": (0, 0)})
+    assert (model.position(a), model.position(b)) == ((1, 2), None)

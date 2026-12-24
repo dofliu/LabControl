@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
+from numbers import Integral
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
@@ -19,6 +20,9 @@ from labcontrol.core.spec import BlockSpec, PortSpec, check_si_units
 from labcontrol.core.units import Temperature, UnitError, conversion
 
 
+POSITION_LIMIT = 10_000_000  # 座標的絕對值上限，遠大於實際需要，只用來擋下錯誤的內容
+
+
 class ModelError(LabControlError):
     """模型的組成有誤，例如名稱重複或接到不存在的埠。"""
 
@@ -28,6 +32,13 @@ class PortRef(NamedTuple):
 
     block_id: str
     port: str
+
+
+class Point(NamedTuple):
+    """模組在方塊圖上的位置（左上角）。單位是介面的點，向右、向下為正，可為負數。"""
+
+    x: int
+    y: int
 
 
 class Connection(NamedTuple):
@@ -65,6 +76,7 @@ class SavedBlock(NamedTuple):
     version: int
     name: str
     params: Mapping[str, Any]
+    position: tuple[int, int] | None = None
 
 
 class _Unavailable(Block):
@@ -120,6 +132,7 @@ class Model:
         self._registry = registry
         self._nodes: dict[str, Node] = {}
         self._links: dict[PortRef, PortRef] = {}  # 輸入埠 → 輸出埠，因此每個輸入只有一個來源
+        self._positions: dict[str, Point] = {}  # 只含已經有位置的模組
         self._last_id = 0
         self._approved: set[tuple[str, str]] = set()  # 同意執行的（類型代號，程式碼）
 
@@ -151,6 +164,7 @@ class Model:
                 )
             name = model._check_name(saved.name)
             model._nodes[saved.id] = _restore_node(registry, saved, name)
+            model.place({saved.id: saved.position})
         for source, target in connections:
             source, target = PortRef(*source), PortRef(*target)
             for ref in (source, target):
@@ -195,6 +209,10 @@ class Model:
                 f"模型中沒有識別碼為「{block_id}」的模組", fix="確認模組沒有被刪除"
             ) from None
 
+    def position(self, block_id: str) -> Point | None:
+        """方塊圖上的位置；還沒有位置時為 None，例如以 Python 建立的模型。"""
+        return self._positions.get(self.node(block_id).id)
+
     # --- 編輯 ---
 
     def add(
@@ -216,7 +234,17 @@ class Model:
             for target, source in self._links.items()
             if block_id not in (target.block_id, source.block_id)
         }
+        self._positions.pop(block_id, None)
         del self._nodes[block_id]
+
+    def place(self, positions: Mapping[str, tuple[int, int] | None]) -> None:
+        """一次設定數個模組的位置，None 表示清除。位置不影響檢查與模擬。"""
+        checked = {self.node(i).id: self._check_position(i, p) for i, p in positions.items()}
+        for block_id, point in checked.items():
+            if point is None:
+                self._positions.pop(block_id, None)
+            else:
+                self._positions[block_id] = point
 
     def rename(self, block_id: str, name: str) -> None:
         node = self.node(block_id)
@@ -438,6 +466,21 @@ class Model:
             block=self.node(ref.block_id).name,
             port=ref.port,
         )
+
+    def _check_position(self, block_id: str, position: tuple[int, int] | None) -> Point | None:
+        if position is None:
+            return None
+        values = tuple(position)
+        if len(values) != 2 or not all(
+            isinstance(x, Integral) and not isinstance(x, bool) and abs(x) <= POSITION_LIMIT
+            for x in values
+        ):
+            raise ModelError(
+                f"模組的位置「{values}」不合規定",
+                fix=f"使用兩個整數（水平、垂直），絕對值不超過 {POSITION_LIMIT}",
+                block=self.node(block_id).name,
+            )
+        return Point(int(values[0]), int(values[1]))
 
     def _free_name(self, label: str) -> str:
         used = {node.name for node in self.nodes}

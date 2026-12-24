@@ -195,8 +195,11 @@ class DocumentFormat:
 
 
 def render(value: Any, indent: str = "") -> str:
-    """固定的排版：陣列、帶單位的數值與每條連線各占一行，用 git 比對時容易看出改了什麼。"""
+    """固定的排版：陣列、帶單位的數值、每條連線與多行文字的每一行各占一行，方便用 git 比對。"""
     inner = indent + "  "
+    if isinstance(value, dict) and set(value) == {"lines"}:
+        lines = [inner + _compact(x) for x in value["lines"]]
+        return '{"lines": [\n' + ",\n".join(lines) + f"\n{indent}]}}"
     if isinstance(value, dict) and value and set(value) not in ({"from", "to"}, {"value", "unit"}):
         lines = [f"{inner}{_compact(key)}: {render(x, inner)}" for key, x in value.items()]
         return "{\n" + ",\n".join(lines) + f"\n{indent}}}"

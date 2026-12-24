@@ -1,7 +1,7 @@
 {
   "format": "labcontrol-model",
-  "format_version": 1,
-  "app_version": "0.1.0",
+  "format_version": 2,
+  "app_version": "0.2.0",
   "simulation": {
     "solver": "rk4",
     "step": "0.00005",
@@ -16,6 +16,7 @@
       "type": "labcontrol.sources.step",
       "type_version": 1,
       "name": "電源電壓",
+      "position": [0, 30],
       "params": {
         "final_value": 5,
         "step_time": {"value": 10, "unit": "ms"}
@@ -26,6 +27,7 @@
       "type": "labcontrol.math.gain",
       "type_version": 1,
       "name": "電阻壓降",
+      "position": [720, 120],
       "params": {
         "gain": {"value": 4, "unit": "ohm"}
       }
@@ -35,6 +37,7 @@
       "type": "labcontrol.sources.constant",
       "type_version": 1,
       "name": "電感",
+      "position": [180, 160],
       "params": {
         "value": {"value": 10, "unit": "mH"}
       }
@@ -44,6 +47,7 @@
       "type": "labcontrol.sources.constant",
       "type_version": 1,
       "name": "電容",
+      "position": [540, 0],
       "params": {
         "value": {"value": 100, "unit": "uF"}
       }
@@ -53,6 +57,7 @@
       "type": "labcontrol.math.sum",
       "type_version": 1,
       "name": "電感電壓",
+      "position": [180, 40],
       "params": {
         "signs": "+--"
       }
@@ -62,6 +67,7 @@
       "type": "labcontrol.math.product",
       "type_version": 1,
       "name": "電流變化率",
+      "position": [360, 100],
       "params": {
         "operations": "*/"
       }
@@ -71,6 +77,7 @@
       "type": "labcontrol.continuous.integrator",
       "type_version": 1,
       "name": "電流",
+      "position": [540, 100],
       "params": {}
     },
     {
@@ -78,6 +85,7 @@
       "type": "labcontrol.math.product",
       "type_version": 1,
       "name": "電容電壓變化率",
+      "position": [720, 20],
       "params": {
         "operations": "*/"
       }
@@ -87,6 +95,7 @@
       "type": "labcontrol.continuous.integrator",
       "type_version": 1,
       "name": "電容電壓",
+      "position": [900, 30],
       "params": {}
     },
     {
@@ -94,6 +103,7 @@
       "type": "labcontrol.output.scope",
       "type_version": 1,
       "name": "示波器",
+      "position": [1080, 20],
       "params": {
         "inputs": 3
       }

@@ -234,7 +234,7 @@ def test_block_gives_identical_results_after_reload(kind, params, solver):
 EXPECTED = """\
 {
   "format": "labcontrol-model",
-  "format_version": 1,
+  "format_version": 2,
   "app_version": "%s",
   "simulation": {
     "solver": "rk45",
@@ -250,6 +250,7 @@ EXPECTED = """\
       "type": "labcontrol.sources.step",
       "type_version": 1,
       "name": "目標轉速",
+      "position": [-20, 30],
       "params": {
         "final_value": 100,
         "step_time": {"value": 5, "unit": "ms"}
@@ -260,6 +261,7 @@ EXPECTED = """\
       "type": "labcontrol.math.gain",
       "type_version": 1,
       "name": "增益",
+      "position": [180, 0],
       "params": {
         "gain": [[1.0, 2.0], [0.1, -3.0]]
       }
@@ -269,6 +271,7 @@ EXPECTED = """\
       "type": "labcontrol.output.terminator",
       "type_version": 1,
       "name": "終端",
+      "position": null,
       "params": {}
     }
   ],
@@ -293,6 +296,7 @@ def example():
     model.remove(gone)
     model.connect((b, "y"), (c, "u"))
     model.connect((a, "y"), (b, "u"))
+    model.place({b: (np.int64(180), 0), a: (-20, 30)})
     return model, SimulationSettings("rk45", Fraction(1, 3), 5, rtol=1e-8)
 
 
@@ -386,6 +390,31 @@ def test_values_that_json_cannot_hold_are_rejected(value):
     with pytest.raises(ModelFileError) as caught:
         modelfile._document().encode(value, "參數「x」", "甲")
     assert caught.value.block == "甲"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["\n", "a\n", "\na", "a\n\n\tb", "a\r\nb\r\n", 'x = "\\n"\ny', "中文\u2028行\n尾"],
+)
+def test_multiline_text_is_saved_line_by_line(text):
+    registry = library(plugin_block(params=(ParamSpec("s", "文字", "", ParamKind.TEXT),)))
+    model = Model(registry)
+    block_id = model.add("plugin.offset", params={"s": text})
+    saved = dump_model(model)
+    assert parse_model(saved, registry).model.node(block_id).params["s"] == text
+    assert json.loads(saved)["blocks"][0]["params"]["s"] == {"lines": text.split("\n")}
+
+
+def test_changing_one_line_of_code_changes_one_line_of_the_file():
+    texts = []
+    for gain in (2, 3):
+        model = new_model()
+        code = f"def outputs(t, u, p):\n    y = {gain} * u[0]\n    return y\n"
+        model.add("labcontrol.custom.python_function", params={"code": code})
+        texts.append(dump_model(model).split("\n"))
+    assert len(texts[0]) == len(texts[1])
+    changed = [(a, b) for a, b in zip(*texts, strict=True) if a != b]
+    assert changed == [('          "    y = 2 * u[0]",', '          "    y = 3 * u[0]",')]
 
 
 # --- 模擬設定 ---
@@ -669,7 +698,16 @@ def drop(*path):
         (put("blocks", 1, "name", value="目標轉速"), "「目標轉速」已經使用"),
         (put("blocks", 1, "name", value=" "), "名稱"),
         (put("blocks", 1, "type_version", value=0), "第 2 個模組的欄位「type_version」"),
+        (drop("blocks", 1, "position"), "第 2 個模組缺少欄位「position」"),
+        (put("blocks", 1, "position", value="0,0"), "第 2 個模組的欄位「position」"),
+        (put("blocks", 1, "position", value=[1]), "「增益」：模組的位置「(1,)」"),
+        (put("blocks", 1, "position", value=[1, 2.5]), "模組的位置"),
+        (put("blocks", 1, "position", value=[True, 2]), "模組的位置"),
+        (put("blocks", 1, "position", value=[0, 10_000_001]), "模組的位置"),
         (put("blocks", 1, "params", value=[]), "params"),
+        (put("blocks", 1, "params", "gain", value={"lines": []}), "gain"),
+        (put("blocks", 1, "params", "gain", value={"lines": "a"}), "gain"),
+        (put("blocks", 1, "params", "gain", value={"lines": ["a", 1]}), "gain"),
         (put("blocks", 1, "params", "gain", value=None), "gain"),
         (put("blocks", 1, "params", "gain", value=[[[1]]]), "gain"),
         (put("blocks", 1, "params", "gain", value={"value": 1}), "gain"),
@@ -723,10 +761,10 @@ def test_truncation_at_any_position_is_detected():
 
 
 def test_newer_format_is_refused_before_reading_the_content():
-    text = json.dumps({"format": "labcontrol-model", "format_version": 2, "app_version": "9.9"})
+    text = json.dumps({"format": "labcontrol-model", "format_version": 3, "app_version": "9.9"})
     with pytest.raises(ModelFileError) as caught:
         parse_model(text, LIBRARY)
-    assert "第 2 版" in caught.value.reason and "9.9" in caught.value.fix
+    assert "第 3 版" in caught.value.reason and "9.9" in caught.value.fix
 
 
 def test_signal_errors_are_reported_by_check_not_by_loading():
@@ -821,22 +859,38 @@ def test_old_formats_are_upgraded_step_by_step(monkeypatch, tmp_path):
     save_model(path, *example())
     before = path.read_bytes()
 
-    def rename_v2(data):
+    def rename(data):
         return {("結束" if k == "last_id" else k): v for k, v in data.items()}
 
-    def rename_v3(data):
+    def restore(data):
         return {("last_id" if k == "結束" else k): v for k, v in data.items()}
 
-    monkeypatch.setattr(modelfile, "FORMAT_VERSION", 3)
-    monkeypatch.setattr(modelfile, "UPGRADES", {1: rename_v2, 2: rename_v3})
+    monkeypatch.setattr(modelfile, "FORMAT_VERSION", 4)
+    monkeypatch.setattr(modelfile, "UPGRADES", {2: rename, 3: restore})
     loaded = load_model(path, LIBRARY)
-    assert loaded.upgraded_from == 1
+    assert loaded.upgraded_from == 2
     assert loaded.model.last_id == 4
     assert path.read_bytes() == before
-    assert json.loads(dump_model(loaded.model))["format_version"] == 3
-    monkeypatch.setattr(modelfile, "UPGRADES", {1: rename_v2, 2: lambda data: data["沒有"]})
-    with pytest.raises(ModelFileError, match="第 2 版格式升級"):
+    assert json.loads(dump_model(loaded.model))["format_version"] == 4
+    monkeypatch.setattr(modelfile, "UPGRADES", {2: rename, 3: lambda data: data["沒有"]})
+    with pytest.raises(ModelFileError, match="第 3 版格式升級"):
         load_model(path, LIBRARY)
+
+
+def test_version_1_files_have_no_positions():
+    """第 1 版升級後，除了位置與多行文字的寫法，內容和原本相同。"""
+    for path in DATA.glob("v1/*.lcmodel"):
+        old = json.loads(path.read_text("utf-8"))
+        loaded = load_model(path, LIBRARY)
+        assert loaded.upgraded_from == 1
+        new = json.loads(dump_model(loaded.model, loaded.settings))
+        assert {b.pop("position") for b in new["blocks"]} == {None}
+        for block in new["blocks"]:
+            for name, value in block["params"].items():
+                if isinstance(value, dict) and "lines" in value:
+                    block["params"][name] = "\n".join(value["lines"])
+        for key in ("simulation", "last_id", "blocks", "connections"):
+            assert new[key] == old[key]
 
 
 def write_reference(path, model, settings):
