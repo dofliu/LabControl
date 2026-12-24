@@ -79,12 +79,10 @@ def _width(series: Series) -> int:
 
 def _columns(series: Series) -> Iterator[tuple[str, np.ndarray]]:
     unit = "" if series.unit is None else f" [{series.unit}]"
-    values = series.values
-    if values.dtype == np.bool_:
-        values = values.astype(np.int64)  # 寫成 0 與 1，試算表才能直接畫圖
-    for index in np.ndindex(values.shape[1:]):
-        position = f"({','.join(str(i + 1) for i in index)})" if index else ""
-        yield _plain(f"{series.name}{position}{unit}"), values[(slice(None), *index)]
+    for name, values in series.elements():
+        if values.dtype == np.bool_:
+            values = values.astype(np.int64)  # 寫成 0 與 1，試算表才能直接畫圖
+        yield _plain(f"{name}{unit}"), values
 
 
 def _plain(text: str) -> str:

@@ -16,7 +16,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gui = ["PySide6>=6.8", "pyqtgraph>=0.13.7"]
+# 上限是已測試的範圍；放寬前先執行 tests/test_waveform.py。
+gui = ["PySide6>=6.8,<7", "pyqtgraph>=0.13.7,<0.15"]
 # python-control 目前只用於獨立比對，不是執行時相依。
 test = ["pytest>=8", "pytest-qt>=4.4", "control>=0.10.1"]
 

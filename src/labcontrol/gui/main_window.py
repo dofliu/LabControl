@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import traceback
 from fractions import Fraction
 from pathlib import Path
@@ -31,9 +32,13 @@ from labcontrol.core.modelfile import SUFFIX, ModelFile, load_model
 from labcontrol.engine.execution import Execution, RunState, RunStatus
 from labcontrol.gui.code_dialog import CodeDialog
 from labcontrol.gui.signal_table import SignalTable
+from labcontrol.gui.waveform import Waveform
 
 SPEEDS = (0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, None)
 _REFRESH_MS = 50
+# 計算與介面輪流使用直譯器的間隔（秒）。畫一次圖要交接近百次，用預設的 5 毫秒時，
+# 不限速執行會讓介面停頓將近 1 秒；量測結果見 docs/TESTING.md。
+_SWITCH_INTERVAL = 0.0005
 # 關閉視窗時等待目前這一步算完的上限（秒）；算不完時執行緒隨程式結束。
 _CLOSE_TIMEOUT = 1.0
 
@@ -41,7 +46,8 @@ _CLOSE_TIMEOUT = 1.0
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.resize(960, 600)
+        sys.setswitchinterval(_SWITCH_INTERVAL)
+        self.resize(1200, 760)
         self._registry = load_library()
         self._path: Path | None = None
         self._opened: ModelFile | None = None
@@ -113,13 +119,20 @@ class MainWindow(QMainWindow):
         self.summary = QLabel()
         self.summary.setTextFormat(Qt.TextFormat.PlainText)  # 檔名不可被當成 HTML
         self.summary.setWordWrap(True)
+        self.waveform = Waveform()
         self.table = SignalTable()
+        signals = QSplitter(Qt.Orientation.Horizontal)
+        signals.addWidget(self.waveform)
+        signals.addWidget(self.table)
+        signals.setStretchFactor(0, 5)
+        signals.setStretchFactor(1, 3)
+        signals.setChildrenCollapsible(False)
         self.messages = QPlainTextEdit()
         self.messages.setReadOnly(True)
         splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(self.table)
+        splitter.addWidget(signals)
         splitter.addWidget(self.messages)
-        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 1)
         splitter.setChildrenCollapsible(False)  # 訊息不可被收起而看不到
         page = QWidget()
@@ -190,6 +203,7 @@ class MainWindow(QMainWindow):
             )
             self._decimals = _decimals(settings.step)
             self.table.set_plan(None)
+            self.waveform.set_simulation(None)
             self.pages.setCurrentIndex(1)
         self.setWindowTitle(title)
         self._show_messages()
@@ -261,6 +275,7 @@ class MainWindow(QMainWindow):
             self._show_error("無法執行", error)
             return
         self.table.set_plan(simulation.plan)
+        self.waveform.set_simulation(simulation)
 
     def _approved(self) -> bool:
         """沒有自訂程式碼，或使用者看過全文後同意。"""
@@ -293,6 +308,7 @@ class MainWindow(QMainWindow):
         if status is None:
             return
         self.table.show_values(self._execution.latest[1])
+        self.waveform.refresh(force=not active)  # 結束後定時器會停止，最後一次不可略過
         if not active and self._timer.isActive():
             self._timer.stop()
             self._show_outcome(status)

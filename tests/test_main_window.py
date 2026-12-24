@@ -123,6 +123,8 @@ def test_examples_run_to_the_same_result_as_without_gui(window, qtbot, path):
     opened = load_model(path, load_library())
     with prepare(opened.model, opened.settings) as simulation:
         simulation.run(opened.settings.stop_time)
+    for curve in window.waveform._curves:  # 停止更新前，最後一筆也要畫出來
+        assert curve.getData()[0][-1] == pytest.approx(float(opened.settings.stop_time))
     shown = window._execution.simulation.result.records
     for mine, expected in zip(shown, simulation.result.records, strict=True):
         np.testing.assert_array_equal(mine.time, expected.time)
@@ -185,6 +187,15 @@ def test_opening_another_model_replaces_everything(window, qtbot, tmp_path):
     window.run_action.trigger()
     wait_for(qtbot, window, RunState.FINISHED)
     assert cell(window, "積分") == "4"
+
+
+def test_opening_a_model_that_cannot_run_clears_the_waveform(window, qtbot, tmp_path):
+    window.open_file(save(tmp_path / "a.lcmodel", ramp))
+    assert window.waveform.legend.rowCount() == 1
+    # 還沒同意自訂程式碼時不會建立模擬，不可留下前一個模型的曲線。
+    code = "def outputs(t, u, p):\n    return u"
+    window.open_file(save(tmp_path / "b.lcmodel", custom(code)))
+    assert window.waveform.legend.rowCount() == 0
 
 
 def test_upgraded_file_is_mentioned(window, tmp_path, monkeypatch):
@@ -452,6 +463,12 @@ def test_values_are_formatted_by_kind():
         "y", "輸出", kind=SignalKind.ENUM, enum=EnumSpec("模式", {0: "手動", 1: "自動"})
     )
     assert format_value(np.int64(1), enum) == "自動"
+
+
+def test_values_stay_readable_in_a_small_window(window):
+    window.open_file(EXAMPLES / "dc_motor_speed.lcmodel")
+    window.resize(700, 500)
+    assert window.table.columnWidth(2) >= 80
 
 
 def test_table_updates_rows_after_scrolling(window, qtbot, tmp_path):

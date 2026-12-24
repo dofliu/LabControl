@@ -13,12 +13,14 @@ from labcontrol.core.errors import visible
 from labcontrol.core.signals import SignalKind
 from labcontrol.core.spec import PortSpec
 from labcontrol.engine.compiler import Plan
+from labcontrol.engine.recording import Series
 
 _MAX_ELEMENTS = 9
 _VALUE = 2  # 目前值的欄位
+_VALUE_WIDTH = 100
 
 
-def format_value(value: Any, port: PortSpec) -> str:
+def format_value(value: Any, port: PortSpec | Series) -> str:
     """訊號值的顯示文字。向量寫成 ``[1, 2]``，矩陣以分號分隔列；元素太多時只顯示前面幾個。"""
 
     def one(x: Any) -> str:
@@ -65,6 +67,9 @@ class SignalTable(QTableWidget):
         self._shown = [""] * len(signals)
         for column in (0, 1, 3):
             self.resizeColumnToContents(column)
+        # 視窗縮小時，數值仍可完整顯示；名稱很長時不超過 360 點，改用捲動。
+        others = sum(self.columnWidth(column) for column in (0, 1, 3))
+        self.setMinimumWidth(min(others + _VALUE_WIDTH + 24, 360))
 
     def show_values(self, values: Sequence[Any]) -> None:
         """更新數值。``values`` 的順序與計畫相同；還沒有值時是空的。

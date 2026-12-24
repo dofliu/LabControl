@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -44,6 +44,12 @@ class Series:
                 f"訊號「{self.name}」沒有指定單位，不能換算", fix="直接使用 values，並自行確認單位"
             )
         return conversion(self.unit, unit, self.temperature).apply(self.values)
+
+    def elements(self) -> Iterator[tuple[str, np.ndarray]]:
+        """逐一列出每個元素的名稱與數值。向量與矩陣的名稱後面加上由 1 開始的編號。"""
+        for index in np.ndindex(self.values.shape[1:]):
+            position = f"({','.join(str(i + 1) for i in index)})" if index else ""
+            yield f"{self.name}{position}", self.values[(slice(None), *index)]
 
 
 @dataclass(frozen=True, eq=False)
