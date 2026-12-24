@@ -1,0 +1,98 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 1,
+  "app_version": "0.1.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0001",
+    "stop_time": "0.08",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 8,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "電源電壓",
+      "params": {
+        "final_value": 5,
+        "step_time": {"value": 10, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "電阻",
+      "params": {
+        "value": {"value": 1, "unit": "kohm"}
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "電容",
+      "params": {
+        "value": {"value": 10, "unit": "uF"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "電阻電壓",
+      "params": {
+        "signs": "+-"
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.math.product",
+      "type_version": 1,
+      "name": "電流",
+      "params": {
+        "operations": "*/"
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.math.product",
+      "type_version": 1,
+      "name": "電容電壓變化率",
+      "params": {
+        "operations": "*/"
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.continuous.integrator",
+      "type_version": 1,
+      "name": "電容電壓",
+      "params": {}
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "params": {
+        "inputs": 3
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b4", "u1"]},
+    {"from": ["b7", "y"], "to": ["b4", "u2"]},
+    {"from": ["b4", "y"], "to": ["b5", "u1"]},
+    {"from": ["b2", "y"], "to": ["b5", "u2"]},
+    {"from": ["b5", "y"], "to": ["b6", "u1"]},
+    {"from": ["b3", "y"], "to": ["b6", "u2"]},
+    {"from": ["b6", "y"], "to": ["b7", "u"]},
+    {"from": ["b1", "y"], "to": ["b8", "u1"]},
+    {"from": ["b7", "y"], "to": ["b8", "u2"]},
+    {"from": ["b5", "y"], "to": ["b8", "u3"]}
+  ]
+}

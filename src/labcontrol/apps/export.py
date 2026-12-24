@@ -41,7 +41,7 @@ def write_csv(path: str | os.PathLike[str], record: Record) -> None:
     """輸出一個記錄模組。數值是 SI，並以能完整還原的位數寫出。
 
     第一欄是時間，其後依輸入埠的順序；向量與矩陣的每個元素各占一欄，編號由 1 開始。
-    開頭有 BOM，Excel 才能正確顯示中文。
+    開頭有 BOM，Excel 才能正確顯示中文。名稱不會被試算表當成公式執行。
     """
     columns = [record.time]
     header = ["時間 [s]"]
@@ -61,7 +61,7 @@ def write_csv(path: str | os.PathLike[str], record: Record) -> None:
                 values = [
                     c[part].tolist()
                     if enum is None
-                    else [enum.members[x] for x in c[part].tolist()]
+                    else [_plain(enum.members[x]) for x in c[part].tolist()]
                     for c, enum in zip(columns, enums, strict=True)
                 ]
                 writer.writerows(zip(*values, strict=True))
@@ -84,4 +84,9 @@ def _columns(series: Series) -> Iterator[tuple[str, np.ndarray]]:
         values = values.astype(np.int64)  # 寫成 0 與 1，試算表才能直接畫圖
     for index in np.ndindex(values.shape[1:]):
         position = f"({','.join(str(i + 1) for i in index)})" if index else ""
-        yield f"{series.name}{position}{unit}", values[(slice(None), *index)]
+        yield _plain(f"{series.name}{position}{unit}"), values[(slice(None), *index)]
+
+
+def _plain(text: str) -> str:
+    """試算表會執行以這些字元開頭的文字；模型檔可能來自別人，因此在前面加上單引號。"""
+    return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text

@@ -1,0 +1,236 @@
+"""examples/ 的範例：只由內建模組組成，結果和解析解、SciPy 或 python-control 比對。
+
+比對用的物理參數另外寫在這裡，不由檔案讀取，因此檔案中的參數或接線有誤也會被發現。
+"""
+
+import contextlib
+import csv
+import io
+import re
+from pathlib import Path
+
+import control
+import numpy as np
+import pytest
+from scipy.linalg import expm
+
+from labcontrol import cli
+from labcontrol.blocks.library import load_library
+from labcontrol.core.modelfile import dump_model, load_model
+from labcontrol.core.registry import BUILTIN
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.simulation import Simulation
+
+LIBRARY = load_library()
+FOLDER = Path(__file__).parents[1] / "examples"
+FILES = sorted(FOLDER.glob("*.lcmodel"))
+NAMES = {"rc_circuit", "rlc_circuit", "mass_spring_damper", "dc_motor_speed"}
+
+
+def simulate(name, changes=None, **settings):
+    """執行範例，回傳時間與「訊號名稱 → 數值」。``changes`` 是「模組名稱 → 要改的參數」。"""
+    opened = load_model(FOLDER / f"{name}.lcmodel", LIBRARY)
+    model, s = opened.model, opened.settings
+    ids = {node.name: node.id for node in model.nodes}
+    for block, params in (changes or {}).items():
+        model.set_params(ids[block], params)
+    options = {"solver": s.solver, "step": s.step, "rtol": s.rtol, "atol": s.atol, **settings}
+    stop = options.pop("stop_time", s.stop_time)
+    with Simulation(compile_model(model), **options) as simulation:
+        simulation.run(stop)
+    record = simulation.result["示波器"]
+    return record.time, {series.name: series.values for series in record.series}
+
+
+# --- 檔案 ---
+
+
+def test_every_example_is_covered():
+    assert {path.stem for path in FILES} == NAMES
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
+def test_file_uses_only_builtin_blocks_and_has_no_problems(path):
+    opened = load_model(path, LIBRARY)
+    assert opened.model.check().problems == ()
+    assert opened.upgraded_from is None
+    assert {LIBRARY.source(node.type_id) for node in opened.model.nodes} == {BUILTIN}
+    assert not opened.model.pending_code  # 不用自訂程式碼補模組庫的不足
+    # 內容是標準排版，之後以軟體修改時 git 只會顯示真正的差異。
+    text = path.read_text(encoding="utf-8")
+    version = re.compile(r'"app_version": "[^"]*"')
+    assert version.sub("", dump_model(opened.model, opened.settings)) == version.sub("", text)
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
+def test_command_line_gives_the_same_result_as_python(path, tmp_path, capsys):
+    assert cli.main(["check", str(path)]) == 0
+    assert cli.main(["run", str(path), "-o", str(tmp_path)]) == 0
+    assert "錯誤" not in capsys.readouterr().out
+    with open(tmp_path / f"{path.stem}-示波器.csv", encoding="utf-8-sig", newline="") as file:
+        header, *rows = csv.reader(file)
+    time, signals = simulate(path.stem)
+    assert header == ["時間 [s]", *signals]
+    np.testing.assert_array_equal(np.array(rows, float), np.column_stack([time, *signals.values()]))
+
+
+def test_readme_example_and_listing():
+    text = (FOLDER / "README.md").read_text(encoding="utf-8")
+    assert {name for name in NAMES if f"{name}.lcmodel" in text} == NAMES
+    code, expected = re.search(r"```python\n(.*?)```.*?```text\n(.*?)```", text, re.S).groups()
+    output = io.StringIO()
+    with contextlib.chdir(FOLDER.parent), contextlib.redirect_stdout(output):
+        exec(compile(code, "README", "exec"), {"__name__": "example"})
+    assert output.getvalue() == expected
+
+
+# --- 電路與機械：解析解 ---
+
+# 檔案的設定（rk4），以及同一檔案改用變步長求解器。
+SOLVERS = [
+    {},
+    {"solver": "rk45", "rtol": 1e-9, "atol": 1e-12},
+    {"solver": "dop853", "rtol": 1e-9, "atol": 1e-12},
+    {"solver": "radau", "rtol": 1e-8, "atol": 1e-11},
+]
+solvers = pytest.mark.parametrize("settings", SOLVERS, ids=["file", "rk45", "dop853", "radau"])
+
+
+def second_order(t, wn, zeta):
+    """單位步階響應 1/(s²/wn² + 2ζs/wn + 1) 與它的微分；欠阻尼，t < 0 時為 0。"""
+    t = np.maximum(t, 0)
+    wd = wn * np.sqrt(1 - zeta**2)
+    decay = np.exp(-zeta * wn * t)
+    y = 1 - decay * (np.cos(wd * t) + zeta * wn / wd * np.sin(wd * t))
+    return y, decay * wn**2 / wd * np.sin(wd * t)
+
+
+@solvers
+def test_rc_circuit_step_response(settings):
+    volts, ohms, farads, start = 5, 1e3, 10e-6, 0.01
+    t, y = simulate("rc_circuit", **settings)
+    expected = volts * -np.expm1(-np.maximum(t - start, 0) / (ohms * farads))
+    source = np.where(t >= start, volts, 0)
+    np.testing.assert_allclose(y["電容電壓"], expected, rtol=0, atol=volts * 1e-8)
+    np.testing.assert_allclose(y["電流"], (source - expected) / ohms, rtol=0, atol=5e-3 * 1e-8)
+
+
+@solvers
+def test_rlc_circuit_step_response(settings):
+    volts, ohms, henries, farads, start = 5, 4, 10e-3, 100e-6, 0.01
+    wn = 1 / np.sqrt(henries * farads)
+    t, found = simulate("rlc_circuit", **settings)
+    y, slope = second_order(t - start, wn, ohms * farads * wn / 2)
+    np.testing.assert_allclose(found["電容電壓"], volts * y, rtol=0, atol=volts * 1e-6)
+    np.testing.assert_allclose(found["電流"], volts * farads * slope, rtol=0, atol=0.5 * 1e-6)
+
+
+@solvers
+def test_mass_spring_damper_step_response(settings):
+    force, mass, damping, stiffness, start = 10, 1, 2, 100, 0.5
+    wn = np.sqrt(stiffness / mass)
+    t, found = simulate("mass_spring_damper", **settings)
+    y, slope = second_order(t - start, wn, damping / (2 * np.sqrt(stiffness * mass)))
+    np.testing.assert_allclose(found["位移"], force / stiffness * y, rtol=0, atol=0.1 * 1e-7)
+    np.testing.assert_allclose(found["速度"], force / stiffness * slope, rtol=0, atol=1e-7)
+
+
+@pytest.mark.parametrize("hertz", [0.2, 1.0, 10 / (2 * np.pi), 2.0, 5.0])
+def test_mass_spring_damper_frequency_response(hertz):
+    """只加正弦力，暫態衰減到 e^-20 以下後，振幅與相位和 1/(ms² + cs + k) 比對（含共振附近）。"""
+    changes = {"步階力": {"final_value": 0}, "正弦力": {"amplitude": 1, "frequency": hertz}}
+    t, found = simulate("mass_spring_damper", changes, step="0.005", stop_time="25")
+    late = t >= 20
+    angle = 2 * np.pi * hertz * t[late]
+    basis = np.column_stack([np.sin(angle), np.cos(angle)])
+    real, imaginary = np.linalg.lstsq(basis, found["位移"][late], rcond=None)[0]
+    s = 2j * np.pi * hertz
+    expected = 1 / (s**2 + 2 * s + 100)
+    assert abs(real + 1j * imaginary - expected) < 1e-5 * abs(expected)
+
+
+# --- 直流馬達速度控制 ---
+
+R, L, K, J, B = 2.0, 1e-3, 0.05, 5e-5, 1e-5
+KP, KI, H, VOLTS = 0.2, 5.0, 1e-3, 24.0
+# 狀態是 [電流, 轉速]，輸入是 [電壓, 負載轉矩]。
+A = np.array([[-R / L, -K / L], [K / J, -B / J]])
+INPUT = np.array([[1 / L, 0], [0, -1 / J]])
+PRECISE = {"solver": "dop853", "step": "0.001", "rtol": 1e-10, "atol": 1e-12}
+
+
+def motor(anti_windup, tracking=1.0, limit=VOLTS):
+    """逐一取樣週期計算：週期內電壓與負載不變，受控體用矩陣指數得到精確解。"""
+    both = expm(H * np.block([[A, INPUT], [np.zeros((2, 4))]]))
+    x, integral, rows = np.zeros(2), 0.0, []
+    for k in range(601):
+        error = (200 if k >= 20 else 0) - x[1]
+        load = 0.1 if k >= 350 else 0
+        raw = KP * error + integral
+        volts = min(max(raw, -limit), limit)
+        rows.append((volts, *x))
+        rate = KI * error
+        if anti_windup == "back_calculation":
+            rate += (volts - raw) / tracking
+        outward = (raw >= limit and error > 0) or (raw <= -limit and error < 0)
+        if not (anti_windup == "clamping" and outward):
+            integral += H * rate
+        x = both[:2, :2] @ x + both[:2, 2:] @ (volts, load)
+    return np.array(rows).T
+
+
+def assert_motor(signals, expected, scale=1.0, every=1):
+    volts, current, speed = expected
+    for name, values, tolerance in (
+        ("速度控制器", volts, 24),
+        ("電流", current, 12),
+        ("轉速", speed, 200),
+    ):
+        np.testing.assert_allclose(
+            signals[name][::every], values, rtol=0, atol=tolerance * scale, err_msg=name
+        )
+
+
+def test_motor_file_matches_exact_sampled_solution():
+    _, found = simulate("dc_motor_speed")
+    assert_motor(found, motor("clamping"), 1e-5, every=10)
+    assert found["速度控制器"].max() == VOLTS  # 確實有飽和
+
+
+@pytest.mark.parametrize("anti_windup", ["clamping", "back_calculation", "none"])
+def test_motor_anti_windup_matches_exact_sampled_solution(anti_windup):
+    changes = {"速度控制器": {"anti_windup": anti_windup, "tracking_time": 0.04}}
+    _, found = simulate("dc_motor_speed", changes, **PRECISE)
+    assert_motor(found, motor(anti_windup, 0.04), 1e-8)
+
+
+def test_motor_without_limit_matches_python_control():
+    _, found = simulate("dc_motor_speed", {"速度控制器": {"limit": "none"}}, **PRECISE)
+    plant = control.c2d(control.ss(A, INPUT, np.eye(2), 0), H, "zoh")
+    controller = control.tf([KP, KI * H - KP], [1, -1], H)
+    loop = control.interconnect(
+        [
+            control.ss(plant, name="plant", inputs=["v", "load"], outputs=["i", "w"]),
+            control.ss(controller, name="pi", inputs="e", outputs="v"),
+            control.summing_junction(["r", "-w"], "e"),
+        ],
+        inputs=["r", "load"],
+        outputs=["v", "i", "w"],
+    )
+    time = np.arange(601) * H
+    k = np.arange(601)
+    inputs = np.array([np.where(k >= 20, 200.0, 0), np.where(k >= 350, 0.1, 0)])
+    assert_motor(found, control.forced_response(loop, time, inputs).outputs, 1e-8)
+
+
+def test_motor_recovers_from_load_and_windup_makes_overshoot_larger():
+    _, found = simulate("dc_motor_speed", stop_time="1.2")
+    # 穩態由靜力平衡手算：轉矩等於負載加摩擦，電壓等於電阻壓降加反電動勢。
+    current = (0.1 + B * 200) / K
+    assert found["轉速"][-1] == pytest.approx(200, abs=0.01)
+    assert found["電流"][-1] == pytest.approx(current, rel=1e-3)
+    assert found["速度控制器"][-1] == pytest.approx(R * current + K * 200, rel=1e-3)
+
+    t, windup = simulate("dc_motor_speed", {"速度控制器": {"anti_windup": "none"}}, stop_time="1.2")
+    before = t < 0.35
+    assert found["轉速"][before].max() < windup["轉速"][before].max() - 1

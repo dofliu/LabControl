@@ -1,0 +1,188 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 1,
+  "app_version": "0.1.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0001",
+    "stop_time": "0.6",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 16,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "目標轉速",
+      "params": {
+        "final_value": {"value": 200, "unit": "rad/s"},
+        "step_time": {"value": 20, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "負載轉矩",
+      "params": {
+        "final_value": {"value": 0.1, "unit": "N*m"},
+        "step_time": {"value": 350, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.control.pid",
+      "type_version": 1,
+      "name": "速度控制器",
+      "params": {
+        "ki": 5,
+        "kp": 0.2,
+        "limit": "both",
+        "lower": -24,
+        "period": {"value": 1, "unit": "ms"},
+        "timing": "discrete",
+        "upper": 24
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "電阻壓降",
+      "params": {
+        "gain": {"value": 2, "unit": "ohm"}
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "反電動勢",
+      "params": {
+        "gain": {"value": 0.05, "unit": "V*s/rad"}
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "電感",
+      "params": {
+        "value": {"value": 1, "unit": "mH"}
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "電感電壓",
+      "params": {
+        "signs": "+--"
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.math.product",
+      "type_version": 1,
+      "name": "電流變化率",
+      "params": {
+        "operations": "*/"
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.continuous.integrator",
+      "type_version": 1,
+      "name": "電流",
+      "params": {}
+    },
+    {
+      "id": "b10",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "馬達轉矩",
+      "params": {
+        "gain": {"value": 0.05, "unit": "N*m/A"}
+      }
+    },
+    {
+      "id": "b11",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "摩擦轉矩",
+      "params": {
+        "gain": {"value": 1e-05, "unit": "N*m*s/rad"}
+      }
+    },
+    {
+      "id": "b12",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "轉動慣量",
+      "params": {
+        "value": {"value": 5e-05, "unit": "kg*m^2"}
+      }
+    },
+    {
+      "id": "b13",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "淨轉矩",
+      "params": {
+        "signs": "+--"
+      }
+    },
+    {
+      "id": "b14",
+      "type": "labcontrol.math.product",
+      "type_version": 1,
+      "name": "角加速度",
+      "params": {
+        "operations": "*/"
+      }
+    },
+    {
+      "id": "b15",
+      "type": "labcontrol.continuous.integrator",
+      "type_version": 1,
+      "name": "轉速",
+      "params": {}
+    },
+    {
+      "id": "b16",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "params": {
+        "inputs": 5
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b15", "y"], "to": ["b3", "measurement"]},
+    {"from": ["b1", "y"], "to": ["b3", "setpoint"]},
+    {"from": ["b9", "y"], "to": ["b4", "u"]},
+    {"from": ["b15", "y"], "to": ["b5", "u"]},
+    {"from": ["b3", "y"], "to": ["b7", "u1"]},
+    {"from": ["b4", "y"], "to": ["b7", "u2"]},
+    {"from": ["b5", "y"], "to": ["b7", "u3"]},
+    {"from": ["b7", "y"], "to": ["b8", "u1"]},
+    {"from": ["b6", "y"], "to": ["b8", "u2"]},
+    {"from": ["b8", "y"], "to": ["b9", "u"]},
+    {"from": ["b9", "y"], "to": ["b10", "u"]},
+    {"from": ["b15", "y"], "to": ["b11", "u"]},
+    {"from": ["b10", "y"], "to": ["b13", "u1"]},
+    {"from": ["b2", "y"], "to": ["b13", "u2"]},
+    {"from": ["b11", "y"], "to": ["b13", "u3"]},
+    {"from": ["b13", "y"], "to": ["b14", "u1"]},
+    {"from": ["b12", "y"], "to": ["b14", "u2"]},
+    {"from": ["b14", "y"], "to": ["b15", "u"]},
+    {"from": ["b1", "y"], "to": ["b16", "u1"]},
+    {"from": ["b15", "y"], "to": ["b16", "u2"]},
+    {"from": ["b3", "y"], "to": ["b16", "u3"]},
+    {"from": ["b9", "y"], "to": ["b16", "u4"]},
+    {"from": ["b2", "y"], "to": ["b16", "u5"]}
+  ]
+}

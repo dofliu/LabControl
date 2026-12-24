@@ -189,7 +189,7 @@
 {
   "format": "labcontrol-model",
   "format_version": 1,
-  "app_version": "0.0.1",
+  "app_version": "0.1.0",
   "simulation": {
     "solver": "rk4",
     "step": "0.001",

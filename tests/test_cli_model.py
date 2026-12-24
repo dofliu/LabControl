@@ -342,6 +342,18 @@ def test_csv_covers_every_kind_and_shape(tmp_path):
     )  # fmt: skip
 
 
+def test_csv_text_is_not_executed_as_a_formula(tmp_path):
+    names = ["=1+1", "+甲", "-速度", "@甲", "甲=1"]
+    mode = EnumSpec("模式", {0: "=2+2", 1: "停止"})
+    columns = [series(name, SignalKind.NUMBER, [-1.0, 1.0]) for name in names]
+    columns.append(series("模式", SignalKind.ENUM, [0, 1], enum=mode))
+    write_csv(tmp_path / "a.csv", record([0.0, 0.1], *columns))
+    header, rows = read(tmp_path / "a.csv")
+    assert header[1:] == ["'=1+1", "'+甲", "'-速度", "'@甲", "甲=1", "模式"]
+    assert [row[-1] for row in rows] == ["'=2+2", "停止"]
+    assert rows[0][1] == "-1.0"  # 數值不受影響
+
+
 @pytest.mark.parametrize("count", [0, 1, 9_999, 10_000, 10_001, 25_000])
 def test_csv_keeps_every_row(tmp_path, count):
     time = np.arange(count) / 7

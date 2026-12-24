@@ -7,7 +7,7 @@ pip install -e ".[gui,test]"
 pytest
 ```
 
-測試預設以 `QT_QPA_PLATFORM=offscreen` 執行，不需要螢幕。Linux 若缺少 `libEGL.so.1`，安裝方式見[使用說明](USER_GUIDE.md#常見問題)。沒有安裝 PySide6 時，介面測試會略過，其餘照常執行。
+測試預設以 `QT_QPA_PLATFORM=offscreen` 執行，不需要螢幕。Linux 若缺少 `libEGL.so.1`，安裝方式見[使用說明](USER_GUIDE.md#常見問題)。沒有安裝 PySide6 時改用 `pytest -p no:pytest-qt`，介面測試會略過，其餘照常執行；少了這個選項，pytest-qt 會因找不到 PySide6 而無法啟動。
 
 以本機結果為準，專案不使用 GitHub Actions。
 
@@ -39,7 +39,8 @@ pytest
 | `test_modelfile.py` | 模型檔：每個內建模組、每個參數存檔再載入後，模擬結果逐點相同；檔案文字固定；缺少外掛、版本不同、參數不合規格仍可開啟且不遺失資料；損壞、截斷與過新的檔案；存檔失敗時保留原檔；舊檔升級與舊檔測試資料 |
 | `test_block_docs.py` | 每個內建模組都有說明並登錄於模組目錄，參數與規格一致，例子的輸出與文件相同 |
 | `test_cli.py` | 指令、缺少或無法載入套件時的處理、不支援中文的輸出編碼 |
-| `test_cli_model.py` | 命令列的檢查與執行：和解析解比對，CSV 還原後與 Python 執行的結果逐點相同；不覆寫既有檔案；發散、中斷與筆數上限；自訂程式碼須以相符的指紋同意，顯示全文時不能隱藏內容；CSV 的各種型別、維度與檔名 |
+| `test_cli_model.py` | 命令列的檢查與執行：和解析解比對，CSV 還原後與 Python 執行的結果逐點相同；不覆寫既有檔案；發散、中斷與筆數上限；自訂程式碼須以相符的指紋同意，顯示全文時不能隱藏內容；CSV 的各種型別、維度與檔名，名稱不會被當成公式 |
+| `test_examples.py` | `examples/` 的範例：只用內建模組；電路與機械和解析解比對（含頻率響應），馬達控制和矩陣指數精確解及 python-control 比對；命令列與 Python 的結果相同；說明中的程式輸出與文件相同 |
 | `test_benchmark.py` | 效能基準程式的每種情形都能執行；不檢查耗時 |
 | `test_gui.py` | 視窗開啟與關閉、關於對話框、事件迴圈 |
 

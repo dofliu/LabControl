@@ -16,8 +16,8 @@ class MainWindow(QMainWindow):
         self.resize(960, 600)
 
         label = QLabel(
-            "LabControl 開發中\n\n目前只有程式骨架，還不能建立或執行模型。\n"
-            "開發進度請見 ROADMAP.md。"
+            "LabControl 開發中\n\n圖形介面還不能建立或執行模型。\n"
+            "目前請使用 Python 或命令列，做法見 docs/USER_GUIDE.md。"
         )
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setWordWrap(True)
