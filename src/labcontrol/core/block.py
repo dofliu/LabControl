@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -196,6 +197,15 @@ class Block:
         不會停在變號之前，因此值為 0 時須當成已經變號。個數在執行中不可改變。以離散方式執行與定步長求解時不使用。
         """
         return _empty()
+
+    def next_jump(self, t: float) -> float:
+        """回傳 ``t`` 之後（不含 ``t``）輸出或斜率下一次跳變的時刻；沒有時回傳無限大。
+
+        給跳變時刻只由時間與參數決定的模組使用，例如方波。變步長求解器會剛好停在該時刻，
+        不必像 ``zero_crossings`` 先跨過再往回找，因此較快也較準確。
+        在跳變的時刻，``outputs`` 須回傳跳變後的值。以離散方式執行與定步長求解時不使用。
+        """
+        return math.inf
 
     def terminate(self) -> None:
         """釋放資源；發生例外時也會呼叫。"""

@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from labcontrol.core.block import Block, BlockState, InitContext, Signals
+from labcontrol.core.block import Block, Signals
 from labcontrol.core.spec import (
     BlockSpec,
     ParamKind,
@@ -78,8 +78,8 @@ class Step(Block):
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._after if t >= self._at else self._before,)
 
-    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        return np.array([t - self._at])
+    def next_jump(self, t: float) -> float:
+        return self._at if t < self._at else math.inf
 
 
 class Ramp(Block):
@@ -101,8 +101,8 @@ class Ramp(Block):
         elapsed = max(0.0, t - self._start)
         return (np.float64(self.params["initial_value"] + self.params["slope"] * elapsed),)
 
-    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        return np.array([t - self._start])  # 斜率在此改變
+    def next_jump(self, t: float) -> float:
+        return self._start if t < self._start else math.inf  # 斜率在此改變
 
 
 class Sine(Block):
@@ -160,26 +160,15 @@ class _Edges:
 
 
 class _Periodic(Block):
-    """方波與脈衝的共同部分。
-
-    離散狀態記住目前的區段，零交越函數是「時間 - 該區段結束的時刻」。它只會由負變正，
-    因此主要時間步比週期長時也不會漏掉跳變。輸出只由時間決定，與狀態無關。
-    """
+    """方波與脈衝的共同部分。輸出只由時間決定，沒有狀態。"""
 
     _edges: _Edges
 
     def _segment(self, t: float) -> int:
         return self._edges.segment(t)
 
-    def initialize(self, context: InitContext) -> BlockState:
-        return BlockState(discrete=np.array([self._segment(0.0)]))
-
-    def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        segment = self._segment(t)
-        return xd if segment == xd[0] else np.array([float(segment)])
-
-    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        return np.array([t - self._edges.end(int(xd[0]))])
+    def next_jump(self, t: float) -> float:
+        return self._edges.end(self._segment(t))
 
 
 class Square(_Periodic):
@@ -236,10 +225,8 @@ class Pulse(_Periodic):
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._levels[self._segment(t) % 2],)
 
-    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        if xd[0] == self._last:
-            return np.array([-1.0])  # 之後不再跳變
-        return super().zero_crossings(t, u, xc, xd)
+    def next_jump(self, t: float) -> float:
+        return math.inf if self._segment(t) == self._last else super().next_jump(t)
 
 
 class Clock(Block):

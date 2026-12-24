@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from fractions import Fraction
-from math import ceil, isfinite, nextafter
+from math import ceil, inf, isfinite, nextafter
+from operator import itemgetter
 from types import TracebackType
 from typing import Any, Self
 
@@ -13,7 +14,7 @@ import numpy as np
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, SpecError
 from labcontrol.core.spec import exact_seconds
-from labcontrol.engine.compiler import Plan, Step, common_divisor
+from labcontrol.engine.compiler import Plan, Signal, Step, common_divisor
 from labcontrol.engine.recording import Recorder, Result
 from labcontrol.engine.solvers import FIXED_STEP_SOLVERS, VARIABLE_STEP_SOLVERS
 
@@ -48,12 +49,16 @@ class _Runner:
         self.rate = None if time.period is None else (int(time.period / h), int(time.offset / h))
         self.feed = feed
         self.inputs = inputs
+        # 執行時每次試算都要用到的資料先整理好，減少迴圈內的查詢。
+        self.take_feed = _taker(feed)
+        self.take_inputs = _taker(inputs)
         self.outputs = step.outputs
         self.part = slice(0, 0)  # 在整體連續狀態中的範圍
         self.xc = self.xd = np.zeros(0)
         self.has_update = type(step.block).update is not Block.update
         self.has_reset = type(step.block).reset is not Block.reset
         self.has_crossings = type(step.block).zero_crossings is not Block.zero_crossings
+        self.has_jumps = type(step.block).next_jump is not Block.next_jump
 
 
 class Simulation:
@@ -135,13 +140,16 @@ class Simulation:
         self._continuous = [r for r in self._runners if r.mode == "continuous"]
         # 離散模組只在取樣時刻改變，不需要尋找它們的零交越。
         self._watched = [r for r in self._continuous if r.has_crossings]
+        self._jumping = [r for r in self._continuous if r.has_jumps]
         self._rates = list(dict.fromkeys(r.rate for r in self._runners if r.rate is not None))
         self._due_cache: dict[tuple[bool, ...], list[_Runner]] = {}
         self._checks = [
-            (s.port, s.shape, s.port.kind.dtype, s.port.enum is not None) for s in plan.signals
+            (_plain_type(s), s.port, s.shape, s.port.kind.dtype, s.port.enum is not None)
+            for s in plan.signals
         ]
         self._x = np.zeros(0)
         self._dynamic: list[_Runner] = []
+        self._inner: list[_Runner] = []  # 步長中間的試算要計算的模組
         self._opened: list[_Runner] = []
         self._current: _Runner | None = None
         self._count = 0
@@ -293,6 +301,7 @@ class Simulation:
         self._events = 0  # 目前主要時間步內的事件數
         self._fresh = True  # 剛開始、剛發生事件或剛調整參數
         self._substep: float | None = None  # 求解器建議的下一步大小
+        self._jump = -inf  # 下一次已知的跳變時刻；已經過去時重新查詢
         self._origin = ""  # 求解器試算中，訊號最先變成無限大或 NaN 的位置
         # 各零交越函數目前在哪一側（1、-1，未知為 0），以及各模組的函數個數。
         self._sides = np.zeros(0)
@@ -360,6 +369,7 @@ class Simulation:
             runner.xd = _frozen(state.discrete)
             parts.append(state.continuous)
         self._dynamic = [r for r in self._runners if r.part.stop > r.part.start]
+        self._inner = self._needed_inside_step()
         self._set_state(np.concatenate([np.zeros(0), *parts]))
         # 所有模組都計算一次：偏移不為 0 的離散模組，以此作為第一個取樣時刻之前的輸出。
         self._outputs(self._runners, self._time(0))
@@ -370,7 +380,7 @@ class Simulation:
             self._outputs(self._continuous, t)
         following = self._time(self._count + 1)
         if self._adaptive is not None:
-            reached = self._integrate(t, following)
+            reached = self._integrate(t, min(following, self._next_jump(t)))
             if reached < following:
                 self._event = reached
                 self._outputs(self._continuous, reached)
@@ -393,11 +403,39 @@ class Simulation:
 
     def _retune(self) -> None:
         """重算目前時刻的輸出，包含平常不重算的常值模組；常值模組沒有輸入，可以先算。"""
-        self._fresh, self._substep = True, None
+        self._fresh, self._substep, self._jump = True, None, -inf
         self._outputs(self._constant, self.time)
         self._outputs(self._due_now(), self.time)
 
+    def _needed_inside_step(self) -> list[_Runner]:
+        """算出微分與零交越函數所需的連續模組，依執行順序；其餘的到主要時間步才計算。"""
+        watched = self._watched if self._adaptive is not None else []
+        needed = {i for r in (*self._dynamic, *watched) for i in r.inputs}
+        found = []
+        for runner in reversed(self._continuous):  # 由下游往上游，一次就能找齊
+            if needed.intersection(runner.outputs):
+                needed.update(runner.feed)
+                found.append(runner)
+        return found[::-1]
+
     # --- 變步長與零交越 ---
+
+    def _next_jump(self, t: float) -> float:
+        """``t`` 之後最早的已知跳變時刻。經過之前不必重新查詢。"""
+        if self._jump <= t:
+            self._jump = inf
+            for runner in self._jumping:
+                self._current = runner
+                jump = runner.block.next_jump(t)
+                if not jump > t:
+                    raise SpecError(
+                        f"next_jump 在 {t:g} 秒回傳 {jump:g}，沒有晚於目前時刻",
+                        fix="回傳目前時刻之後的下一次跳變；沒有時回傳無限大",
+                        block=runner.block.name,
+                    )
+                if jump < self._jump:
+                    self._jump, self._jumper = float(jump), runner
+        return self._jump
 
     def _integrate(self, t: float, end: float) -> float:
         """由 ``t`` 積分到 ``end`` 或第一個零交越，設定該時刻的狀態並回傳時刻。"""
@@ -411,10 +449,13 @@ class Simulation:
                 event = self._find_event(start, stop, state, zero, samples)
                 samples = _SAMPLES
                 if event is not None:
-                    self._fresh, self._substep = True, None
                     self._set_state(state(event).copy())
                     return event
         self._set_state(state(end).copy())
+        if end == self._jump:
+            self._count_event(
+                end, self._jumper, "縮小步長，或加長這個訊號的週期；也可以改用定步長求解器"
+            )
         return end
 
     def _substeps(
@@ -539,7 +580,7 @@ class Simulation:
 
         def changed(t: float) -> np.ndarray:
             self._set_state(state(t).copy())
-            self._outputs(self._continuous, t)
+            self._outputs(self._inner, t)
             values = self._crossings(t)
             hits = (values * sides < 0) | ((values == 0) & ~zero & (sides != 0))
             left = ~hits & (values != 0) & ~np.isnan(values)
@@ -557,28 +598,43 @@ class Simulation:
                 before = after
                 continue
             width = 4 * np.spacing(after)
+            if after == self._jump and (last := nextafter(after, before)) > before:
+                # 變號多半由這次跳變引起；跳變前一刻還沒有變號時，不必再往回找。
+                if (found := changed(last)).any():
+                    after, hits = last, found
+                else:
+                    before = last
             while after - before > width:
                 middle = before + (after - before) / 2
                 if (found := changed(middle)).any():
                     after, hits = middle, found
                 else:
                     before = middle
-            self._events += 1
-            if self._events > MAX_EVENTS:
-                owners = np.repeat(np.arange(len(self._watched)), self._crossing_sizes)
-                raise SimulationError(
-                    f"{after:g} 秒附近，一個主要時間步內的切換超過 {MAX_EVENTS} 次",
-                    fix="加入遲滯模組或最短切換時間，讓系統不會來回切換；也可以改用定步長求解器",
-                    block=self._watched[owners[np.argmax(hits)]].block.name,
-                )
+            owners = np.repeat(np.arange(len(self._watched)), self._crossing_sizes)
+            self._count_event(
+                after,
+                self._watched[owners[np.argmax(hits)]],
+                "加入遲滯模組或最短切換時間，讓系統不會來回切換；也可以改用定步長求解器",
+            )
             sides[hits] *= -1
             return float(after)
         return None
 
+    def _count_event(self, t: float, runner: _Runner, fix: str) -> None:
+        """登記一次跳變或零交越；之後的積分重新決定步長。"""
+        self._fresh, self._substep = True, None
+        self._events += 1
+        if self._events > MAX_EVENTS:
+            raise SimulationError(
+                f"{t:g} 秒附近，一個主要時間步內的切換超過 {MAX_EVENTS} 次",
+                fix=fix,
+                block=runner.block.name,
+            )
+
     def _stage(self, t: float, x: np.ndarray) -> np.ndarray:
         """求解器在步長中間試算：由假設的狀態算出微分。"""
         self._set_state(x)
-        self._outputs(self._continuous, t)
+        self._outputs(self._inner, t)
         return self._derivatives(t)
 
     def _traced_stage(self, t: float, x: np.ndarray) -> np.ndarray:
@@ -621,9 +677,7 @@ class Simulation:
         table, checks = self._table, self._checks
         for runner in runners:
             self._current = runner
-            values = runner.block.outputs(
-                t, tuple([table[i] for i in runner.feed]), runner.xc, runner.xd
-            )
+            values = runner.block.outputs(t, runner.take_feed(table), runner.xc, runner.xd)
             if len(values) != len(runner.outputs):
                 raise SpecError(
                     f"有 {len(runner.outputs)} 個輸出埠，但 outputs 回傳 {len(values)} 個值",
@@ -631,8 +685,9 @@ class Simulation:
                     block=runner.block.name,
                 )
             for i, value in zip(runner.outputs, values, strict=True):
-                port, shape, dtype, enum = checks[i]
-                if (
+                plain, port, shape, dtype, enum = checks[i]
+                # 大多數訊號是純量，只比較型別就能確認。
+                if type(value) is not plain and (
                     enum
                     or getattr(value, "dtype", None) is not dtype
                     or value.shape != shape
@@ -642,7 +697,7 @@ class Simulation:
                 table[i] = value
 
     def _inputs(self, runner: _Runner) -> tuple[Any, ...]:
-        return tuple([self._table[i] for i in runner.inputs])
+        return runner.take_inputs(self._table)
 
     def _derivatives(self, t: float) -> np.ndarray:
         result = np.empty(self._x.size)
@@ -696,6 +751,23 @@ class Simulation:
             fix="先縮小步長；仍然發散時，檢查參數、回授的正負號，以及輸入是否除以零",
             block=runner.block.name,
         )
+
+
+def _taker(positions: tuple[int, ...]) -> Callable[[list[Any]], tuple[Any, ...]]:
+    """由訊號表取出這些位置、組成 tuple 的函數。"""
+    if not positions:
+        return lambda table: ()
+    if len(positions) == 1:
+        (only,) = positions
+        return lambda table: (table[only],)
+    return itemgetter(*positions)
+
+
+def _plain_type(signal: Signal) -> type | None:
+    """數值與布林純量的型別；其他訊號還要檢查維度或成員，回傳 None。"""
+    if signal.shape != () or signal.port.enum is not None:
+        return None
+    return signal.port.kind.dtype.type
 
 
 def _seconds(value: str | float | Fraction, what: str) -> Fraction:

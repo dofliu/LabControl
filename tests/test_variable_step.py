@@ -68,6 +68,14 @@ Step = make(
     outputs=lambda self, t, u, xc, xd: (float(t >= self.params["at"]),),
     zero_crossings=lambda self, t, u, xc, xd: np.array([t - self.params["at"]]),
 )
+# 與 Step 相同，但直接提供跳變時刻。
+KnownStep = make(
+    "known_step",
+    (),
+    (number("at", 1.0),),
+    outputs=Step.outputs,
+    next_jump=lambda self, t: self.params["at"] if t < self.params["at"] else math.inf,
+)
 # 遲滯開關：輸入低於下限時輸出 high，高於上限時輸出 low；n 是切換次數。
 Relay = make(
     "relay",
@@ -290,6 +298,86 @@ def test_event_limit_counts_each_major_step_separately(monkeypatch):
     built = build({f"s{k}": ("step", {"at": k + 0.5}) for k in range(4)})
     t, _ = simulate(built, 1, 4, "s0")
     assert t.tolist() == [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4]
+
+
+@pytest.mark.parametrize("solver", VARIABLE)
+def test_known_jump_that_flips_a_crossing(solver):
+    """跳變同時使下游的零交越函數變號時，只停一次；之後狀態引起的零交越仍須找到。"""
+    flip = make(
+        "flip",
+        (U,),
+        (number("level", 0.5),),
+        outputs=lambda self, t, u, xc, xd: (0.0,),
+        zero_crossings=lambda self, t, u, xc, xd: np.array([u[0] - self.params["level"]]),
+    )
+    built = build(
+        {
+            "s": ("known_step", {"at": 0.3}),
+            "x": ("integrator", {}),
+            "f": ("flip", {}),
+            "g": ("flip", {"level": 0.25}),
+        },
+        [("s", "x"), ("s", "f"), ("x", "g")],
+        extra=[flip, KnownStep],
+    )
+    t, (x,) = simulate(built, 1, 1, "x", solver=solver)
+    assert t.tolist() == [0, 0.3, pytest.approx(0.55, abs=1e-14), 1]
+    assert x == pytest.approx([0, 0, 0.25, 0.7], abs=1e-14)
+
+
+def test_crossing_just_before_a_known_jump():
+    """零交越在跳變之前時，先停在零交越，再停在跳變。"""
+    at = 0.3 - 1e-13
+    built = build({"a": ("step", {"at": at}), "b": ("known_step", {"at": 0.3})}, extra=[KnownStep])
+    t, _ = simulate(built, 1, 1, "a")
+    assert t.tolist() == [0, pytest.approx(at, abs=1e-15), 0.3, 1]
+    assert t[1] >= at
+
+
+def test_too_many_known_jumps_are_stopped(monkeypatch):
+    monkeypatch.setattr(simulation, "MAX_EVENTS", 50)
+    fast = make(
+        "fast",
+        (),
+        outputs=lambda self, t, u, xc, xd: (0.0,),
+        next_jump=lambda self, t: t + 1e-3,
+    )
+    with pytest.raises(SimulationError, match="切換超過 50 次") as caught:
+        simulate(build({"快": ("fast", {})}, extra=[fast]), 1, 1)
+    assert caught.value.block == "快" and "週期" in caught.value.fix
+
+
+@pytest.mark.parametrize("wrong", [0.0, math.nan])
+def test_jump_that_is_not_later_is_named(wrong):
+    bad = make(
+        "bad",
+        (),
+        outputs=lambda self, t, u, xc, xd: (0.0,),
+        next_jump=lambda self, t: t + wrong,
+    )
+    with pytest.raises(SpecError, match="沒有晚於目前時刻") as caught:
+        simulate(build({"壞": ("bad", {})}, extra=[bad]), 1, 1)
+    assert caught.value.block == "壞"
+
+
+@pytest.mark.parametrize("solver", ["rk4", *VARIABLE])
+def test_blocks_that_do_not_affect_the_state_run_once_per_major_step(solver):
+    """試算只計算影響微分的模組；其餘模組在主要時間步的輸出仍須是最新的。"""
+    calls = []
+
+    def outputs(self, t, u, xc, xd):
+        calls.append(t)
+        return (2 * u[0],)
+
+    count = make("count", (U,), outputs=outputs)
+    built = build(
+        {"c": ("count", {}), "x": ("lag", {}), "one": ("known_step", {"at": 0.0})},
+        [("one", "x"), ("x", "c")],
+        extra=[count, KnownStep],
+    )
+    t, (y,) = simulate(built, 0.1, 1, "c", solver=solver)
+    assert calls == t.tolist() and len(t) == 11
+    assert y == pytest.approx(-2 * np.expm1(-t), abs=1e-6)
 
 
 @pytest.mark.parametrize("solver", VARIABLE)

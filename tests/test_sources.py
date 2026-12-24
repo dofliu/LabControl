@@ -222,9 +222,8 @@ def test_variable_step_stops_at_every_pulse_edge(solver, step):
     t, u, y = record("pulse", PULSE, step, "3", solver, Lag, rtol=1e-9, atol=1e-12)
     changes = t[1:][np.diff(u) != 0]
     assert changes == pytest.approx([at for at, _ in PULSE_EDGES], abs=1e-14)
-    # 事件時刻的狀態由求解器的內插求得；rk45 的內插較不準，實測誤差可達相對容許誤差的數十倍。
-    tolerance = 1e-7 if solver == "rk45" else 5e-9
-    assert y == pytest.approx(lag_response(t, PULSE_EDGES), abs=tolerance)
+    # 求解器剛好停在跳變時刻，不經過內插，因此誤差在相對容許誤差以內。
+    assert y == pytest.approx(lag_response(t, PULSE_EDGES), abs=1e-9)
     # 除了主要時間步，只在跳變時刻多停；次數用完後不再停。
     grid = {k * float(step) for k in range(round(3 / float(step)) + 1)}
     extra = [x for x in t if min(abs(x - g) for g in grid) > 1e-12]
@@ -243,15 +242,37 @@ def test_square_wave_integral_is_a_triangle(solver):
     knots = [0, *edges]
     slopes = [-1 if k % 2 == 0 else 1 for k in range(len(edges))]  # 0 到 0.05 秒是低位
     heights = np.concatenate([[0], np.cumsum(np.diff(knots) * slopes)])
-    # 求解器先跨過跳變再內插回來，因此不會剛好等於三角波。
-    assert y == pytest.approx(np.interp(t, knots, heights), abs=1e-7 if solver == "rk45" else 1e-9)
+    # 每一段的微分都是常數，求解器沒有截斷誤差，只剩捨入誤差。
+    assert y == pytest.approx(np.interp(t, knots, heights), abs=1e-14)
+
+
+def test_next_jump_matches_rational_edges():
+    """由每次回傳的時刻接著查詢，應依序走過以有理數列舉的所有跳變。"""
+    rng = random.Random(17)
+    for _ in range(200):
+        start, period = Fraction(rng.randint(-50, 50), 100), Fraction(rng.randint(1, 300), 1000)
+        duty, count = Fraction(rng.randint(1, 9), 10), rng.randint(0, 4)
+        times = {"start_time": float(start), "period": float(period)}
+        for block, width, limit in (
+            (sources.Square("方波", times), period / 2, 0),
+            (sources.Pulse("脈衝", {**times, "duty": float(duty), "count": count}),
+             duty * period, count),
+        ):  # fmt: skip
+            # 方波在起始時刻之前也持續切換，脈衝則由起始時刻開始。
+            first = 0 if isinstance(block, sources.Pulse) else -1000
+            cycles = range(first, first + limit) if limit else range(first, first + 2000)
+            edges = sorted(start + n * period + d for n in cycles for d in (0, width))
+            wanted = [float(e) for e in edges if e > 0][:12]
+            t, found = 0.0, []
+            while len(found) < 12 and (t := block.next_jump(t)) < math.inf:
+                found.append(t)
+            assert found == wanted
 
 
 def test_ramp_and_step_stop_at_their_corner():
     for kind, name in (("ramp", "start_time"), ("step", "step_time")):
         t, *_ = record(kind, {name: 0.37}, "1", "1", "rk45", Integrator)
-        assert t == pytest.approx([0, 0.37, 1], abs=1e-15)
-        assert t[1] >= 0.37
+        assert t.tolist() == [0, 0.37, 1]
 
 
 @pytest.mark.parametrize(("duty", "level"), [(0.0, 0.0), (1.0, 1.0)])
@@ -260,6 +281,33 @@ def test_duty_limits_stay_constant(solver, duty, level):
     t, u, y = record("pulse", {"duty": duty, "period": 0.3}, "0.1", "2", solver, Integrator)
     assert (u == level).all()
     assert y == pytest.approx(level * t, abs=1e-12)
+
+
+@pytest.mark.parametrize("solver", VARIABLE)
+def test_tuning_moves_the_next_jump(solver):
+    """調整前已查到的跳變時刻不可繼續使用，提前與延後都要停在新的時刻。"""
+    for moved in (0.45, 0.85):
+        sim, block = simulation("step", {"step_time": 0.6}, "0.1", solver, Integrator)
+        with sim:
+            sim.run("0.3")
+            sim.tune(block, {"step_time": moved})
+            times = []
+            sim.run("1", lambda s, times=times: times.append(s.time))
+            assert moved in times and len(times) == 8  # 七個主要時間步加一次跳變
+            assert sim.signals[1] == pytest.approx(1 - moved, abs=1e-14)
+
+
+def test_restarting_repeats_the_same_jumps():
+    sim, _ = simulation("pulse", PULSE, "0.5", "rk45", Integrator)
+    runs = []
+    for _ in range(2):
+        times = []
+        sim.start()
+        sim.run("3", lambda s, times=times: times.append(s.time))
+        runs.append(times)
+    sim.close()
+    # 六個主要時間步，加上不在主要時間步上的四次跳變（1.0 與 2.0 秒的跳變在主要時間步上）。
+    assert runs[0] == runs[1] and len(runs[0]) == 6 + 4
 
 
 @pytest.mark.parametrize("solver", ["rk4", "rk45"])
