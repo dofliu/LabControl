@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from test_main_window import WAIT, custom, ramp, save, unlimited, wait_for
 
-from labcontrol.apps.binding import ParamBinding, SignalBinding
+from labcontrol.apps.binding import ParamBinding, SignalBinding, SignalsBinding
 from labcontrol.apps.layout import Rect
 from labcontrol.apps.panelfile import SavedItem, load_panel
 from labcontrol.engine.execution import RunState
@@ -371,15 +371,18 @@ def test_every_kind_of_item_is_restored(open_window, model, tmp_path):
         panel.add(type_id, {s.name: s.default for s in kind.specs}, binding, 460)
     for type_id, kind in DISPLAYS.items():
         properties = {s.name: s.default for s in kind.specs}
-        panel.add(type_id, properties, SignalBinding("b2", "y", "1"), 460)
-    before = [(i.type_id, dict(i.item.properties), i.place) for i in panel.items]
+        binding = SignalBinding("b2", "y", "1")
+        if kind.binding_type is SignalsBinding:
+            binding = SignalsBinding((("x", binding),))
+        panel.add(type_id, properties, binding, 460)
+    before = [(i.type_id, dict(i.item.properties), i.binding, i.place) for i in panel.items]
     path = tmp_path / "全部.lcpanel"
     assert window._write_panel(path)
     other = open_window(model)
     assert other.open_panel(path)
     after = other.panel.panel.items
-    assert [(i.type_id, dict(i.item.properties), i.place) for i in after] == before
-    assert len(after) == len(CONTROLS) + len(DISPLAYS) == 10
+    assert [(i.type_id, dict(i.item.properties), i.binding, i.place) for i in after] == before
+    assert len(after) == len(CONTROLS) + len(DISPLAYS) == 11
 
 
 def test_an_unsaved_panel_is_not_replaced_when_reopening(open_window, model, tmp_path):

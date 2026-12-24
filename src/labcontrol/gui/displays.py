@@ -1,4 +1,4 @@
-"""操作面板的顯示元件：指示燈、儀表、液位、數值顯示。
+"""操作面板的顯示元件：指示燈、儀表、液位、數值顯示。機構動畫在 ``animation``。
 
 元件不認識模型，由擁有者以 ``set_value`` 提供數值；``None`` 表示還沒有資料。
 超出範圍、無限大與 NaN 都照實顯示並註明，不改成範圍內的值。
@@ -15,7 +15,6 @@ from fractions import Fraction
 from types import MappingProxyType
 from typing import Any
 
-import numpy as np
 from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
@@ -23,40 +22,33 @@ from PySide6.QtGui import (
     QFontMetricsF,
     QPainter,
     QPainterPath,
-    QPaintEvent,
     QPalette,
     QPen,
-    QPixmap,
     QPolygonF,
 )
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtWidgets import QWidget
 
 from labcontrol.core.errors import visible
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
-from labcontrol.gui.panel_item import UNIT_TEXT, PanelItem, Text, format_number, is_dark, round_up
+from labcontrol.gui.animation import Animation
+from labcontrol.gui.display_base import (
+    COLOR_NAMES,
+    NO_DATA,
+    NOT_A_NUMBER,
+    Canvas,
+    Display,
+    sized_font,
+    themed_color,
+)
+from labcontrol.gui.panel_item import UNIT_TEXT, Text, format_number, round_up
 
 _FILL = 1000  # 圖形的延展比例，遠大於上下的留白
-_NO_DATA = "沒有資料"
-_NOT_A_NUMBER = "不是有效的數值"
 _MIN_FONT = 8  # 刻度文字的最小高度（點）
 # 範圍至少要是最大數值的這個比例，刻度的 10 位有效數字才分得出來。
 _RESOLUTION = 1e-6
 
-# 顏色名稱對應淺色與深色背景使用的顏色。
-_COLORS = {
-    "green": ("#2e7d32", "#66bb6a"),
-    "yellow": ("#f9a825", "#ffca28"),
-    "red": ("#c62828", "#ef5350"),
-    "blue": ("#1565c0", "#42a5f5"),
-}
-_COLOR_NAMES = {"green": "綠", "yellow": "黃", "red": "紅", "blue": "藍"}
-
 _Role = QPalette.ColorRole
 _CENTER = Qt.AlignmentFlag.AlignCenter
-
-
-def _color(name: str, palette: QPalette) -> QColor:
-    return QColor(_COLORS[name][is_dark(palette)])
 
 
 # --- 數值與刻度 ---
@@ -83,7 +75,7 @@ class Zone:
 
 def parse_zones(text: str, minimum: float, maximum: float) -> tuple[Zone, ...]:
     """每行一段「起點 至 終點 = 顏色 說明」，依起點排序。"""
-    colors = {name: key for key, name in _COLOR_NAMES.items()}
+    colors = {name: key for key, name in COLOR_NAMES.items()}
     zones = []
     for line in filter(None, map(str.strip, text.splitlines())):
         limits, _, rest = line.replace("＝", "=", 1).partition("=")
@@ -183,73 +175,20 @@ class Dial:
 # --- 繪圖工具 ---
 
 
-def _font(base: QFont, pixels: float) -> QFont:
-    font = QFont(base)
-    font.setPixelSize(max(int(pixels), 1))
-    return font
-
-
 def _fit_font(base: QFont, texts: Sequence[str], width: float, height: float) -> QFont:
     """能讓所有文字都放進指定大小的最大字型。數字不可截斷，因此一直縮小到放得下。"""
-    large = QFontMetricsF(_font(base, 100))
+    large = QFontMetricsF(sized_font(base, 100))
     widest = max(large.horizontalAdvance(text) for text in texts)
     pixels = int(100 * min(width / max(widest, 1.0), height / large.height()))
     while pixels > 1:
-        metrics = QFontMetricsF(_font(base, pixels))
+        metrics = QFontMetricsF(sized_font(base, pixels))
         if max(metrics.horizontalAdvance(text) for text in texts) <= width:
             break
         pixels -= 1
-    return _font(base, pixels)
+    return sized_font(base, pixels)
 
 
-class _Canvas(QWidget):
-    """畫面分成不常改變的底圖與目前值。
-
-    底圖存成圖片。計算與介面共用直譯器鎖，每次呼叫 Qt 都可能要等待，更新時呼叫越少越好。
-    """
-
-    def __init__(self, hint: QSize, minimum: QSize) -> None:
-        super().__init__()
-        self._hint, self._minimum = hint, minimum
-        self._face = QPixmap()
-        self._face_key: tuple = ()
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-
-    def sizeHint(self) -> QSize:
-        return self._hint
-
-    def minimumSizeHint(self) -> QSize:
-        return self._minimum
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        palette, ratio = self.palette(), self.devicePixelRatioF()
-        group = palette.currentColorGroup()  # 停用時顏色不同
-        key = (self.size(), ratio, palette.cacheKey(), group, self.font().key())
-        if key != self._face_key:
-            self._face_key = key
-            self._face = QPixmap(self.size() * ratio)
-            self._face.setDevicePixelRatio(ratio)
-            self._face.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(self._face)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setFont(self.font())
-            self.draw_face(painter, palette)
-            painter.end()
-        painter = QPainter(self)
-        painter.drawPixmap(0, 0, self._face)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.draw_value(painter, palette)
-        painter.end()
-
-    def draw_face(self, painter: QPainter, palette: QPalette) -> None:
-        """不隨數值改變的部分。"""
-
-    def draw_value(self, painter: QPainter, palette: QPalette) -> None:
-        """目前值。"""
-        raise NotImplementedError
-
-
-class _RangeCanvas(_Canvas):
+class _RangeCanvas(Canvas):
     """儀表與液位的共同部分。``shown`` 是（比例或 None、數值文字、區段顏色）。"""
 
     def __init__(self, dial: Dial, unit: str, hint: QSize, minimum: QSize) -> None:
@@ -265,7 +204,7 @@ class _RangeCanvas(_Canvas):
 
     def value_color(self, palette: QPalette) -> QColor:
         zone = self.shown[2]
-        return _color(zone, palette) if zone else palette.color(_Role.Highlight)
+        return themed_color(zone, palette) if zone else palette.color(_Role.Highlight)
 
     def _place_labels(
         self, painter: QPainter, pixels: float, counts: Sequence[int], place: Any, *avoid: QRectF
@@ -274,7 +213,7 @@ class _RangeCanvas(_Canvas):
 
         ``place`` 由刻度的比例與文字大小算出文字的方框。
         """
-        painter.setFont(_font(self.font(), max(pixels, _MIN_FONT)))
+        painter.setFont(sized_font(self.font(), max(pixels, _MIN_FONT)))
         metrics = QFontMetricsF(painter.font())
         self.label_boxes = []
         area = QRectF(self.rect())
@@ -334,7 +273,7 @@ class _GaugeCanvas(_RangeCanvas):
         self._arc(painter, 0.87 * r, 0.1 * r, palette.color(_Role.Mid), 0.0, 1.0)
         for zone in self.dial.zones:
             ends = (self.dial.fraction(zone.low), self.dial.fraction(zone.high))
-            self._arc(painter, 0.96 * r, 0.06 * r, _color(zone.color, palette), *ends)
+            self._arc(painter, 0.96 * r, 0.06 * r, themed_color(zone.color, palette), *ends)
 
         painter.setPen(palette.color(_Role.WindowText))
 
@@ -415,7 +354,7 @@ class _TankCanvas(_RangeCanvas):
         for zone in self.dial.zones:
             top = body.bottom() - self.dial.fraction(zone.high) * body.height()
             bottom = body.bottom() - self.dial.fraction(zone.low) * body.height()
-            painter.setBrush(_color(zone.color, palette))
+            painter.setBrush(themed_color(zone.color, palette))
             painter.drawRect(QRectF(left, top, strip, bottom - top))
         if self.dial.zones:
             left += strip + 2
@@ -457,12 +396,12 @@ def _draw_reading(
     painter: QPainter, base: QFont, box: QRectF, text: str, unit: str, widest: str
 ) -> None:
     """數值與較小的單位寫在同一行並置中。單位太長時以刪節號表示，數值不截斷。"""
-    small = _font(base, min(max(0.55 * box.height(), _MIN_FONT), 20.0))
+    small = sized_font(base, min(max(0.55 * box.height(), _MIN_FONT), 20.0))
     metrics = QFontMetricsF(small)
     mode = Qt.TextElideMode.ElideRight
     if unit:
         # 數值至少要有 10 點高；位數很多時由單位讓出空間。
-        needed = QFontMetricsF(_font(base, 10)).horizontalAdvance(text)
+        needed = QFontMetricsF(sized_font(base, 10)).horizontalAdvance(text)
         share = min(max(1 - needed / box.width(), 0.2), 0.45)
         unit = metrics.elidedText(unit, mode, share * box.width())
     beside = metrics.horizontalAdvance(unit) + 0.12 * box.height() + 2 if unit else 0.0
@@ -481,7 +420,7 @@ def _draw_reading(
         )
 
 
-class _NumberCanvas(_Canvas):
+class _NumberCanvas(Canvas):
     def __init__(self, unit: str, widest: str) -> None:
         super().__init__(QSize(160, 48), QSize(96, 28))
         self.unit, self._widest = unit, widest
@@ -506,13 +445,13 @@ class _NumberCanvas(_Canvas):
             _draw_reading(painter, self.font(), box, self.text, self.unit, self._widest)
             return
         # 文字（例如列舉的名稱）可以截斷，因此字級不必一直縮小。
-        font = _font(self.font(), min(max(0.5 * height, 10.0), 32.0))
+        font = sized_font(self.font(), min(max(0.5 * height, 10.0), 32.0))
         painter.setFont(font)
         mode = Qt.TextElideMode.ElideRight
         painter.drawText(box, _CENTER, QFontMetricsF(font).elidedText(self.text, mode, box.width()))
 
 
-class _Lamp(_Canvas):
+class _Lamp(Canvas):
     """亮時是有光澤的實心圓，不亮時是空心圓，沒有資料時是虛線圓；不只以顏色區分。"""
 
     def __init__(self, color: str) -> None:
@@ -528,7 +467,7 @@ class _Lamp(_Canvas):
     def draw_value(self, painter: QPainter, palette: QPalette) -> None:
         center = QRectF(self.rect()).center()
         radius = min(self.width(), self.height(), 120) / 2 - 2
-        color = _color(self._color_name, palette)
+        color = themed_color(self._color_name, palette)
         line = max(0.12 * radius, 2.0)
         if self.state:
             if not self.isEnabled():
@@ -552,39 +491,6 @@ class _Lamp(_Canvas):
 # --- 元件 ---
 
 
-class Display(PanelItem):
-    """顯示元件的共同介面。"""
-
-    accepts_text = False
-
-    def __init__(
-        self, properties: Mapping[str, Any] | None = None, parent: QWidget | None = None
-    ) -> None:
-        super().__init__(properties, parent)
-        self._value: Any = None
-
-    @property
-    def value(self) -> Any:
-        """目前顯示的值；還沒有資料時是 ``None``。"""
-        return self._value
-
-    def set_value(self, value: Any) -> None:
-        """更新顯示。可用單一數值或布林；``None`` 清除目前值。"""
-        if value is not None:
-            value = self._single(value)
-        self._value = value
-        self._show()
-
-    def _single(self, value: Any) -> Any:
-        array = np.asarray(value)
-        if array.ndim != 0 or array.dtype.kind not in "biuf":
-            raise ParameterError(f"{self.label}只能顯示單一數值", fix="選擇向量或矩陣中的一個元素")
-        return array.item()
-
-    def _show(self) -> None:
-        raise NotImplementedError
-
-
 class Indicator(Display):
     """值為真（或不等於 0）時亮。"""
 
@@ -592,7 +498,7 @@ class Indicator(Display):
     label = "指示燈"
     specs = (
         *Display.specs,
-        ParamSpec("color", "亮的顏色", "green", ParamKind.CHOICE, choices=_COLOR_NAMES),
+        ParamSpec("color", "亮的顏色", "green", ParamKind.CHOICE, choices=COLOR_NAMES),
         ParamSpec("on_text", "亮的文字", "亮", kind=ParamKind.TEXT),
         ParamSpec("off_text", "不亮的文字", "滅", kind=ParamKind.TEXT),
     )
@@ -612,9 +518,9 @@ class Indicator(Display):
     def _show(self) -> None:
         value = self._value
         if value is None:
-            state, text = None, _NO_DATA
+            state, text = None, NO_DATA
         elif math.isnan(value):
-            state, text = None, _NOT_A_NUMBER
+            state, text = None, NOT_A_NUMBER
         else:
             state = bool(value)
             text = self.properties["on_text" if state else "off_text"]
@@ -665,7 +571,7 @@ class _RangeDisplay(Display):
         if value is None or math.isnan(value):
             reading = "—" if value is None else "nan"
             self.canvas.show_state((None, reading, ""))
-            self._tell(_NO_DATA if value is None else _NOT_A_NUMBER, value is not None)
+            self._tell(NO_DATA if value is None else NOT_A_NUMBER, value is not None)
             return
         zone = self.dial.zone(value)
         inside = self.dial.contains(value)
@@ -763,5 +669,5 @@ class NumberDisplay(Display):
 
 
 DISPLAYS: Mapping[str, type[Display]] = MappingProxyType(
-    {d.type_id: d for d in (Indicator, Gauge, Level, NumberDisplay)}
+    {d.type_id: d for d in (Indicator, Gauge, Level, NumberDisplay, Animation)}
 )

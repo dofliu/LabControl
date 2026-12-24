@@ -9,9 +9,11 @@ from labcontrol.apps.binding import (
     BindingError,
     ParamBinding,
     SignalBinding,
+    SignalsBinding,
     ValueKind,
     link_param,
     link_signal,
+    link_signals,
     unit_problem,
 )
 from labcontrol.blocks.library import load_library
@@ -319,3 +321,40 @@ def test_an_array_that_changed_size_is_reported():
     for action in (link.read, lambda: link.write(1.0)):
         with pytest.raises(BindingError, match="沒有第"):
             action()
+
+
+def test_a_group_of_signals_reads_the_same_moment(execution):
+    plan = execution.simulation.plan
+    binding = SignalsBinding(
+        (
+            ("v", SignalBinding("b1", "speed", "rpm")),
+            ("溫度", SignalBinding("b1", "heat", "degC")),
+            ("on", SignalBinding("b1", "flags", element=(2,))),
+        )
+    )
+    link = link_signals(plan, binding, ["v", "on"])
+    assert binding.block_ids == ("b1",)
+    assert link.read(()) is None
+    values = [None] * len(plan.signals)
+    for port, value in (("speed", math.pi), ("heat", 300.0), ("flags", np.array([False, True]))):
+        index = next(i for i, s in enumerate(plan.signals) if s.ref == ("b1", port))
+        values[index] = value
+    assert link.read(values) == pytest.approx({"v": 30.0, "溫度": 26.85, "on": 1.0})
+    assert link_signals(plan, SignalsBinding()).read(()) == {}
+
+
+@pytest.mark.parametrize(
+    ("signals", "needed", "message"),
+    [
+        ((("sin", "speed"),), (), "名稱「sin」不能使用"),
+        ((("x", "speed"), ("x", "heat")), (), "有兩個訊號"),
+        ((("x", "gone"),), (), "訊號 x：沒有輸出「gone」"),
+        ((("x", "flags"),), (), "訊號 x：.*還沒有選擇元素"),
+        ((("x", "state"),), (), "訊號 x：算式不能使用列舉"),
+        ((("x", "speed"),), ("x", "z", "a"), "「a、z」"),
+    ],
+)
+def test_unusable_groups_are_explained(execution, signals, needed, message):
+    binding = SignalsBinding(tuple((name, SignalBinding("b1", port)) for name, port in signals))
+    with pytest.raises(BindingError, match=message):
+        link_signals(execution.simulation.plan, binding, needed)

@@ -13,18 +13,22 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from labcontrol.apps.binding import ParamBinding, SignalBinding
+from labcontrol.apps.binding import Binding, ParamBinding, SignalBinding, SignalsBinding
 from labcontrol.apps.layout import Rect
 from labcontrol.core.documents import DocumentFormat, Upgrades, render
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Model
 
 FORMAT = "labcontrol-panel"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 SUFFIX = ".lcpanel"
 
 # 第 n 版 → 把第 n 版的內容換成第 n+1 版的函式，做法和模型檔相同。
-UPGRADES: Upgrades = MappingProxyType({})
+UPGRADES: Upgrades = MappingProxyType(
+    {
+        1: lambda data: data,  # 第 2 版增加一組訊號的綁定（signals），原有的內容不變
+    }
+)
 
 _FARTHEST = 100_000  # 位置與大小的上限（點），遠大於介面能擺放的範圍
 
@@ -39,7 +43,7 @@ class SavedItem:
 
     type_id: str
     properties: Mapping[str, Any]
-    binding: ParamBinding | SignalBinding
+    binding: Binding
     place: Rect
 
 
@@ -84,7 +88,7 @@ def renamed(
 
 
 def _bound(items: Iterable[SavedItem]) -> list[str]:
-    return list(dict.fromkeys(item.binding.block_id for item in items))
+    return list(dict.fromkeys(x for item in items for x in item.binding.block_ids))
 
 
 # --- 存檔 ---
@@ -117,10 +121,10 @@ def dump_panel(panel: PanelFile) -> str:
     return render(data) + "\n"
 
 
-def _dump_binding(
-    document: DocumentFormat, binding: ParamBinding | SignalBinding
-) -> dict[str, Any]:
+def _dump_binding(document: DocumentFormat, binding: Binding) -> dict[str, Any]:
     """沒有指定的項目不寫出。"""
+    if isinstance(binding, SignalsBinding):
+        return {"signals": {name: _dump_binding(document, one) for name, one in binding.signals}}
     data: dict[str, Any] = {"block": binding.block_id}
     if isinstance(binding, ParamBinding):
         data["param"] = binding.param
@@ -177,25 +181,39 @@ def _load_item(document: DocumentFormat, item: Any, number: int) -> SavedItem:
     )
 
 
-def _load_binding(
-    document: DocumentFormat, data: dict[str, Any], where: str
-) -> ParamBinding | SignalBinding:
+def _load_binding(document: DocumentFormat, data: Any, where: str) -> Binding:
     where += "的 binding "
+    if "signals" in data:
+        document.fields(data, where, signals=dict)
+        return SignalsBinding(
+            tuple(
+                (name, _load_single(document, one, f"{where}的訊號 {name} ", signal=True))
+                for name, one in data["signals"].items()
+            )
+        )
+    return _load_single(document, data, where, signal="port" in data)
+
+
+def _load_single(
+    document: DocumentFormat, data: Any, where: str, *, signal: bool
+) -> ParamBinding | SignalBinding:
     number = (int, float, str)
     required: dict[str, Any] = {"block": str}
     optional: dict[str, Any] = {"unit": str, "element": list}
-    if "port" in data:
+    if signal:
         required["port"] = str
     else:
         required["param"] = str
         optional |= {"on": number, "off": number}
-    present = {name: kind for name, kind in optional.items() if name in data}
+    present = {
+        name: kind for name, kind in optional.items() if isinstance(data, dict) and name in data
+    }
     document.fields(data, where, **required, **present)
     element = data.get("element", [])
     if not all(type(i) is int and i >= 1 for i in element):
         raise document.invalid("element", "使用從 1 開始的整數，例如 [2] 或 [1, 3]", where)
     unit = data.get("unit")
-    if "port" in data:
+    if signal:
         return SignalBinding(data["block"], data["port"], unit, tuple(element))
     return ParamBinding(
         data["block"], data["param"], unit, tuple(element), data.get("on"), data.get("off")

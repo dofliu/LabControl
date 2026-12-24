@@ -87,6 +87,7 @@ class PanelItem(QWidget):
 
     type_id: ClassVar[str]
     label: ClassVar[str]
+    first_size: ClassVar[tuple[int, int]] = (200, 170)  # 加入時的寬與高（點）；內容更大時加大
     specs: ClassVar[tuple[ParamSpec, ...]] = (ParamSpec("title", "標題", "", kind=ParamKind.TEXT),)
 
     def __init__(

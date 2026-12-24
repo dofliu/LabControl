@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from labcontrol.apps import panelfile
-from labcontrol.apps.binding import ParamBinding, SignalBinding
+from labcontrol.apps.binding import ParamBinding, SignalBinding, SignalsBinding
 from labcontrol.apps.layout import ARRANGEMENTS, Rect, arrange
 from labcontrol.apps.panelfile import (
     PanelFile,
@@ -39,13 +39,21 @@ EXAMPLE = PanelFile(
         SavedItem(
             "gauge", {"zones": "1 至 2 = 紅\n「高」"}, SignalBinding("b10", "y"), Rect(1, 2, 3, 4)
         ),
+        SavedItem(
+            "animation",
+            {},
+            SignalsBinding(
+                (("x", SignalBinding("b1", "y", "cm", (2,))), ("角", SignalBinding("b2", "y")))
+            ),
+            Rect(0, 0, 10, 20),
+        ),
     ),
     {"b2": "控制器", "b1": "目標", "b10": "轉速"},
 )
 # 逐字寫出，排版改變時才會發現。
 TEXT = """{
   "format": "labcontrol-panel",
-  "format_version": 1,
+  "format_version": 2,
   "app_version": "0.1.0",
   "blocks": {
     "b1": "目標",
@@ -90,6 +98,25 @@ TEXT = """{
       "properties": {
         "zones": "1 至 2 = 紅\\n「高」"
       }
+    },
+    {
+      "type": "animation",
+      "place": [0, 0, 10, 20],
+      "binding": {
+        "signals": {
+          "x": {
+            "block": "b1",
+            "port": "y",
+            "unit": "cm",
+            "element": [2]
+          },
+          "角": {
+            "block": "b2",
+            "port": "y"
+          }
+        }
+      },
+      "properties": {}
     }
   ]
 }
@@ -131,7 +158,7 @@ BINDING = (*ITEM, "binding")
         (TEXT[:300], "不是正確的 JSON"),
         (TEXT.replace("labcontrol-panel", "labcontrol-model"), "這不是 LabControl 面板檔"),
         ("[]", "這不是 LabControl 面板檔"),
-        (change("format_version", value=2), "只支援到第 1 版"),
+        (change("format_version", value=3), "只支援到第 2 版"),
         (change("format_version", value=True), "「format_version」不合規定"),
         (change("extra", value=1), "不認識的欄位「extra」"),
         (change("blocks", "b1", value=3), "「blocks」不合規定"),
@@ -146,6 +173,14 @@ BINDING = (*ITEM, "binding")
         (change(*ITEM, "place", value=[True, 2, 3, 4]), "「place」不合規定"),
         (change(*ITEM, "place", value=[10**9, 2, 3, 4]), "「place」不合規定"),
         (change(*ITEM, "properties", "title", value=None), "「title」不合規定"),
+        (change("items", 3, "binding", "param", value="a"), "不認識的欄位「param」"),
+        (change("items", 3, "binding", "signals", value=[]), "欄位「signals」不合規定"),
+        (change("items", 3, "binding", "signals", value={"x": 1}), "訊號 x 的格式不正確"),
+        (
+            change("items", 3, "binding", "signals", "x", "param", value="a"),
+            "不認識的欄位「param」",
+        ),
+        (change("items", 3, "binding", "signals", "x", "element", value=[0]), "從 1 開始"),
         (change(*BINDING, "param", value=1), "binding 的欄位「param」不合規定"),
         (change(*BINDING, "port", value="y"), "不認識的欄位「param」"),
         (change(*BINDING, "on", value=True), "「on」不合規定"),
@@ -201,9 +236,36 @@ def test_old_formats_are_upgraded(monkeypatch):
     def rename(data):
         return {("items" if k == "元件" else k): v for k, v in data.items()}
 
-    monkeypatch.setattr(panelfile, "FORMAT_VERSION", 2)
-    monkeypatch.setattr(panelfile, "UPGRADES", {1: rename})
+    monkeypatch.setattr(panelfile, "FORMAT_VERSION", 3)
+    monkeypatch.setattr(panelfile, "UPGRADES", {2: rename})
     assert parse_panel(old) == EXAMPLE
+
+
+def test_files_of_the_first_version_still_open():
+    """第 1 版的檔案逐字寫出，由 M2-9 的程式產生。"""
+    old = """{
+  "format": "labcontrol-panel",
+  "format_version": 1,
+  "app_version": "0.1.0",
+  "blocks": {
+    "b2": "控制器"
+  },
+  "items": [
+    {
+      "type": "switch",
+      "place": [0, 5, 90, 60],
+      "binding": {
+        "block": "b2",
+        "param": "mode",
+        "on": "auto",
+        "off": -1.5
+      },
+      "properties": {}
+    }
+  ]
+}
+"""
+    assert parse_panel(old) == PanelFile((EXAMPLE.items[1],), {"b2": "控制器"})
 
 
 def test_every_version_has_an_upgrade():
@@ -231,6 +293,10 @@ def test_blocks_that_became_another_block_are_found():
     known = {"b1": "甲", "b2": "舊的乙", "b3": "沒有綁定", "b8": "已刪除"}
     shown = items("b2", "b1", "b8", "b2", "b9")
     assert renamed(shown, model, known) == [("舊的乙", "乙")]
+    group = SignalsBinding(tuple((n, SignalBinding(b, "y")) for n, b in (("x", "b1"), ("z", "b2"))))
+    animation = [SavedItem("animation", {}, group, Rect(0, 0, 1, 1))]
+    assert renamed(animation, model, known) == [("舊的乙", "乙")]
+    assert bound_names(animation, model, {}) == {"b1": "甲", "b2": "乙"}
     assert bound_names(shown, model, known) == {"b2": "乙", "b1": "甲", "b8": "已刪除"}
 
 

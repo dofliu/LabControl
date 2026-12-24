@@ -10,7 +10,13 @@ from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QPlainTextEdit
 from test_binding import Plant
 
-from labcontrol.apps.binding import ParamBinding, SignalBinding, ValueKind, link_param
+from labcontrol.apps.binding import (
+    ParamBinding,
+    SignalBinding,
+    SignalsBinding,
+    ValueKind,
+    link_param,
+)
 from labcontrol.blocks.library import load_library
 from labcontrol.core.model import Model
 from labcontrol.core.registry import BlockRegistry
@@ -155,7 +161,7 @@ def test_only_usable_targets_are_offered(dialog):
         ("gauge", "level", "indicator"), [name for name in outputs if name != "state"]
     )
     expected["number_display"] = outputs
-    assert set(expected) == set(choices(dialog.type_box))
+    assert set(expected) | {"animation"} == set(choices(dialog.type_box))
     for type_id, names in expected.items():
         pick(dialog.type_box, type_id)
         assert choices(dialog.target_box) == names, type_id
@@ -358,6 +364,16 @@ def full(type_id, **given):
         ),
         ("gauge", {"maximum": 90.0, "zones": "0 至 50 = 綠"}, SignalBinding("b1", "heat", "degC")),
         ("indicator", {"color": "red"}, SignalBinding("b1", "flags", element=(2,))),
+        (
+            "animation",
+            {"title": "車", "drawing": "圓 甲, b, 1", "right": 3.0},
+            SignalsBinding(
+                (
+                    ("甲", SignalBinding("b1", "heat", "degC")),
+                    ("b", SignalBinding("b1", "flags", element=(2,))),
+                )
+            ),
+        ),
     ],
 )
 def test_editing_starts_from_the_current_settings(edit, type_id, given, binding):
@@ -491,3 +507,124 @@ def test_suggested_ranges_respect_the_limits():
     assert (low, high) == (0.0, pytest.approx(1.4985))
     low, high, _ = suggested(math.pi, "rpm", unit="rad/s", maximum=2 * math.pi)
     assert (low, high) == (0.0, pytest.approx(60.0))  # 目前 30 rpm
+
+
+# --- 一組訊號 ---
+
+
+def shown_rows(dialog):
+    """單一對象的欄位與訊號表格，哪些看得到。"""
+    single = (dialog.block_box, dialog.target_box, dialog._element, dialog.unit_edit)
+    return [x.isVisible() for x in (*single, dialog.on_field, dialog.signals)]
+
+
+def test_an_animation_works_with_the_defaults(dialog):
+    pick(dialog.type_box, "animation")
+    assert shown_rows(dialog) == [False] * 5 + [True]
+    dialog.accept()
+    type_id, properties, binding = dialog.chosen
+    assert type_id == "animation" and properties["left"] == -2.0
+    assert binding == SignalsBinding((("x", SignalBinding("b1", "speed")),))
+
+
+def test_switching_to_an_animation_keeps_the_single_choice(dialog):
+    pick(dialog.type_box, "gauge")
+    pick(dialog.target_box, "heat")
+    dialog.unit_edit.setText("degC")
+    before = shown_rows(dialog)
+    pick(dialog.type_box, "animation")
+    pick(dialog.type_box, "gauge")
+    assert shown_rows(dialog) == before == [True, True, False, True, False, False]
+    dialog.accept()
+    assert dialog.chosen[2] == SignalBinding("b1", "heat", "degC")
+    dialog.show()
+    pick(dialog.target_box, "flags")
+    pick(dialog.type_box, "animation")
+    pick(dialog.type_box, "indicator")
+    assert shown_rows(dialog) == [True, True, True, False, False, False]
+
+
+def test_an_animation_needs_no_signals(qtbot):
+    """模型沒有可調整的參數或輸出時，仍可加入只有固定圖形的動畫。"""
+    model = Model(BlockRegistry())
+    dialog = opened(qtbot, execution_of(model), model)
+    assert not dialog.add_button.isEnabled()
+    pick(dialog.type_box, "animation")
+    assert dialog.add_button.isEnabled() and dialog.message.text() == ""
+    assert dialog.signals.rows == []
+    dialog.accept()
+    assert "算式用到「x」" in dialog.message.text()
+    dialog.form.fields["drawing"].setPlainText("圓 0, 0, 1")
+    dialog.add_button.click()
+    assert dialog.chosen[2] == SignalsBinding()
+
+
+def test_signals_are_added_and_removed(dialog, qtbot):
+    pick(dialog.type_box, "animation")
+    rows = dialog.signals
+    assert [ref.port for _, ref in rows.options] == [
+        port.name for port in Plant.spec.outputs if port.name != "state"
+    ]
+    for _ in range(3):
+        rows.add_button.click()
+    assert [row.name.text() for row in rows.rows] == ["x", "y", "z", "x1"]
+    rows.rows[1].remove.click()
+    rows.add_button.click()
+    assert [row.name.text() for row in rows.rows] == ["x", "z", "x1", "y"]
+    for row in rows.rows[2:]:
+        row.remove.click()
+    second = rows.rows[1]
+    index = [ref.port for _, ref in rows.options].index("flags")
+    assert not second.element.isEnabled() and second.unit.isEnabled()
+    second.box.setCurrentIndex(index)
+    assert second.element.isEnabled() and not second.unit.isEnabled()
+    write(qtbot, second.element, "２")  # 全形數字
+    dialog.accept()
+    assert dialog.chosen[2].signals[1] == ("z", SignalBinding("b1", "flags", element=(2,)))
+
+
+def test_unusable_signals_are_explained(dialog):
+    pick(dialog.type_box, "animation")
+    rows = dialog.signals
+    row = rows.rows[0]
+
+    def refused():
+        dialog.chosen = None
+        dialog.accept()
+        assert dialog.chosen is None
+        return dialog.message.text()
+
+    row.name.setText("sin")
+    assert "名稱「sin」不能使用" in refused()
+    row.name.setText("位移")
+    assert "算式用到「x」" in refused()
+    row.name.setText("x")
+    row.unit.setText("kg")
+    assert "訊號 x" in refused() and "單位" in refused()
+    row.unit.clear()
+    row.box.setCurrentIndex(-1)
+    assert "還沒有選擇輸出" in refused()
+    row.box.setCurrentIndex([ref.port for _, ref in rows.options].index("flags"))
+    assert "還沒有選擇元素" in refused()
+    row.element.setText("a")
+    assert "不是編號" in refused()
+    row.element.setText("9")
+    assert "沒有第 (9) 個元素" in refused()
+    row.element.setText("1")
+    rows.add("x", SignalBinding("b1", "speed"))
+    assert "有兩個訊號的名稱都是「x」" in refused()
+    rows.rows[1].remove.click()
+    dialog.form.fields["drawing"].setPlainText("圓 x, 0")
+    assert "圖形第 1 行：圓需要 3 個數值，收到 2 個" in refused()
+
+
+def test_a_missing_signal_is_left_blank(edit):
+    binding = SignalsBinding((("x", SignalBinding("b9", "y")), ("y", SignalBinding("b1", "speed"))))
+    dialog = edit("animation", full("animation"), binding)
+    assert "b9" in dialog.message.text()
+    assert [row.box.currentIndex() for row in dialog.signals.rows] == [-1, 0]
+    dialog.accept()
+    assert dialog.chosen is None
+    dialog.signals.rows[0].box.setCurrentIndex(0)
+    dialog.accept()
+    assert dialog.chosen[2].signals[0] == ("x", SignalBinding("b1", "speed"))

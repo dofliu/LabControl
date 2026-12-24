@@ -1,13 +1,14 @@
 """把面板元件的值對應到模型的參數與訊號，含單位換算與元素選擇。
 
-``ParamBinding`` 與 ``SignalBinding`` 是可存檔的設定；模型改變後可能失效，因此每次載入模型時
-以 ``link_param``、``link_signal`` 重新連結，失效時丟出說明原因的 ``BindingError``。
+``ParamBinding``、``SignalBinding`` 與 ``SignalsBinding`` 是可存檔的設定；模型改變後可能失效，
+因此每次載入模型時以 ``link_param``、``link_signal``、``link_signals`` 重新連結，失效時丟出說明
+原因的 ``BindingError``。
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from labcontrol.core.errors import LabControlError
+from labcontrol.core.expression import is_variable_name
 from labcontrol.core.signals import Shape, SignalKind, describe_shape
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
 from labcontrol.core.units import (
@@ -59,6 +61,10 @@ class ParamBinding:
     on: float | str | None = None
     off: float | str | None = None
 
+    @property
+    def block_ids(self) -> tuple[str, ...]:
+        return (self.block_id,)
+
 
 @dataclass(frozen=True)
 class SignalBinding:
@@ -68,6 +74,24 @@ class SignalBinding:
     port: str
     unit: str | None = None
     element: tuple[int, ...] = ()
+
+    @property
+    def block_ids(self) -> tuple[str, ...]:
+        return (self.block_id,)
+
+
+@dataclass(frozen=True)
+class SignalsBinding:
+    """需要多個訊號的元件：變數名稱與對應的訊號，依使用者排列的順序。"""
+
+    signals: tuple[tuple[str, SignalBinding], ...] = ()
+
+    @property
+    def block_ids(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(binding.block_id for _, binding in self.signals))
+
+
+type Binding = ParamBinding | SignalBinding | SignalsBinding
 
 
 def link_param(execution: Execution, binding: ParamBinding, given: ValueKind) -> ParamLink:
@@ -295,6 +319,49 @@ class SignalLink:
         if port.enum is not None:
             return port.enum.members.get(int(value), str(value))
         return float(self._conversion.invert(value))
+
+
+def link_signals(plan: Plan, binding: SignalsBinding, needed: Iterable[str] = ()) -> SignalsLink:
+    """連結一組訊號；``needed`` 是元件用到的變數，缺少時不能使用。"""
+    links: dict[str, SignalLink] = {}
+    for name, one in binding.signals:
+        if not is_variable_name(name):
+            raise BindingError(
+                f"訊號的名稱「{name}」不能使用",
+                fix="以文字開頭，只用文字、數字與底線，例如 x1；不可和 sin、pi 等函數或常數相同",
+            )
+        if name in links:
+            raise BindingError(f"有兩個訊號的名稱都是「{name}」", fix="改用不同的名稱")
+        try:
+            link = link_signal(plan, one)
+            if link.kind is ValueKind.TEXT:
+                raise BindingError(
+                    "算式不能使用列舉", fix="改選數值或布林的輸出", block=link.block_name
+                )
+        except BindingError as error:
+            raise BindingError(
+                f"訊號 {name}：{error.reason}", fix=error.fix, block=error.block
+            ) from None
+        links[name] = link
+    if missing := sorted(set(needed) - links.keys()):
+        raise BindingError(
+            f"算式用到「{'、'.join(missing)}」，但沒有這個名稱的訊號",
+            fix="加入訊號並使用相同的名稱，或修改算式",
+        )
+    return SignalsLink(binding, links)
+
+
+class SignalsLink:
+    """已連結的一組訊號。"""
+
+    def __init__(self, binding: SignalsBinding, links: dict[str, SignalLink]) -> None:
+        self.binding, self.links = binding, links
+
+    def read(self, values: Sequence[Any]) -> dict[str, float] | None:
+        """同一時刻各變數的值，布林為 1 或 0；還沒有資料時是 None。"""
+        if self.links and not values:
+            return None
+        return {name: float(link.read(values)) for name, link in self.links.items()}
 
 
 def unit_problem(label: str, unit: str, temperature: Temperature | None = None) -> str:

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
 from labcontrol.gui.panel_item import exact_number
 
-_LINES = 3  # 多行文字欄位顯示的行數
+_LINES = (3, 9)  # 多行文字欄位顯示的行數：最少與最多，依預設值的行數決定
 
 
 def parse_number(text: str, label: str) -> float:
@@ -81,7 +81,8 @@ class PropertyForm(QWidget):
             field = QPlainTextEdit()
             field.setTabChangesFocus(True)
             field.setPlaceholderText(spec.description)
-            field.setFixedHeight(field.fontMetrics().lineSpacing() * _LINES + 14)
+            lines = min(max(spec.default.count("\n") + 2, _LINES[0]), _LINES[1])
+            field.setFixedHeight(field.fontMetrics().lineSpacing() * lines + 14)
             field.textChanged.connect(edit)
         else:
             field = QLineEdit()

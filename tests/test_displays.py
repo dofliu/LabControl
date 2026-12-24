@@ -19,6 +19,7 @@ from labcontrol.core.spec import ParameterError
 from labcontrol.engine.compiler import compile_model
 from labcontrol.engine.execution import Execution
 from labcontrol.engine.simulation import Simulation
+from labcontrol.gui.animation import Animation
 from labcontrol.gui.controls import CONTROLS
 from labcontrol.gui.displays import (
     DISPLAYS,
@@ -30,6 +31,9 @@ from labcontrol.gui.displays import (
     _fit_font,
     parse_zones,
 )
+
+# 顯示單一數值的元件；機構動畫另見 test_animation.py。
+SINGLE = [cls for cls in DISPLAYS.values() if cls is not Animation]
 
 RANGED = (Gauge, Level)
 RED, GREEN = QColor("#c62828"), QColor("#2e7d32")
@@ -248,7 +252,7 @@ def test_problems_use_the_warning_colour(make):
     assert colors == [normal, normal, problem, normal, problem, problem, normal]
 
 
-@pytest.mark.parametrize("cls", DISPLAYS.values())
+@pytest.mark.parametrize("cls", SINGLE)
 @pytest.mark.parametrize("value", [[1.0, 2.0], np.zeros((1, 1)), 1j, object()])
 def test_only_single_values_are_accepted(make, cls, value):
     display = make(cls)
@@ -285,7 +289,7 @@ def test_indicator_states(make):
 
 
 def test_type_ids_are_unique_across_the_panel():
-    assert len(DISPLAYS) == 4 and not DISPLAYS.keys() & CONTROLS.keys()
+    assert len(DISPLAYS) == 5 and not DISPLAYS.keys() & CONTROLS.keys()
 
 
 # --- 畫面 ---
@@ -403,7 +407,7 @@ def test_lamp_states_differ_without_colour(make):
     assert off < 60 < missing
 
 
-@pytest.mark.parametrize("cls", DISPLAYS.values())
+@pytest.mark.parametrize("cls", SINGLE)
 def test_repaints_only_when_the_picture_changes(qtbot, make, cls):
     display = make(cls)
     canvas = display.lamp if cls is Indicator else display.canvas
@@ -449,7 +453,7 @@ def test_face_follows_size_and_colours(make):
     assert tick().max() > 100
 
 
-@pytest.mark.parametrize("cls", DISPLAYS.values())
+@pytest.mark.parametrize("cls", SINGLE)
 def test_text_from_a_file_is_shown_as_plain_text(make, cls):
     given = {"title": "<b>甲</b>\u202e"}
     if cls is not Indicator:

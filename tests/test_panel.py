@@ -8,7 +8,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import Qt
 from test_binding import Plant
 
-from labcontrol.apps.binding import BindingError, ParamBinding, SignalBinding
+from labcontrol.apps.binding import BindingError, ParamBinding, SignalBinding, SignalsBinding
 from labcontrol.blocks.library import load_library
 from labcontrol.core.model import Model
 from labcontrol.core.registry import BlockRegistry
@@ -220,6 +220,10 @@ def test_wrong_kinds_of_binding_are_refused(panel):
         panel.add("knob", None, SignalBinding("b1", "y"))
     with pytest.raises(BindingError, match="只能綁定訊號"):
         panel.add("gauge", None, ParamBinding("b1", "value"))
+    with pytest.raises(BindingError, match="只能綁定一組訊號"):
+        panel.add("animation", None, SignalBinding("b1", "y"))
+    with pytest.raises(BindingError, match="只能綁定訊號"):
+        panel.add("gauge", None, SignalsBinding())
     with pytest.raises(BindingError, match="沒有「radar」"):
         panel.add("radar", None, SignalBinding("b1", "y"))
     assert panel.items == []

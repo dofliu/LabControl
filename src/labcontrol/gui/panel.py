@@ -15,14 +15,18 @@ from PySide6.QtGui import QColor, QPainter, QPaintEvent, QResizeEvent
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from labcontrol.apps.binding import (
+    Binding,
     BindingError,
     ParamBinding,
     ParamLink,
     SignalBinding,
     SignalLink,
+    SignalsBinding,
+    SignalsLink,
     ValueKind,
     link_param,
     link_signal,
+    link_signals,
     unit_problem,
 )
 from labcontrol.apps.layout import CELL, Rect, find_space, round_up
@@ -34,7 +38,7 @@ from labcontrol.gui.displays import DISPLAYS, Display
 from labcontrol.gui.panel_editor import PanelEditor
 from labcontrol.gui.panel_item import PanelItem, Text, format_number
 
-_ITEM_SIZE = (200, 170)  # 新元件的寬與高（點），能容納每種元件；內容更大時加大
+_BINDING_NAMES = {ParamBinding: "參數", SignalBinding: "訊號", SignalsBinding: "一組訊號"}
 _HISTORY = 100  # 可以復原的步數
 
 
@@ -55,7 +59,7 @@ class BoundItem(QWidget):
         self,
         type_id: str,
         properties: Mapping[str, Any] | None,
-        binding: ParamBinding | SignalBinding,
+        binding: Binding,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -64,21 +68,22 @@ class BoundItem(QWidget):
             raise BindingError(
                 f"沒有「{type_id}」這種元件", fix=f"改用 {'、'.join((*CONTROLS, *DISPLAYS))}"
             )
-        control = issubclass(self._class, Control)
-        if control != isinstance(binding, ParamBinding):
-            wanted = "參數" if control else "訊號"
+        wanted_type = ParamBinding if issubclass(self._class, Control) else self._class.binding_type
+        if not isinstance(binding, wanted_type):
+            wanted = _BINDING_NAMES[wanted_type]
             raise BindingError(f"{self._class.label}只能綁定{wanted}", fix=f"改為選擇{wanted}")
         self.type_id = type_id
         self.binding = binding
         self.given = dict(properties or {})  # 使用者設定的屬性，不含自動填入的單位
-        self._link: ParamLink | SignalLink | None = None
+        self._link: ParamLink | SignalLink | SignalsLink | None = None
         self._warning = ""  # 連結時發現、但仍可使用的問題
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
         self.note = Text()  # 沒有說明時也保留位置，畫面才不會跳動
         self._layout.addWidget(self.note)
-        self._unit = binding.unit or ""
+        # 一組訊號各有單位，元件本身沒有單位。
+        self._unit = "" if isinstance(binding, SignalsBinding) else binding.unit or ""
         self.item = self._create()
         self.key = -1  # 由 ``Panel`` 指定
         self.place = Rect(0, 0, *self.minimum)  # 在面板中的位置，由 ``Panel.place`` 改變
@@ -119,6 +124,10 @@ class BoundItem(QWidget):
             if isinstance(self.binding, ParamBinding):
                 link = link_param(execution, self.binding, self.item.kind)
                 self._warning = self._refused(link)
+            elif isinstance(self.binding, SignalsBinding):
+                plan = execution.simulation.plan
+                self._finish(link_signals(plan, self.binding, self.item.names))
+                return
             else:
                 link = link_signal(execution.simulation.plan, self.binding)
                 if link.kind is ValueKind.TEXT and not self.item.accepts_text:
@@ -139,6 +148,9 @@ class BoundItem(QWidget):
         self._warning = self._warning or unit_problem(
             self.item.properties.get("unit", ""), self._unit, link.temperature
         )
+        self._finish(link)
+
+    def _finish(self, link: ParamLink | SignalLink | SignalsLink) -> None:
         self._link = link
         self.item.setEnabled(True)
         self._tell(self._warning)
@@ -154,7 +166,7 @@ class BoundItem(QWidget):
 
     def show_signals(self, values: tuple[Any, ...]) -> None:
         """更新顯示元件；``values`` 來自 ``Execution.latest``。"""
-        if isinstance(self._link, SignalLink):
+        if isinstance(self._link, (SignalLink, SignalsLink)):
             self.item.set_value(self._link.read(values))
 
     def sync(self) -> None:
@@ -230,12 +242,12 @@ class Panel(QWidget):
         self,
         type_id: str,
         properties: Mapping[str, Any] | None,
-        binding: ParamBinding | SignalBinding,
+        binding: Binding,
         room: int | None = None,
     ) -> BoundItem:
         """加入元件，放在寬度 ``room`` 以內的第一個空位；沒有指定時使用面板的寬度。"""
         item = self._create(type_id, properties, binding)
-        size = map(max, _ITEM_SIZE, item.minimum)
+        size = map(max, item.item.first_size, item.minimum)
         others = [other.place for other in self.items]
         self.items.append(item)
         self.place(item, find_space(*size, others, self.width() if room is None else room))
@@ -283,7 +295,7 @@ class Panel(QWidget):
         item: BoundItem,
         type_id: str,
         properties: Mapping[str, Any] | None,
-        binding: ParamBinding | SignalBinding,
+        binding: Binding,
     ) -> BoundItem:
         """更換元件的種類、屬性或綁定；位置、前後順序與選取不變，放不下時加大。"""
         new = self._create(type_id, properties, binding)
@@ -320,7 +332,7 @@ class Panel(QWidget):
         self,
         type_id: str,
         properties: Mapping[str, Any] | None,
-        binding: ParamBinding | SignalBinding,
+        binding: Binding,
         key: int | None = None,
     ) -> BoundItem:
         item = BoundItem(type_id, properties, binding, self)
@@ -519,7 +531,7 @@ class Panel(QWidget):
     def _sync_others(self, source: BoundItem) -> None:
         """同一個模組的其他元件可能綁定相同的參數，跟著更新。"""
         for item in self.items:
-            if item is not source and item.binding.block_id == source.binding.block_id:
+            if item is not source and source.binding.block_id in item.binding.block_ids:
                 item.sync()
 
     def sync(self) -> None:

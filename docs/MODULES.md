@@ -52,6 +52,7 @@
 |---|---|---|---|
 | 旋鈕、滑桿、按鈕、開關、數值輸入、下拉選單 | 完成，已用於主視窗 | `test_controls.py` | M2-5 |
 | 指示燈、儀表、液位、數值顯示 | 完成，已用於主視窗 | `test_displays.py` | M2-6 |
+| 機構動畫 | 完成，已用於主視窗 | `test_animation.py`、`test_drawing.py`、`test_expression.py` | M2-10 |
 | 波形圖 | 完成，已用於主視窗 | `test_waveform.py` | M2-4 |
 
 ## 後續模組

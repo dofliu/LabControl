@@ -24,9 +24,11 @@ from PySide6.QtWidgets import (
 )
 
 from labcontrol.apps.binding import (
+    Binding,
     ParamBinding,
     ParamLink,
     SignalBinding,
+    SignalsBinding,
     ValueKind,
     link_param,
 )
@@ -41,6 +43,7 @@ from labcontrol.gui.displays import DISPLAYS
 from labcontrol.gui.panel import BoundItem
 from labcontrol.gui.panel_item import exact_number, is_dark, round_up
 from labcontrol.gui.property_form import PropertyForm, parse_number
+from labcontrol.gui.signal_rows import SignalRows
 
 _NUMERIC = (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)
 _TEXTUAL = (ParamKind.CHOICE, ParamKind.TEXT)
@@ -124,7 +127,7 @@ class ItemDialog(QDialog):
         self.setWindowTitle("加入元件" if item is None else "修改元件")
         self.resize(460, 560)
         self._execution, self._model = execution, model
-        self.chosen: tuple[str, dict[str, Any], ParamBinding | SignalBinding] | None = None
+        self.chosen: tuple[str, dict[str, Any], Binding] | None = None
 
         self.type_box = QComboBox()
         for title, classes in (("輸入", CONTROLS), ("顯示", DISPLAYS)):
@@ -162,6 +165,8 @@ class ItemDialog(QDialog):
         self._rows.addRow("換算單位", self.unit_edit)
         self._rows.addRow("開的值", self.on_field)
         self._rows.addRow("關的值", self.off_field)
+        self.signals = SignalRows(execution.simulation.plan, model)
+        self._rows.addRow("訊號", self.signals)
 
         self._target: tuple[bool, str | None, str | None] | None = None  # 目前顯示的對象
         self._quantity: tuple[str | None, Temperature | None] | None = None  # None 表示不能換算
@@ -207,6 +212,12 @@ class ItemDialog(QDialog):
     def _load(self, item: BoundItem) -> None:
         """填入元件目前的設定；模型中已經沒有的對象留白，不代為改選其他對象。"""
         binding = item.binding
+        if isinstance(binding, SignalsBinding):
+            for name, one in binding.signals:
+                self.signals.add(name, one)
+            self.type_box.setCurrentIndex(self.type_box.findData(item.type_id))
+            self._load_form(item)
+            return
         target = binding.param if isinstance(binding, ParamBinding) else binding.port
         self.type_box.setCurrentIndex(self.type_box.findData(item.type_id))
         self.block_box.setCurrentIndex(self.block_box.findData(binding.block_id))
@@ -220,6 +231,9 @@ class ItemDialog(QDialog):
             self.on_field.load(binding.on)
             self.off_field.load(binding.off)
         self._suggest()
+        self._load_form(item)
+
+    def _load_form(self, item: BoundItem) -> None:
         self.form.load(item.given)
         if not item.linked:
             self.message.setText(item.note.full)
@@ -238,6 +252,11 @@ class ItemDialog(QDialog):
     @property
     def _is_boolean(self) -> bool:
         return issubclass(self._class, (Button, Switch))
+
+    @property
+    def _is_group(self) -> bool:
+        """元件使用一組訊號，而不是單一的參數或輸出。"""
+        return not self._is_control and self._class.binding_type is SignalsBinding
 
     def _targets(self) -> dict[str, tuple[str, list[tuple[str, str]]]]:
         """目前的元件可以使用的「模組識別碼 → 模組名稱與各參數或輸出的顯示文字、名稱」。"""
@@ -270,11 +289,28 @@ class ItemDialog(QDialog):
         self._scroll.setWidget(self.form)  # 同時刪除舊的表單
         self._target_label.setText("參數" if self._is_control else "輸出")
         self._align_labels()
+        for field in (self.block_box, self.target_box):
+            self._rows.setRowVisible(field, not self._is_group)
+        self._rows.setRowVisible(self.signals, self._is_group)
+        if self._is_group:
+            self._start_group()
+            return
         self._available = self._targets()
         names = [(visible(name), block_id) for block_id, (name, _) in self._available.items()]
         self._refill(self.block_box, names)
         self.add_button.setEnabled(bool(self._available))
         self._change_block()
+
+    def _start_group(self) -> None:
+        """改為選擇一組訊號；單一對象的欄位保留內容，換回其他元件時仍可使用。"""
+        for field in (self._element, self.unit_edit, self.on_field, self.off_field):
+            self._rows.setRowVisible(field, False)
+        self._target = None  # 換回其他元件時重新顯示欄位
+        if not self.signals.rows and self.signals.options:
+            self.signals.add()
+        self.add_button.setEnabled(True)
+        self.message.setText("")
+        self.form.fill({"title": ""})
 
     def _align_labels(self) -> None:
         """上下兩組欄位對齊。"""
@@ -389,7 +425,9 @@ class ItemDialog(QDialog):
     def _chosen_element(self) -> tuple[int, ...]:
         return tuple(spin.value() for spin in self.indexes[: len(self._shape)])
 
-    def _binding(self) -> ParamBinding | SignalBinding:
+    def _binding(self) -> Binding:
+        if self._is_group:
+            return self.signals.binding()
         kind = ParamBinding if self._is_control else SignalBinding
         binding = kind(
             self.block_box.currentData(),
@@ -402,7 +440,7 @@ class ItemDialog(QDialog):
         return binding
 
     def accept(self) -> None:
-        if self.target_box.currentData() is None:
+        if not self._is_group and self.target_box.currentData() is None:
             missing = "模組" if self.block_box.currentData() is None else self._target_label.text()
             self.message.setText(f"還沒有選擇{missing}")
             return
