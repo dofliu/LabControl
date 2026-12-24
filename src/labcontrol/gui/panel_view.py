@@ -1,4 +1,4 @@
-"""主視窗中的操作面板：加入與移除元件，並列出和模型檔不同的參數。"""
+"""主視窗中的操作面板：加入與編輯元件，並列出和模型檔不同的參數。"""
 
 from __future__ import annotations
 
@@ -14,11 +14,13 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QStackedLayout,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
 from labcontrol.apps.adjustments import Adjustment, adjustments, restore
+from labcontrol.apps.layout import ARRANGEMENTS, needed
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model
 from labcontrol.engine.execution import Execution
@@ -27,6 +29,7 @@ from labcontrol.gui.panel import Panel
 from labcontrol.gui.panel_item import Text, format_number
 
 _MAX_TEXT = 40
+_EDIT_HINT = "拖曳移動，拉控制點縮放，按住 Ctrl 點選可複選，Delete 刪除"
 
 
 class PanelView(QWidget):
@@ -41,15 +44,25 @@ class PanelView(QWidget):
 
         self.add_button = QPushButton("加入元件…")
         self.add_button.clicked.connect(self.choose_item)
-        self.remove_button = QPushButton("移除元件")
-        self.remove_menu = QMenu(self)
-        self.remove_button.setMenu(self.remove_menu)
+        self.edit_button = QPushButton("編輯面板")
+        self.edit_button.setCheckable(True)
+        self.edit_button.toggled.connect(self._set_editing)
+        self.arrange_button = QPushButton("排列")
+        self.arrange_menu = QMenu(self)
+        self.arrange_button.setMenu(self.arrange_menu)
+        self.delete_button = QPushButton("刪除")
         self.adjusted_button = QPushButton()
         self.adjusted_menu = QMenu(self)
         self.adjusted_button.setMenu(self.adjusted_menu)
         self.adjusted_button.setToolTip("調整只在這次開啟期間有效，不會寫回模型檔")
         bar = QHBoxLayout()
-        for button in (self.add_button, self.remove_button, self.adjusted_button):
+        for button in (
+            self.add_button,
+            self.edit_button,
+            self.arrange_button,
+            self.delete_button,
+            self.adjusted_button,
+        ):
             bar.addWidget(button)
         bar.addStretch(1)
         self.hint = Text()
@@ -57,12 +70,23 @@ class PanelView(QWidget):
 
         self.panel = Panel()
         self.panel.written.connect(self._show_adjusted)
-        scroll = QScrollArea()
+        self.panel.items_changed.connect(self._items_changed)
+        editor = self.panel.editor
+        editor.selection_changed.connect(self._show_selection)
+        editor.settled.connect(self._show_position)
+        self.delete_button.clicked.connect(editor.delete)
+        for command, label in ARRANGEMENTS.items():
+            if command in ("same_width", "spread_x"):
+                self.arrange_menu.addSeparator()
+            action = self.arrange_menu.addAction(label)
+            action.setData(command)
+            action.triggered.connect(lambda _=False, command=command: editor.arrange(command))
+        self._scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.panel)
         empty = QLabel(
             "還沒有元件\n\n按「加入元件」，用滑桿或旋鈕調整參數，用儀表或指示燈顯示訊號。\n"
-            "面板還不能存檔，關閉程式或開啟其他模型後須重新加入。"
+            "加入後按「編輯面板」調整位置與大小。面板還不能存檔，關閉程式或開啟其他模型後須重新加入。"
         )
         empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty.setWordWrap(True)
@@ -75,6 +99,8 @@ class PanelView(QWidget):
         layout.addLayout(bar)
         layout.addWidget(self.hint)
         layout.addWidget(body, 1)
+        self._run_hint = ""
+        self._set_editing(False)
         self._show_items()
         self._show_adjusted()
 
@@ -89,15 +115,17 @@ class PanelView(QWidget):
     def clear(self) -> None:
         while self.panel.items:
             self.panel.remove(self.panel.items[-1])
-        self._show_items()
 
     def refresh(self) -> None:
         """更新顯示元件。"""
         self.panel.refresh()
 
     def show_hint(self, text: str) -> None:
-        if text != self.hint.full:
-            self.hint.show_text(text)
+        """顯示執行狀態的說明；編輯時改為顯示操作方式。"""
+        self._run_hint = text
+        shown = _EDIT_HINT if self.panel.editing else text
+        if shown != self.hint.full:
+            self.hint.show_text(shown)
 
     # --- 元件 ---
 
@@ -106,24 +134,50 @@ class PanelView(QWidget):
         accepted = dialog.exec() == ItemDialog.DialogCode.Accepted
         dialog.deleteLater()
         if accepted:
-            self.panel.add(*dialog.chosen)
-            self._show_items()
-            self.changed.emit()
+            item = self.panel.add(*dialog.chosen, room=self._room())
+            if self.panel.editing:
+                self.panel.editor.select([item])
+            self._scroll.ensureWidgetVisible(item)
+
+    def _room(self) -> int:
+        """不必左右捲動的寬度；預留垂直捲軸的位置。"""
+        bar = self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+        return self._body.parentWidget().width() - 2 * self._scroll.frameWidth() - bar
+
+    def _items_changed(self) -> None:
+        self._show_items()
+        self._show_adjusted()  # 移除元件時，按住中的按鈕會放開
+        self.changed.emit()
 
     def _show_items(self) -> None:
         items = self.panel.items
         self._body.setCurrentIndex(1 if items else 0)
-        self.remove_button.setEnabled(bool(items))
-        self.remove_menu.clear()
-        for number, item in enumerate(items, 1):  # 名稱可能相同，因此加上順序
-            action = self.remove_menu.addAction(_menu_text(f"{number}. {item.name}"))
-            action.triggered.connect(lambda _=False, item=item: self._remove(item))
+        self.edit_button.setEnabled(bool(items))
+        if not items:
+            self.edit_button.setChecked(False)
 
-    def _remove(self, item: Any) -> None:
-        self.panel.remove(item)
-        self._show_items()
-        self._show_adjusted()  # 按住中的按鈕會放開
-        self.changed.emit()
+    # --- 編輯 ---
+
+    def _set_editing(self, editing: bool) -> None:
+        self.panel.set_editing(editing)
+        for button in (self.arrange_button, self.delete_button):
+            button.setVisible(editing)
+        self.edit_button.setText("完成編輯" if editing else "編輯面板")
+        self._show_selection()
+        self.show_hint(self._run_hint)
+
+    def _show_selection(self) -> None:
+        count = len(self.panel.editor.selection)
+        self.delete_button.setEnabled(count > 0)
+        self.arrange_button.setEnabled(count > 1)
+        for action in self.arrange_menu.actions():
+            if not action.isSeparator():
+                action.setEnabled(count >= needed(action.data()))
+
+    def _show_position(self) -> None:
+        """捲動到剛才操作的元件。"""
+        if self.panel.editor.selection:
+            self._scroll.ensureWidgetVisible(self.panel.editor.selection[-1], 0, 0)
 
     # --- 和模型檔不同的參數 ---
 

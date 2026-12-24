@@ -729,4 +729,5 @@ def test_every_quick_press_is_seen_while_running():
         execution.pause()
         settle(execution)
         values = np.array(recorded(execution)[0])
-    assert np.count_nonzero(np.diff(values) > 0) == presses
+    # 第一次按下可能在算出時刻 0 之前就生效，因此和按下前的 0 比較。
+    assert np.count_nonzero(np.diff(values, prepend=0.0) > 0) == presses

@@ -8,9 +8,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from PySide6.QtCore import QSize, Signal
-from PySide6.QtGui import QResizeEvent
-from PySide6.QtWidgets import QGridLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QPoint, Signal
+from PySide6.QtGui import QColor, QPainter, QPaintEvent, QResizeEvent
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from labcontrol.apps.binding import (
     BindingError,
@@ -23,14 +23,15 @@ from labcontrol.apps.binding import (
     link_signal,
     unit_problem,
 )
+from labcontrol.apps.layout import CELL, Rect, find_space, round_up
 from labcontrol.core.errors import LabControlError
 from labcontrol.engine.execution import Execution
 from labcontrol.gui.controls import CONTROLS, Control
 from labcontrol.gui.displays import DISPLAYS, Display
+from labcontrol.gui.panel_editor import PanelEditor
 from labcontrol.gui.panel_item import PanelItem, Text, format_number
 
-_ITEM_WIDTH = 160  # 每欄至少的寬度（點）；欄數由面板的寬度決定
-_ITEM_HEIGHT = 150
+_ITEM_SIZE = (200, 170)  # 新元件的寬與高（點），能容納每種元件；內容更大時加大
 
 
 class BoundItem(QWidget):
@@ -66,6 +67,13 @@ class BoundItem(QWidget):
         self._layout.addWidget(self.note)
         self._unit = binding.unit or ""
         self.item = self._create()
+        self.place = Rect(0, 0, *self.minimum)  # 在面板中的位置，由 ``Panel.place`` 改變
+
+    @property
+    def minimum(self) -> tuple[int, int]:
+        """內容需要的寬與高，取到格線。"""
+        hint = self.minimumSizeHint()
+        return round_up(hint.width()), round_up(hint.height())
 
     @property
     def name(self) -> str:
@@ -87,6 +95,7 @@ class BoundItem(QWidget):
         if isinstance(item, Control):
             item.changed.connect(self._write)
         self._layout.insertWidget(0, item, 1)
+        item.show()  # 否則要等下一次事件處理才顯示，在那之前需要的大小是 0
         return item
 
     def attach(self, execution: Execution) -> None:
@@ -178,40 +187,108 @@ class BoundItem(QWidget):
 
 
 class Panel(QWidget):
-    """一組元件，依加入的順序排成格子。由擁有者定時呼叫 ``refresh``。"""
+    """一組可自由擺放的元件。由擁有者定時呼叫 ``refresh``。
+
+    編輯時元件停用，操作由上方的 ``editor`` 處理，因此不會改變參數。
+    """
 
     written = Signal()  # 使用者的操作已改變參數
+    items_changed = Signal()  # 加入或移除了元件
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._grid = QGridLayout(self)
         self._execution: Execution | None = None
-        self._columns = 1
         self.items: list[BoundItem] = []
+        self.editor = PanelEditor(self)
 
     def add(
         self,
         type_id: str,
         properties: Mapping[str, Any] | None,
         binding: ParamBinding | SignalBinding,
+        room: int | None = None,
     ) -> BoundItem:
-        item = BoundItem(type_id, properties, binding)
-        item.setMinimumHeight(_ITEM_HEIGHT)
+        """加入元件，放在寬度 ``room`` 以內的第一個空位；沒有指定時使用面板的寬度。"""
+        item = BoundItem(type_id, properties, binding, self)
+        item.setEnabled(not self.editing)
+        item.setAutoFillBackground(True)  # 重疊時下方的文字不透出來
         item.written.connect(lambda: self._sync_others(item))
         item.written.connect(self.written)
-        self.items.append(item)
-        self._arrange()
         if self._execution is not None:
-            item.attach(self._execution)
+            item.attach(self._execution)  # 單位在連結後才知道，會影響需要的大小
+        size = map(max, _ITEM_SIZE, item.minimum)
+        others = [other.place for other in self.items]
+        self.items.append(item)
+        self.place(item, find_space(*size, others, self.width() if room is None else room))
+        item.show()
+        self.editor.raise_()
+        self.fit()
+        self.items_changed.emit()
         return item
 
     def remove(self, item: BoundItem) -> None:
+        self.editor.forget(item)
         item.detach()
         self.items.remove(item)
-        self._grid.removeWidget(item)
         item.hide()
         item.deleteLater()
-        self._arrange()
+        self.fit()
+        self.items_changed.emit()
+
+    # --- 擺放 ---
+
+    @property
+    def editing(self) -> bool:
+        return not self.editor.isHidden()
+
+    def set_editing(self, editing: bool) -> None:
+        if editing == self.editing:
+            return
+        self.editor.cancel()
+        self.editor.select([])
+        for item in self.items:
+            item.setEnabled(not editing)  # 按住中的按鈕會放開
+        self.editor.setVisible(editing)
+        if editing:
+            self.editor.raise_()
+            self.editor.setFocus()
+        self.update()
+
+    def place(self, item: BoundItem, rect: Rect) -> None:
+        item.place = rect
+        item.setGeometry(rect.x, rect.y, rect.width, rect.height)
+
+    def fit(self, *, shrink: bool = True) -> None:
+        """讓面板容納所有元件，超出畫面時才能捲動。"""
+        width = max((item.place.right for item in self.items), default=0) + CELL
+        height = max((item.place.bottom for item in self.items), default=0) + CELL
+        if not shrink:
+            width = max(width, self.minimumWidth())
+            height = max(height, self.minimumHeight())
+        self.setMinimumSize(width, height)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.editor.setGeometry(self.rect())
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if not self.editing:
+            return
+        painter = QPainter(self)
+        color = QColor(self.palette().windowText().color())
+        color.setAlpha(70)
+        painter.setPen(color)
+        step, area = 2 * CELL, event.rect()  # 每格都畫會太密
+        painter.drawPoints(
+            [
+                QPoint(x, y)
+                for x in range(area.left() // step * step, area.right() + 1, step)
+                for y in range(area.top() // step * step, area.bottom() + 1, step)
+            ]
+        )
+
+    # --- 模型 ---
 
     def set_execution(self, execution: Execution | None) -> None:
         """換成另一個模型的執行；None 表示沒有模型。"""
@@ -221,7 +298,16 @@ class Panel(QWidget):
                 item.detach()
             else:
                 item.attach(execution)
+                self._grow(item)
+        self.fit()
         self.refresh()
+
+    def _grow(self, item: BoundItem) -> None:
+        """單位改變後可能需要更大的空間。"""
+        place, (width, height) = item.place, item.minimum
+        if width > place.width or height > place.height:
+            size = max(width, place.width), max(height, place.height)
+            self.place(item, Rect(place.x, place.y, *size))
 
     def refresh(self) -> None:
         if self._execution is not None:
@@ -239,36 +325,3 @@ class Panel(QWidget):
         """參數由面板以外的地方改變後，更新所有輸入元件。"""
         for item in self.items:
             item.sync()
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-        if self._fitting_columns() != self._columns:
-            self._arrange()
-
-    def minimumSizeHint(self) -> QSize:
-        # 寬度只需容納一欄，和目前的欄數無關，變窄時才能減少欄數。
-        margins = self._grid.contentsMargins()
-        width = self._column_width() + margins.left() + margins.right()
-        return QSize(width, super().minimumSizeHint().height())
-
-    def _column_width(self) -> int:
-        widths = (item.minimumSizeHint().width() for item in self.items)
-        return max(_ITEM_WIDTH, *widths, 0)
-
-    def _fitting_columns(self) -> int:
-        margins, spacing = self._grid.contentsMargins(), self._grid.horizontalSpacing()
-        room = self.width() - margins.left() - margins.right() + spacing
-        return max(room // (self._column_width() + spacing), 1)
-
-    def _arrange(self) -> None:
-        self._columns = self._fitting_columns()
-        for row in range(self._grid.rowCount()):
-            self._grid.setRowStretch(row, 0)
-        for column in range(self._grid.columnCount()):
-            self._grid.setColumnStretch(column, 0)
-        for position, item in enumerate(self.items):
-            self._grid.addWidget(item, *divmod(position, self._columns))
-        for column in range(self._columns):
-            self._grid.setColumnStretch(column, 1)  # 元件少時也維持相同的寬度
-        rows = -(-len(self.items) // self._columns)
-        self._grid.setRowStretch(rows, 1)  # 多餘的高度留在下方

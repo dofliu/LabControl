@@ -16,6 +16,7 @@ from test_main_window import (
     wait_for,
 )
 
+from labcontrol.apps.binding import SignalBinding
 from labcontrol.engine.execution import RunState
 from labcontrol.gui.code_dialog import CodeDialog
 from labcontrol.gui.item_dialog import ItemDialog
@@ -157,16 +158,55 @@ def test_a_refused_restore_is_explained(window, qtbot, tmp_path, monkeypatch):
     assert len(window.panel.adjusted) == 2
 
 
-def test_items_can_be_removed(view, monkeypatch):
-    assert view._body.currentIndex() == 0 and not view.remove_button.isEnabled()
-    first = add(view, monkeypatch, "gauge", "b1", "y", title="A&B")
-    second = add(view, monkeypatch, "gauge", "b1", "y", title="A&B")
+def test_items_can_be_selected_and_deleted(view, monkeypatch, qtbot):
+    assert view._body.currentIndex() == 0 and not view.edit_button.isEnabled()
+    first, second, third = (add(view, monkeypatch, "gauge", "b1", "y") for _ in "123")
     assert view._body.currentIndex() == 1
-    assert texts(view.remove_menu) == ["1. 儀表：A&&B", "2. 儀表：A&&B"]
-    trigger(view.remove_menu, "1.")
-    assert view.panel.items == [second] and not first.isVisible()
-    trigger(view.remove_menu, "1.")
-    assert view._body.currentIndex() == 0 and not view.remove_button.isEnabled()
+    assert not view.delete_button.isVisible() and not view.arrange_button.isVisible()
+    view.edit_button.click()
+    assert view.edit_button.text() == "完成編輯" and "Delete" in view.hint.full
+    assert view.delete_button.isVisible() and not view.delete_button.isEnabled()
+    editor = view.panel.editor
+    assert editor.hasFocus()
+    enabled = []
+    for chosen in ([first], [first, second], [first, second, third]):
+        editor.select(chosen)
+        assert view.delete_button.isEnabled()
+        enabled.append(sum(a.isEnabled() for a in view.arrange_menu.actions() if a.data()))
+    assert enabled == [0, 8, 10] and view.arrange_button.isEnabled()
+    trigger(view.arrange_menu, "靠左")
+    assert {item.x() for item in (first, second, third)} == {10}
+    editor.select([first, second])
+    view.delete_button.click()
+    assert view.panel.items == [third] and not first.isVisible()
+    assert view.panel.editing
+    editor.select([third])
+    view.delete_button.click()  # 沒有元件時離開編輯
+    assert view._body.currentIndex() == 0 and not view.edit_button.isEnabled()
+    assert not view.panel.editing and view.edit_button.text() == "編輯面板"
+    assert "Delete" not in view.hint.full
+
+
+def test_entering_edit_mode_releases_a_held_button(view, monkeypatch, qtbot):
+    button = add(view, monkeypatch, "button", "b1", "value").item
+    qtbot.mousePress(button.button, LEFT)
+    held = view._execution.params("b1")["value"]
+    assert held == 1.0
+    view.edit_button.toggle()
+    assert view._execution.params("b1")["value"] == 0.0
+    assert describe(view.adjusted[0]) == "常數 數值：0 → 2"
+
+
+def test_an_item_added_while_editing_is_selected(view, monkeypatch, qtbot):
+    items = [add(view, monkeypatch, "gauge", "b1", "y") for _ in range(8)]
+    view.edit_button.click()
+    items.append(add(view, monkeypatch, "gauge", "b1", "y"))
+    assert view.panel.editor.selection == [items[-1]]
+    qtbot.waitUntil(lambda: not items[-1].visibleRegion().isEmpty())
+    # 移到畫面外時跟著捲動。
+    view._scroll.verticalScrollBar().setValue(0)
+    qtbot.keyClick(view.panel.editor, Qt.Key.Key_Down)
+    qtbot.waitUntil(lambda: items[-1].visibleRegion().boundingRect().height() == items[-1].height())
 
 
 def test_cancelling_adds_nothing(view, monkeypatch):
@@ -232,37 +272,35 @@ def test_a_model_with_errors_disables_the_panel(window, tmp_path):
     assert "無法執行" in window.panel.hint.full
 
 
-def test_columns_follow_the_width(view, monkeypatch, qtbot):
+def test_new_items_fit_the_width(window, view, monkeypatch, qtbot):
     kinds = [("gauge", "b1", "y"), ("slider", "b1", "value"), ("number", "b2", "upper")]
     items = [add(view, monkeypatch, *kinds[i % 3]) for i in range(5)]
-    area = view._body.widget(1)
-    area.setParent(None)  # 單獨顯示，才能指定寬度
-    qtbot.addWidget(area)
-    area.show()
-    for width, columns in ((760, 4), (220, 1), (420, 2), (760, 4)):
-        area.resize(width, 500)
-        qtbot.wait(50)
-        places = [(item.x(), item.y()) for item in items]
-        assert len({x for x, _ in places}) == columns, (width, places)
-        assert len({y for _, y in places}) == -(-5 // columns), (width, places)
-        assert places == sorted(places, key=lambda p: (p[1], p[0]))
-        assert area.horizontalScrollBar().maximum() == 0
-        for a in items:
-            assert view.panel.rect().contains(a.geometry())
-            assert not any(a is not b and a.geometry().intersects(b.geometry()) for b in items)
+    qtbot.wait(50)
+    assert [(item.x(), item.y()) for item in items] == [
+        (x, y) for y in (10, 190, 370) for x in (10, 220)
+    ][:5]
+    assert view._scroll.horizontalScrollBar().maximum() == 0
+    for item in items:
+        assert view.panel.rect().contains(item.geometry())
+    before = [item.geometry() for item in items]
+    window.resize(1000, 600)  # 位置固定，較窄時以捲動查看
+    qtbot.wait(50)
+    assert [item.geometry() for item in items] == before
 
 
-def test_wide_items_still_shrink_to_one_column(view, monkeypatch, qtbot):
-    items = [add(view, monkeypatch, "number", "b1", "value", unit="很長的單位" * 4) for _ in "123"]
-    area = view._body.widget(1)
-    area.setParent(None)
-    qtbot.addWidget(area)
-    area.show()
-    for width, columns in ((1200, 3), (420, 1)):
-        area.resize(width, 500)
-        qtbot.wait(50)
-        assert len({item.x() for item in items}) == columns
-        assert area.horizontalScrollBar().maximum() == 0
+def test_new_items_never_need_horizontal_scrolling(window, view, qtbot):
+    columns = set()
+    for width in range(1000, 1500, 23):
+        window.resize(width, 600)
+        qtbot.wait(5)
+        for _ in range(6):
+            view.panel.add("indicator", None, SignalBinding("b1", "y"), view._room())
+        qtbot.wait(5)
+        assert view._scroll.verticalScrollBar().maximum() > 0
+        assert view._scroll.horizontalScrollBar().maximum() == 0, width
+        columns.add(len({item.x() for item in view.panel.items}))
+        view.clear()
+    assert columns == {1, 2} or columns == {2, 3}
 
 
 def test_rows_scrolled_into_view_after_the_end_are_filled(window, qtbot, tmp_path):
