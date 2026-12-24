@@ -7,7 +7,16 @@ from pathlib import Path
 
 import pytest
 
-from labcontrol.blocks import continuous, discrete, logic, math_ops, nonlinear, output, sources
+from labcontrol.blocks import (
+    continuous,
+    control,
+    discrete,
+    logic,
+    math_ops,
+    nonlinear,
+    output,
+    sources,
+)
 from labcontrol.blocks.library import BUILTIN_BLOCKS
 
 ROOT = Path(__file__).parents[1] / "docs"
@@ -19,6 +28,7 @@ DOCS = {
     "discrete.md": discrete.BLOCKS,
     "nonlinear.md": nonlinear.BLOCKS,
     "output.md": output.BLOCKS,
+    "control.md": control.BLOCKS,
 }
 
 

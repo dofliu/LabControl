@@ -1,0 +1,147 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 1,
+  "app_version": "0.0.1",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.01",
+    "stop_time": "16",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 10,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.square",
+      "type_version": 1,
+      "name": "設定值",
+      "params": {
+        "amplitude": 1,
+        "bias": 1,
+        "period": 8
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.pulse",
+      "type_version": 1,
+      "name": "自動訊號",
+      "params": {
+        "duty": 0.7,
+        "high": 1,
+        "low": 0,
+        "period": 6,
+        "start_time": 1
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "門檻",
+      "params": {
+        "value": 0.5
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "自動",
+      "params": {}
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "手動輸入",
+      "params": {
+        "amplitude": 0.5,
+        "bias": 0.5,
+        "frequency": 1
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "params": {
+        "every": 10,
+        "inputs": 4
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.control.pid",
+      "type_version": 1,
+      "name": "連續控制器",
+      "params": {
+        "anti_windup": "back_calculation",
+        "filter_time": 0.1,
+        "kd": 0.3,
+        "ki": 1.5,
+        "kp": 2,
+        "limit": "both",
+        "lower": -0.5,
+        "tracking_time": 0.5,
+        "upper": 2.2
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.continuous.transfer_function",
+      "type_version": 1,
+      "name": "連續受控體",
+      "params": {
+        "denominator": [1, 2, 1]
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.control.pid",
+      "type_version": 1,
+      "name": "離散控制器",
+      "params": {
+        "derivative_on": "measurement",
+        "filter_time": 0.1,
+        "kd": 0.3,
+        "ki": 1.5,
+        "kp": 2,
+        "limit": "both",
+        "lower": -0.5,
+        "period": {"value": 50, "unit": "ms"},
+        "timing": "discrete",
+        "upper": 2.2
+      }
+    },
+    {
+      "id": "b10",
+      "type": "labcontrol.continuous.transfer_function",
+      "type_version": 1,
+      "name": "離散受控體",
+      "params": {
+        "denominator": [1, 2, 1]
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b2", "y"], "to": ["b4", "u1"]},
+    {"from": ["b3", "y"], "to": ["b4", "u2"]},
+    {"from": ["b7", "y"], "to": ["b6", "u1"]},
+    {"from": ["b8", "y"], "to": ["b6", "u2"]},
+    {"from": ["b9", "y"], "to": ["b6", "u3"]},
+    {"from": ["b10", "y"], "to": ["b6", "u4"]},
+    {"from": ["b4", "y"], "to": ["b7", "auto"]},
+    {"from": ["b5", "y"], "to": ["b7", "manual"]},
+    {"from": ["b8", "y"], "to": ["b7", "measurement"]},
+    {"from": ["b1", "y"], "to": ["b7", "setpoint"]},
+    {"from": ["b7", "y"], "to": ["b8", "u"]},
+    {"from": ["b4", "y"], "to": ["b9", "auto"]},
+    {"from": ["b5", "y"], "to": ["b9", "manual"]},
+    {"from": ["b10", "y"], "to": ["b9", "measurement"]},
+    {"from": ["b1", "y"], "to": ["b9", "setpoint"]},
+    {"from": ["b9", "y"], "to": ["b10", "u"]}
+  ]
+}

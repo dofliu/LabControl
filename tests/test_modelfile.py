@@ -104,6 +104,24 @@ CASES = [
     ("output.scope", {"inputs": 2, "every": 3, "limit": 20, "keep": "first"}),
     ("output.terminator", {}),
     ("output.to_workspace", {"variable": "溫度", "every": 2, "limit": 30, "keep": "first"}),
+    (
+        "control.pid",
+        {
+            "kp": 1.7,
+            "ki": 2.5,
+            "kd": 0.08,
+            "filter_time": Quantity(40, "ms"),
+            "derivative_on": "measurement",
+            "initial_integral": 0.2,
+            "limit": "both",
+            "lower": -0.9,
+            "upper": 1.4,
+            "anti_windup": "back_calculation",
+            "tracking_time": 0.3,
+            "manual_start": "direct",
+        },
+    ),
+    ("control.pid", {"ki": 3, "kd": 0.05, "limit": "upper", "timing": "discrete", "period": 0.05}),
 ]
 
 
