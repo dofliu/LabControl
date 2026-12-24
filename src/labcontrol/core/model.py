@@ -343,7 +343,7 @@ def _kind_or_unit_mismatch(output: PortSpec, input_: PortSpec) -> tuple[str, str
     if output.kind is not input_.kind:
         return (
             f"需要{input_.kind.label}，但來源是{output.kind.label}",
-            f"改接{input_.kind.label}訊號，或先用轉換或比較模組處理",
+            input_.kind.fix,
         )
     if output.enum != input_.enum:
         assert output.enum is not None and input_.enum is not None

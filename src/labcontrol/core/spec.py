@@ -141,7 +141,7 @@ class PortSpec:
         if array.dtype.kind not in allowed[self.kind]:
             raise self._signal_error(
                 f"需要{self.kind.label}，收到的值型別不符",
-                f"改接{self.kind.label}訊號，或先用轉換或比較模組處理",
+                self.kind.fix,
                 block,
             )
         if shape is not None and array.shape != shape:

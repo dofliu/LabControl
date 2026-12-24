@@ -31,6 +31,11 @@ class SignalKind(Enum):
     def label(self) -> str:
         return _LABELS[self]
 
+    @property
+    def fix(self) -> str:
+        """需要這種訊號，卻收到其他型別時的修正方式。"""
+        return f"改接{self.label}訊號{_CONVERSIONS[self]}"
+
 
 _DTYPES = {
     SignalKind.NUMBER: np.dtype(np.float64),
@@ -38,6 +43,11 @@ _DTYPES = {
     SignalKind.ENUM: np.dtype(np.int64),
 }
 _LABELS = {SignalKind.NUMBER: "數值", SignalKind.BOOLEAN: "布林", SignalKind.ENUM: "列舉"}
+_CONVERSIONS = {
+    SignalKind.NUMBER: "；布林可先用切換開關換成數值",
+    SignalKind.BOOLEAN: "；數值可先用比較模組換成布林",
+    SignalKind.ENUM: "",
+}
 
 
 @dataclass(frozen=True)

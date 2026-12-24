@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from labcontrol.blocks import math_ops, sources
+from labcontrol.blocks import logic, math_ops, sources
 from labcontrol.blocks.library import BUILTIN_BLOCKS
 
 ROOT = Path(__file__).parents[1] / "docs"
-DOCS = {"sources.md": sources.BLOCKS, "math.md": math_ops.BLOCKS}
+DOCS = {"sources.md": sources.BLOCKS, "math.md": math_ops.BLOCKS, "logic.md": logic.BLOCKS}
 
 
 def test_every_builtin_block_is_documented_and_listed():

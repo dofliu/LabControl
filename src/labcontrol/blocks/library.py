@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from labcontrol.blocks import math_ops, sources
+from labcontrol.blocks import logic, math_ops, sources
 from labcontrol.core.block import Block
 from labcontrol.core.registry import BlockRegistry
 
 # 只列可以使用的模組；完成情形見 docs/MODULES.md。
-BUILTIN_BLOCKS: tuple[type[Block], ...] = (*sources.BLOCKS, *math_ops.BLOCKS)
+BUILTIN_BLOCKS: tuple[type[Block], ...] = (
+    *sources.BLOCKS,
+    *math_ops.BLOCKS,
+    *logic.BLOCKS,
+)
 
 
 def load_library() -> BlockRegistry:
