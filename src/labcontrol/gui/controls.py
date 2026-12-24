@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 from labcontrol.apps.binding import ValueKind
 from labcontrol.core.errors import visible
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
-from labcontrol.gui.panel_item import PanelItem, Text, format_number, round_up
+from labcontrol.gui.panel_item import UNIT_TEXT, PanelItem, Text, format_number, round_up
 
 # 沒有指定間隔時，滑桿與旋鈕最多分成這麼多格；方向鍵一次移動 _KEY_CELLS 格。
 _CELLS = 1000
@@ -397,7 +397,7 @@ class _NumberControl(Control):
 
     specs = (
         *Control.specs,
-        ParamSpec("unit", "單位", "", kind=ParamKind.TEXT, description="只用於顯示"),
+        ParamSpec("unit", "單位文字", "", kind=ParamKind.TEXT, description=UNIT_TEXT),
         ParamSpec("minimum", "最小值", 0.0),
         ParamSpec("maximum", "最大值", 10.0),
         ParamSpec("step", "間隔", 0.0, minimum=0.0, description="0 表示自動"),
@@ -681,6 +681,7 @@ class Dropdown(Control):
             "1 = 選項一\n2 = 選項二",
             kind=ParamKind.TEXT,
             description="每行一個，寫成「值 = 顯示文字」；省略顯示文字時顯示值",
+            multiline=True,
         ),
         ParamSpec(
             "value_type",

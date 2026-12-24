@@ -55,6 +55,7 @@ class PythonFunction(Block):
                 _DEFAULT,
                 ParamKind.TEXT,
                 description=f"須定義函數 {_FUNCTION}(t, u, p)",
+                multiline=True,
             ),
             ParamSpec("inputs", "輸入個數", 1, ParamKind.INTEGER, minimum=0, maximum=_MAX_PORTS),
             ParamSpec(

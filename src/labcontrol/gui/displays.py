@@ -33,7 +33,7 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from labcontrol.core.errors import visible
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
-from labcontrol.gui.panel_item import PanelItem, Text, format_number, is_dark, round_up
+from labcontrol.gui.panel_item import UNIT_TEXT, PanelItem, Text, format_number, is_dark, round_up
 
 _FILL = 1000  # 圖形的延展比例，遠大於上下的留白
 _NO_DATA = "沒有資料"
@@ -628,7 +628,7 @@ class _RangeDisplay(Display):
 
     specs = (
         *Display.specs,
-        ParamSpec("unit", "單位", "", kind=ParamKind.TEXT, description="只用於顯示"),
+        ParamSpec("unit", "單位文字", "", kind=ParamKind.TEXT, description=UNIT_TEXT),
         ParamSpec("minimum", "最小值", 0.0),
         ParamSpec("maximum", "最大值", 10.0),
         ParamSpec(
@@ -637,6 +637,7 @@ class _RangeDisplay(Display):
             "",
             kind=ParamKind.TEXT,
             description="每行一段，寫成「8 至 10 = 紅 過高」；顏色可用綠、黃、紅、藍，說明可省略",
+            multiline=True,
         ),
     )
     canvas_type: type[_RangeCanvas]
@@ -703,7 +704,7 @@ class NumberDisplay(Display):
     accepts_text = True
     specs = (
         *Display.specs,
-        ParamSpec("unit", "單位", "", kind=ParamKind.TEXT, description="只用於顯示"),
+        ParamSpec("unit", "單位文字", "", kind=ParamKind.TEXT, description=UNIT_TEXT),
         ParamSpec(
             "format",
             "格式",

@@ -160,6 +160,15 @@ class ParamLink:
     def temperature(self) -> Temperature | None:
         return self.spec.temperature
 
+    @property
+    def limits(self) -> tuple[float | None, float | None]:
+        """參數規格的上下限，以元件的單位表示；沒有限制時是 None。"""
+        low, high = (
+            None if limit is None else float(self._conversion.invert(limit))
+            for limit in (self.spec.minimum, self.spec.maximum)
+        )
+        return low, high
+
     def convert(self, value: Any) -> Any:
         """元件的值換算成參數的值（SI）；向量與矩陣是其中一個元素的值。"""
         spec, binding = self.spec, self.binding

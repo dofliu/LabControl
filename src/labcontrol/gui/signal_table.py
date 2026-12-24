@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QHeaderView, QTableWidget, QTableWidgetItem
 
 from labcontrol.core.errors import visible
@@ -49,12 +50,15 @@ class SignalTable(QTableWidget):
         self.horizontalHeader().setSectionResizeMode(_VALUE, QHeaderView.ResizeMode.Stretch)
         self._ports: list[PortSpec] = []
         self._shown: list[str] = []
+        self._values: Sequence[Any] = ()
+        self.verticalScrollBar().valueChanged.connect(self._show_again)
 
     def set_plan(self, plan: Plan | None) -> None:
         """列出計畫中的訊號，數值先空白。"""
         signals = () if plan is None else plan.signals
         names = {} if plan is None else {step.block_id: step.block.name for step in plan.steps}
         self._ports = [signal.port for signal in signals]
+        self._values = ()
         self.setRowCount(len(signals))
         for row, signal in enumerate(signals):
             port = signal.port
@@ -74,8 +78,9 @@ class SignalTable(QTableWidget):
     def show_values(self, values: Sequence[Any]) -> None:
         """更新數值。``values`` 的順序與計畫相同；還沒有值時是空的。
 
-        只更新看得到且已改變的列，訊號很多時才不會拖慢介面；捲動後於下次更新時補上。
+        只更新看得到且已改變的列，訊號很多時才不會拖慢介面；捲動或放大後再補上其他列。
         """
+        self._values = values
         if not values:
             for row in range(len(self._shown)):
                 self._set(row, "")
@@ -83,6 +88,15 @@ class SignalTable(QTableWidget):
         first, last = self.rowAt(0), self.rowAt(self.viewport().height() - 1)
         for row in range(max(first, 0), (last if last >= 0 else len(values) - 1) + 1):
             self._set(row, format_value(values[row], self._ports[row]))
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._show_again()
+
+    def _show_again(self) -> None:
+        # 模擬結束後不再定時更新，新看到的列須在這裡補上。
+        if self._values:
+            self.show_values(self._values)
 
     def _set(self, row: int, text: str) -> None:
         if self._shown[row] != text:

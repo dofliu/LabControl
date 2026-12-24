@@ -14,6 +14,8 @@ from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 from labcontrol.core.errors import visible
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
 
+UNIT_TEXT = "只用於顯示；空白時使用綁定的單位"
+
 
 def format_number(value: float) -> str:
     return format(value, ".10g")

@@ -8,7 +8,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSize, Signal
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QGridLayout, QVBoxLayout, QWidget
 
 from labcontrol.apps.binding import (
@@ -28,7 +29,8 @@ from labcontrol.gui.controls import CONTROLS, Control
 from labcontrol.gui.displays import DISPLAYS, Display
 from labcontrol.gui.panel_item import PanelItem, Text, format_number
 
-_COLUMNS = 4
+_ITEM_WIDTH = 160  # 每欄至少的寬度（點）；欄數由面板的寬度決定
+_ITEM_HEIGHT = 150
 
 
 class BoundItem(QWidget):
@@ -64,6 +66,12 @@ class BoundItem(QWidget):
         self._layout.addWidget(self.note)
         self._unit = binding.unit or ""
         self.item = self._create()
+
+    @property
+    def name(self) -> str:
+        """供清單辨識的名稱：元件種類與標題。"""
+        title = self.item.properties["title"]
+        return f"{self.item.label}：{title}" if title else self.item.label
 
     @property
     def linked(self) -> bool:
@@ -170,12 +178,15 @@ class BoundItem(QWidget):
 
 
 class Panel(QWidget):
-    """一組元件，依加入的順序排列。由擁有者定時呼叫 ``refresh``。"""
+    """一組元件，依加入的順序排成格子。由擁有者定時呼叫 ``refresh``。"""
+
+    written = Signal()  # 使用者的操作已改變參數
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._grid = QGridLayout(self)
         self._execution: Execution | None = None
+        self._columns = 1
         self.items: list[BoundItem] = []
 
     def add(
@@ -185,7 +196,9 @@ class Panel(QWidget):
         binding: ParamBinding | SignalBinding,
     ) -> BoundItem:
         item = BoundItem(type_id, properties, binding)
+        item.setMinimumHeight(_ITEM_HEIGHT)
         item.written.connect(lambda: self._sync_others(item))
+        item.written.connect(self.written)
         self.items.append(item)
         self._arrange()
         if self._execution is not None:
@@ -222,6 +235,40 @@ class Panel(QWidget):
             if item is not source and item.binding.block_id == source.binding.block_id:
                 item.sync()
 
+    def sync(self) -> None:
+        """參數由面板以外的地方改變後，更新所有輸入元件。"""
+        for item in self.items:
+            item.sync()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._fitting_columns() != self._columns:
+            self._arrange()
+
+    def minimumSizeHint(self) -> QSize:
+        # 寬度只需容納一欄，和目前的欄數無關，變窄時才能減少欄數。
+        margins = self._grid.contentsMargins()
+        width = self._column_width() + margins.left() + margins.right()
+        return QSize(width, super().minimumSizeHint().height())
+
+    def _column_width(self) -> int:
+        widths = (item.minimumSizeHint().width() for item in self.items)
+        return max(_ITEM_WIDTH, *widths, 0)
+
+    def _fitting_columns(self) -> int:
+        margins, spacing = self._grid.contentsMargins(), self._grid.horizontalSpacing()
+        room = self.width() - margins.left() - margins.right() + spacing
+        return max(room // (self._column_width() + spacing), 1)
+
     def _arrange(self) -> None:
+        self._columns = self._fitting_columns()
+        for row in range(self._grid.rowCount()):
+            self._grid.setRowStretch(row, 0)
+        for column in range(self._grid.columnCount()):
+            self._grid.setColumnStretch(column, 0)
         for position, item in enumerate(self.items):
-            self._grid.addWidget(item, *divmod(position, _COLUMNS))
+            self._grid.addWidget(item, *divmod(position, self._columns))
+        for column in range(self._columns):
+            self._grid.setColumnStretch(column, 1)  # 元件少時也維持相同的寬度
+        rows = -(-len(self.items) // self._columns)
+        self._grid.setRowStretch(rows, 1)  # 多餘的高度留在下方

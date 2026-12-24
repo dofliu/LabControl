@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QSplitter,
     QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -31,6 +32,7 @@ from labcontrol.core.model import Severity
 from labcontrol.core.modelfile import SUFFIX, ModelFile, load_model
 from labcontrol.engine.execution import Execution, RunState, RunStatus
 from labcontrol.gui.code_dialog import CodeDialog
+from labcontrol.gui.panel_view import PanelView
 from labcontrol.gui.signal_table import SignalTable
 from labcontrol.gui.waveform import Waveform
 
@@ -121,11 +123,18 @@ class MainWindow(QMainWindow):
         self.summary.setWordWrap(True)
         self.waveform = Waveform()
         self.table = SignalTable()
+        self.panel = PanelView()
+        self.panel.failed.connect(self._show_error)
+        self.panel.changed.connect(self._refresh)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.table, "訊號目前值")
+        self.tabs.addTab(self.panel, "操作面板")
         signals = QSplitter(Qt.Orientation.Horizontal)
         signals.addWidget(self.waveform)
-        signals.addWidget(self.table)
+        signals.addWidget(self.tabs)
         signals.setStretchFactor(0, 5)
         signals.setStretchFactor(1, 3)
+        signals.setSizes([680, 500])  # 操作面板可排成兩欄
         signals.setChildrenCollapsible(False)
         self.messages = QPlainTextEdit()
         self.messages.setReadOnly(True)
@@ -162,7 +171,10 @@ class MainWindow(QMainWindow):
             self.open_file(path)
 
     def open_file(self, path: str | os.PathLike[str]) -> bool:
-        """開啟模型檔；失敗時顯示原因並保留目前的模型。執行中不能開啟。"""
+        """開啟模型檔；失敗時顯示原因並保留目前的模型。執行中不能開啟。
+
+        重新開啟同一個檔案時保留面板的元件；其他檔案的識別碼可能指向不同的模組，因此清除。
+        """
         if self._active:
             return False
         try:
@@ -171,6 +183,11 @@ class MainWindow(QMainWindow):
         except LabControlError as error:
             self._show_error("無法開啟模型檔", error)
             return False
+        same = self._path is not None and self._path.resolve() == Path(path).resolve()
+        if not same:
+            if self.panel.panel.items and not self._may_clear_panel():
+                return False
+            self.panel.clear()
         if opened.upgraded_from is not None:
             text = f"檔案是第 {opened.upgraded_from} 版格式，已在記憶體中升級；磁碟上的檔案沒有改變"
             notices = (Notice(Severity.HINT, text), *notices)
@@ -181,6 +198,17 @@ class MainWindow(QMainWindow):
             self._prepare()  # 先列出訊號；含有自訂程式碼時，同意後才能準備
             self._refresh()
         return True
+
+    def _may_clear_panel(self) -> bool:
+        count = len(self.panel.panel.items)
+        answer = QMessageBox.question(
+            self,
+            "開啟其他模型",
+            f"操作面板還不能存檔。開啟其他模型會移除面板上的 {count} 個元件，要繼續嗎？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     @property
     def _runnable(self) -> bool:
@@ -204,6 +232,7 @@ class MainWindow(QMainWindow):
             self._decimals = _decimals(settings.step)
             self.table.set_plan(None)
             self.waveform.set_simulation(None)
+            self.panel.set_execution(None, None)
             self.pages.setCurrentIndex(1)
         self.setWindowTitle(title)
         self._show_messages()
@@ -276,6 +305,7 @@ class MainWindow(QMainWindow):
             return
         self.table.set_plan(simulation.plan)
         self.waveform.set_simulation(simulation)
+        self.panel.set_execution(self._execution, self._opened.model)
 
     def _approved(self) -> bool:
         """沒有自訂程式碼，或使用者看過全文後同意。"""
@@ -305,13 +335,24 @@ class MainWindow(QMainWindow):
         self.step_action.setEnabled(halted if active else self._runnable)
         self.stop_action.setEnabled(active and not self._stopping)
         self._show_status(status)
+        self.panel.show_hint(self._panel_hint(active))
         if status is None:
             return
         self.table.show_values(self._execution.latest[1])
+        self.panel.refresh()
         self.waveform.refresh(force=not active)  # 結束後定時器會停止，最後一次不可略過
         if not active and self._timer.isActive():
             self._timer.stop()
             self._show_outcome(status)
+
+    def _panel_hint(self, active: bool) -> str:
+        if active or self._opened is None:
+            return ""
+        if self._execution is not None:
+            return "沒有在執行，現在的調整會在下次執行時生效" if self.panel.panel.items else ""
+        if self._runnable and self._opened.model.pending_code:
+            return "執行並同意自訂程式碼之後，才能使用操作面板"
+        return "模型無法執行，修正後才能使用操作面板"
 
     def _show_status(self, status: RunStatus | None) -> None:
         if self._opened is None:

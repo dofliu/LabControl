@@ -213,6 +213,7 @@ class ParamSpec:
 
     ``choices`` 是「存檔用的值 → 顯示名稱」。``ndim`` 是陣列允許的維度數。
     單位為 K 的參數須以 ``temperature`` 指明是溫度或溫差；溫度沒有設定下限時，下限為 0 K。
+    ``multiline`` 表示文字可能有多行，編輯時使用較大的欄位。
     """
 
     name: str
@@ -229,6 +230,7 @@ class ParamSpec:
     tunable: bool = False
     description: str = ""
     temperature: Temperature | None = None
+    multiline: bool = False
 
     def __post_init__(self) -> None:
         _check_name(self.name, self.label)
@@ -253,6 +255,11 @@ class ParamSpec:
             (self.kind is ParamKind.CHOICE) == bool(self.choices),
             f"{where}的選項設定不合規定",
             "選項參數必須列出 choices，其他型別不可設定",
+        )
+        _require(
+            not self.multiline or self.kind is ParamKind.TEXT,
+            f"{where}不是文字，不能有多行",
+            "移除 multiline",
         )
         _require(
             set(self.ndim) <= {0, 1, 2} and bool(self.ndim),
