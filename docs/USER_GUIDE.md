@@ -43,6 +43,37 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 
 除以零或超出定義域（例如負數開根號）時，輸出是無限大或 NaN。這個值進入積分等狀態時模擬會停止，錯誤訊息會指出它最先在哪個模組出現。
 
+## 執行中暫停、單步與調整倍速
+
+`Execution` 在背景執行模擬，不必等到結束才能操作。以下接續[下一節](#存檔與載入)建立的 `simulation`；一個模擬同時只能由一個 `Execution` 執行：
+
+```python
+from labcontrol.engine.execution import Execution
+
+with Execution(simulation, stop_time="2", speed=10) as execution:
+    execution.start(paused=True)     # 算完時刻 0 就暫停
+    execution.step()                 # 前進一步
+    execution.wait()                 # 等到暫停或結束
+    print(f"{execution.status.state.value}，{execution.status.time:g} s")
+    execution.resume()
+    execution.wait()
+    print(f"{execution.status.state.value}，{execution.status.time:g} s")
+```
+
+輸出：
+
+```text
+已暫停，0.01 s
+已完成，2 s
+```
+
+- 其他操作：`pause()` 暫停、`stop()` 停止、`set_speed(倍速)` 改變倍速。離開 `with` 時會自動停止。
+- 倍速 1 與實際時間相同，2 是兩倍快，`None` 是不限速。不指定 `stop_time` 時一直執行到停止為止。
+- 電腦算不夠快時，`status.behind` 為 True，`status.actual_speed` 是實際的倍速。結果的數值不受倍速影響。
+- 發生錯誤時狀態是「發生錯誤」，原因在 `status.error`，不會直接顯示在畫面上。
+- 只有在暫停或結束後，才可以讀取 `simulation` 的訊號與結果。執行中調整參數與讀取波形還沒有完成。
+- 停止與暫停都在目前這一步算完後生效；自訂程式碼若有無窮迴圈，無法中斷。
+
 ## 存檔與載入
 
 模型與模擬設定可以一起存成副檔名 `.lcmodel` 的文字檔：

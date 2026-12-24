@@ -163,6 +163,16 @@ class Simulation:
         return self._time(self._count) if self._event is None else self._event
 
     @property
+    def step_count(self) -> int:
+        """已完成的主要時間步數；停在零交越時，還沒走完的那一步不算。"""
+        return self._count
+
+    @property
+    def next_time(self) -> float:
+        """下一個主要時間步的時刻。"""
+        return self._time(self._count + 1)
+
+    @property
     def signals(self) -> tuple[Any, ...]:
         """目前時刻的所有訊號，順序與 ``plan.signals`` 相同。陣列不可修改。"""
         self._require_running()
