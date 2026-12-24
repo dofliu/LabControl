@@ -10,7 +10,7 @@ import math
 import unicodedata
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Any, ClassVar
+from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import (
@@ -22,7 +22,6 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPalette,
     QPen,
-    QResizeEvent,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -35,12 +34,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSlider,
-    QVBoxLayout,
     QWidget,
 )
 
 from labcontrol.core.errors import visible
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
+from labcontrol.gui.panel_item import PanelItem, Text, format_number, round_up
 
 # 沒有指定間隔時，滑桿與旋鈕最多分成這麼多格；方向鍵一次移動 _KEY_CELLS 格。
 _CELLS = 1000
@@ -50,10 +49,6 @@ _MAX_CELLS = 1_000_000
 _RESOLUTION = 1e-8
 _FILL = 1000  # 旋鈕與垂直滑桿的延展比例，遠大於上下的留白
 _KNOB_TRAVEL = 200.0  # 旋鈕由最小轉到最大要拖曳的距離（點）
-
-
-def format_number(value: float) -> str:
-    return format(value, ".10g")
 
 
 class Scale:
@@ -76,7 +71,7 @@ class Scale:
             raise ParameterError("範圍超出可計算的大小", fix="縮小最小值與最大值的範圍")
         self.minimum, self.maximum, self.logarithmic = minimum, maximum, logarithmic
         self.key_cells = 1 if step else _KEY_CELLS
-        self.increment = step or _round_up(span / _CELLS)
+        self.increment = step or round_up(span / _CELLS)
         if min(self.increment, span / _CELLS if logarithmic else math.inf) < _RESOLUTION * largest:
             raise ParameterError("相對於數值的大小，每一格太小而無法分辨", fix="加大範圍或間隔")
         if logarithmic:
@@ -131,16 +126,6 @@ class Scale:
         return round(value, self._places)  # 去除 0.30000000000000004 這類尾差
 
 
-def _round_up(value: float) -> float:
-    """不小於 ``value`` 的 1、2、5 乘以 10 的次方。"""
-    exponent = math.floor(math.log10(value))
-    for digit in (1, 2, 5):
-        rounded = float(f"{digit}e{exponent}")
-        if rounded >= value * (1 - 1e-9):
-            return rounded
-    return float(f"1e{exponent + 1}")
-
-
 # --- 組成元件的零件 ---
 
 
@@ -152,35 +137,6 @@ class _FocusWheel:
             super().wheelEvent(event)
         else:
             event.ignore()
-
-
-class _Text(QLabel):
-    """單行純文字；放不下時以刪節號表示，全文在提示中。"""
-
-    def __init__(self, text: str = "") -> None:
-        super().__init__()
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.full = ""
-        self.show_text(text)
-
-    def show_text(self, text: str) -> None:
-        self.full = visible(text).replace("\n", " ")
-        self._fit()
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-        self._fit()
-
-    def _fit(self) -> None:
-        mode = Qt.TextElideMode.ElideRight
-        text = self.fontMetrics().elidedText(self.full, mode, self.width())
-        if text != self.text():
-            self.setText(text)
-        tip = self.full if text != self.full else ""
-        # 提示會自動判斷是否為 HTML，因此先跳脫。
-        self.setToolTip(tip.replace("&", "&amp;").replace("<", "&lt;"))
 
 
 class _Slider(_FocusWheel, QSlider):
@@ -244,9 +200,7 @@ class _Knob(_FocusWheel, QAbstractSlider):
             pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             painter.setPen(pen)
             box = QRectF(center.x() - radius, center.y() - radius, 2 * radius, 2 * radius)
-            painter.drawArc(
-                box, round(angle(start) * 16), round((angle(stop) - angle(start)) * 16)
-            )
+            painter.drawArc(box, round(angle(start) * 16), round((angle(stop) - angle(start)) * 16))
 
         fraction = self.sliderPosition() / self.maximum()
         arc(0.0, 1.0, palette.color(QPalette.ColorRole.Mid))
@@ -409,45 +363,10 @@ class _Combo(_FocusWheel, QComboBox):
 # --- 元件 ---
 
 
-class Control(QWidget):
-    """輸入元件的共同介面。
-
-    ``specs`` 列出可設定的屬性，和模組參數使用相同的規格，供屬性編輯與存檔使用。
-    """
+class Control(PanelItem):
+    """輸入元件的共同介面。"""
 
     changed = Signal(object)  # 使用者改變後的值
-
-    type_id: ClassVar[str]
-    label: ClassVar[str]
-    specs: ClassVar[tuple[ParamSpec, ...]] = (
-        ParamSpec("title", "標題", "", kind=ParamKind.TEXT),
-    )
-
-    def __init__(
-        self, properties: Mapping[str, Any] | None = None, parent: QWidget | None = None
-    ) -> None:
-        super().__init__(parent)
-        given = dict(properties or {})
-        values = {}
-        for spec in self.specs:
-            values[spec.name] = spec.check(given.pop(spec.name, spec.default))
-        if given:
-            raise ParameterError(
-                f"{self.label}沒有屬性「{'、'.join(map(str, given))}」",
-                fix=f"可用的屬性：{'、'.join(values)}",
-            )
-        self.properties: Mapping[str, Any] = MappingProxyType(values)
-        self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(4, 4, 4, 4)
-        self._layout.setSpacing(4)
-        self._layout.addStretch(1)  # 空間較大時集中在中央，標題與說明才不會分散
-        self.title_label = _Text(values["title"])
-        self.title_label.setVisible(bool(values["title"]))
-        self._layout.addWidget(self.title_label)
-
-    def _name(self, *widgets: QWidget) -> None:
-        for widget in widgets:
-            widget.setAccessibleName(visible(self.properties["title"]) or self.label)
 
     @property
     def value(self) -> Any:
@@ -499,7 +418,7 @@ class _NumberControl(Control):
             row.addWidget(unit)
         row.addStretch(1)
         self._layout.addLayout(row)
-        self.message = _Text()
+        self.message = Text()
         self._layout.addWidget(self.message)
         self._layout.addStretch(1)
         self._name(self.field)
@@ -545,13 +464,7 @@ class _NumberControl(Control):
             text = problem + limits
         else:
             text = limits + ("（對數）" if self.scale.logarithmic else "")
-        palette = QPalette()
-        if problem:
-            dark = palette.color(QPalette.ColorRole.Window).lightness() < 128
-            color = QColor("#ff8a80" if dark else "#b3261e")
-            palette.setColor(QPalette.ColorRole.WindowText, color)
-        self.message.setPalette(palette)
-        self.message.show_text(text)
+        self.message.show_message(text, problem=bool(problem))
 
 
 class NumberInput(_NumberControl):
