@@ -122,6 +122,15 @@ CASES = [
         },
     ),
     ("control.pid", {"ki": 3, "kd": 0.05, "limit": "upper", "timing": "discrete", "period": 0.05}),
+    (
+        "custom.python_function",
+        {
+            "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",
+            "inputs": 2,
+            "sizes": [1, 3],
+            "values": [0.1, 1 / 3],
+        },
+    ),
 ]
 
 
@@ -162,6 +171,7 @@ def attach(model, kind, params, prefix=""):
 
 
 def simulate(model, settings):
+    model.approve_code(model.pending_code)
     options = {"rtol": settings.rtol, "atol": settings.atol}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RecordingLimitWarning)
@@ -862,6 +872,7 @@ def test_old_files_still_give_the_same_results(path):
     version = int(path.parent.name[1:])
     assert data["format_version"] == version
     loaded = load_model(path, LIBRARY)
+    loaded.model.approve_code(loaded.model.pending_code)
     assert loaded.model.check().ok
     expected = json.loads(path.with_suffix(".json").read_text("utf-8"))
     records = simulate(loaded.model, loaded.settings).records

@@ -10,6 +10,7 @@ import pytest
 from labcontrol.blocks import (
     continuous,
     control,
+    custom,
     discrete,
     logic,
     math_ops,
@@ -29,12 +30,13 @@ DOCS = {
     "nonlinear.md": nonlinear.BLOCKS,
     "output.md": output.BLOCKS,
     "control.md": control.BLOCKS,
+    "custom.md": custom.BLOCKS,
 }
 
 
 def test_every_builtin_block_is_documented_and_listed():
     assert [b for blocks in DOCS.values() for b in blocks] == list(BUILTIN_BLOCKS)
-    listed = re.findall(r"^\| \S+ \| \[(\S+)\]\(blocks/(\S+)\) \| 完成 \|",
+    listed = re.findall(r"^\| \S+ \| \[([^]]+)\]\(blocks/(\S+)\) \| 完成 \|",
                         (ROOT / "MODULES.md").read_text("utf-8"), re.M)  # fmt: skip
     assert listed == [(b.spec.label, name) for name, blocks in DOCS.items() for b in blocks]
 
@@ -42,7 +44,7 @@ def test_every_builtin_block_is_documented_and_listed():
 @pytest.mark.parametrize("name", DOCS)
 def test_documentation_lists_every_block_and_parameter(name):
     text = (ROOT / "blocks" / name).read_text("utf-8")
-    sections = dict(re.findall(r"^## \S+ `(\w+)`\n(.*?)(?=^## )", text, re.M | re.S))
+    sections = dict(re.findall(r"^## [^`\n]+ `(\w+)`\n(.*?)(?=^## )", text, re.M | re.S))
     specs = {b.spec.type_id.rsplit(".", 1)[1]: b.spec for b in DOCS[name]}
     assert set(sections) == set(specs)
     for key, spec in specs.items():
@@ -54,8 +56,7 @@ def test_documentation_lists_every_block_and_parameter(name):
 @pytest.mark.parametrize("name", DOCS)
 def test_documented_example_prints_what_it_says(name):
     text = (ROOT / "blocks" / name).read_text("utf-8")
-    code = re.search(r"```python\n(.*?)```", text, re.S).group(1)
-    expected = re.search(r"```text\n(.*?)```", text, re.S).group(1)
+    code, expected = re.search(r"```python\n(.*?)```.*?```text\n(.*?)```", text, re.S).groups()
     printed = io.StringIO()
     with contextlib.redirect_stdout(printed):
         exec(compile(code, name, "exec"), {})

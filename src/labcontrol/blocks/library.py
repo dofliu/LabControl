@@ -5,6 +5,7 @@ from __future__ import annotations
 from labcontrol.blocks import (
     continuous,
     control,
+    custom,
     discrete,
     logic,
     math_ops,
@@ -25,6 +26,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *nonlinear.BLOCKS,
     *output.BLOCKS,
     *control.BLOCKS,
+    *custom.BLOCKS,
 )
 
 

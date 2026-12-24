@@ -116,6 +116,14 @@ class Block:
         """需要引擎記錄輸入時回傳設定；所有輸入都必須是必接。預設不記錄。"""
         return None
 
+    def custom_code(self) -> str | None:
+        """模擬時會執行使用者撰寫的程式碼時，回傳它的全文；使用者同意後模型才能執行。
+
+        這種模組只能在 ``initialize`` 之後執行程式碼。建立模組、檢查與開啟檔案時都還沒有
+        取得同意，因此其他方法不可執行。
+        """
+        return None
+
     def output_shapes(self, input_shapes: tuple[Shape, ...]) -> tuple[Shape, ...]:
         """由輸入維度決定輸出維度。跟隨輸入的輸出採逐元素運算規則：純量可配合任何維度。"""
         follow: Shape = ()

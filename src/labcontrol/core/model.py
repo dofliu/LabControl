@@ -121,6 +121,7 @@ class Model:
         self._nodes: dict[str, Node] = {}
         self._links: dict[PortRef, PortRef] = {}  # 輸入埠 → 輸出埠，因此每個輸入只有一個來源
         self._last_id = 0
+        self._approved: set[tuple[str, str]] = set()  # 同意執行的（類型代號，程式碼）
 
     @classmethod
     def restore(
@@ -263,6 +264,38 @@ class Model:
             )
         del self._links[target]
 
+    # --- 自訂程式碼 ---
+
+    @property
+    def pending_code(self) -> Mapping[str, str]:
+        """還沒有同意執行的自訂程式碼：識別碼 → 程式碼全文。"""
+        return MappingProxyType(
+            {
+                node.id: code
+                for node in self.nodes
+                if (code := node.block.custom_code()) is not None
+                and (node.type_id, code) not in self._approved
+            }
+        )
+
+    def approve_code(self, codes: Mapping[str, str]) -> None:
+        """同意執行自訂程式碼。``codes`` 是使用者看過的內容，格式與 ``pending_code`` 相同。
+
+        程式碼沒有隔離保護，同意前必須讓使用者看過全文。同意的是程式碼的內容：修改後須重新同意，
+        改名或調整其他參數則不用。紀錄只在這個 ``Model`` 中，不寫入檔案，否則檔案可以自稱已獲同意。
+        """
+        approved = set()
+        for block_id, code in codes.items():
+            node = self.node(block_id)
+            if node.block.custom_code() != code:
+                raise ModelError(
+                    "程式碼與同意的內容不同",
+                    fix="重新檢視目前的程式碼後再同意",
+                    block=node.name,
+                )
+            approved.add((node.type_id, code))
+        self._approved |= approved
+
     # --- 檢查 ---
 
     def check(self) -> CheckResult:
@@ -280,6 +313,13 @@ class Model:
         for node in self.nodes:
             if node.problem is not None:
                 report(node.id, node.problem)
+        for block_id in self.pending_code:
+            error = ModelError(
+                "含有自訂程式碼，尚未同意執行",
+                fix="先檢視程式碼，確認來源可信後再同意；它沒有隔離保護，擁有與本軟體相同的權限",
+                block=self.node(block_id).name,
+            )
+            report(block_id, error)
         self._check_missing(report)
         self._check_links(shapes, report)
         order = {

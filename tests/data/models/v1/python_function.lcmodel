@@ -1,0 +1,50 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 1,
+  "app_version": "0.0.1",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.1",
+    "stop_time": "8",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 3,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.custom.python_function",
+      "type_version": 1,
+      "name": "流出",
+      "params": {
+        "code": "# 水槽：流出量與水位的平方根成正比\ndef outputs(t, u, p):\n    level = max(u[0], 0.0)\n    return -p[0] * math.sqrt(level), [t, 2 * level]\n",
+        "sizes": [1, 2],
+        "values": [0.2]
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.continuous.integrator",
+      "type_version": 1,
+      "name": "水位",
+      "params": {
+        "initial_value": 1
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "params": {
+        "inputs": 2
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b2", "y"], "to": ["b1", "u1"]},
+    {"from": ["b1", "y1"], "to": ["b2", "u"]},
+    {"from": ["b2", "y"], "to": ["b3", "u1"]},
+    {"from": ["b1", "y2"], "to": ["b3", "u2"]}
+  ]
+}

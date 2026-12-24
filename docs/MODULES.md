@@ -5,7 +5,7 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-目前完成 31 個。首批共 32 個，於 M1 完成。
+首批 32 個都已完成。
 
 ## 首批模組
 
@@ -42,7 +42,7 @@
 | 輸出與顯示 | [終端](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 輸出與顯示 | [記錄到工作區](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 控制器 | [PID](blocks/control.md) | 完成 | `test_control.py` | 不適用 | M1-14 |
-| 自訂 | Python 函數模組 | 未開始 | — | 不適用 | M1-15 |
+| 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
 
 ## 後續模組
 

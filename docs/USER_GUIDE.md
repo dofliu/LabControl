@@ -17,7 +17,7 @@
 
 ## 用 Python 建立並執行模型
 
-目前內建八類模組，公式、參數與可直接執行的例子見各自的說明：
+目前內建九類模組，公式、參數與可直接執行的例子見各自的說明：
 
 - [訊號源](blocks/sources.md)：常數、步階、斜坡、正弦、方波、脈衝、時鐘。
 - [數學](blocks/math.md)：加減、乘除、增益、絕對值、最大最小、數學函數。
@@ -27,6 +27,7 @@
 - [非線性](blocks/nonlinear.md)：飽和、死區、遲滯。
 - [輸出](blocks/output.md)：示波器資料、終端、記錄到工作區。
 - [控制器](blocks/control.md)：PID。
+- [自訂](blocks/custom.md)：Python 函數。
 
 可以組成並模擬連續系統，例如[質量－彈簧－阻尼](blocks/continuous.md#例子)，也可以用離散控制器控制連續的受控體，例如[取樣控制](blocks/discrete.md#例子)，以遲滯模組做[溫度開關](blocks/nonlinear.md#例子)，或以 [PID](blocks/control.md) 控制受控體，包含輸出限制與手動自動切換。要取得模擬資料時，把訊號接到示波器資料或記錄到工作區模組，模擬後由 `simulation.result` 讀取時間、名稱、單位與數值，寫法見[取得結果](blocks/output.md#取得結果)。也可以用 `on_step` 在每一步執行自己的函式。
 
@@ -75,6 +76,12 @@ print(f"{record.time[-1]:g} s：{record.series[0].values[-1]:.4f}")
 - 缺少外掛或參數有問題時仍可開啟，`check()` 會列出原因。這些模組的資料會保留，再次存檔不會遺失；處理好之前不能模擬。
 - 舊版檔案會自動升級，磁碟上的檔案不變，直到再次存檔。較新版本的檔案無法開啟，須更新 LabControl。
 - 開啟檔案不會執行檔案中的任何內容。
+
+### 含有自訂程式碼的檔案
+
+檔案含有 [Python 函數](blocks/custom.md)模組時，`check()` 會列出「尚未同意執行」，同意之前不能模擬。先看過 `model.pending_code` 列出的全文，確認來源可信後，再執行 `model.approve_code(model.pending_code)`。每次開啟檔案都要重新同意。
+
+> 自訂程式碼沒有隔離保護，擁有與 LabControl 相同的權限。不清楚用途的程式碼不要同意。
 
 ## 外掛模組
 
