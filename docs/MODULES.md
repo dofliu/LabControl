@@ -1,47 +1,46 @@
 # 模組目錄
 
-狀態有四種：
+狀態有三種：
 
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
-- **可用**：功能、測試與說明都已完成，只差「存檔再載入」的測試，因為模型檔在 M1-13 才實作。
-- **完成**：符合藍圖第 6 節的全部完成定義。
+- **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-目前可用 30 個、完成 0 個。首批共 32 個，於 M1 完成。
+目前完成 30 個。首批共 32 個，於 M1 完成。
 
 ## 首批模組
 
 | 類別 | 名稱 | 狀態 | 測試 | 實機驗證 | 工作項目 |
 |---|---|---|---|---|---|
-| 訊號源 | [常數](blocks/sources.md) | 可用 | `test_sources.py` | 不適用 | M1-6 |
-| 訊號源 | [步階](blocks/sources.md) | 可用 | `test_sources.py` | 不適用 | M1-6 |
-| 訊號源 | [斜坡](blocks/sources.md) | 可用 | `test_sources.py` | 不適用 | M1-6 |
-| 訊號源 | [正弦](blocks/sources.md) | 可用 | `test_sources.py` | 不適用 | M1-6 |
-| 訊號源 | [方波](blocks/sources.md) | 可用 | `test_sources.py` | 不適用 | M1-6 |
-| 訊號源 | [脈衝](blocks/sources.md) | 可用 | `test_sources.py` | 不適用 | M1-6 |
-| 訊號源 | [時鐘](blocks/sources.md) | 可用 | `test_sources.py` | 不適用 | M1-6 |
-| 數學 | [加減](blocks/math.md) | 可用 | `test_math_ops.py` | 不適用 | M1-7 |
-| 數學 | [乘除](blocks/math.md) | 可用 | `test_math_ops.py` | 不適用 | M1-7 |
-| 數學 | [增益](blocks/math.md) | 可用 | `test_math_ops.py` | 不適用 | M1-7 |
-| 數學 | [絕對值](blocks/math.md) | 可用 | `test_math_ops.py` | 不適用 | M1-7 |
-| 數學 | [最大最小](blocks/math.md) | 可用 | `test_math_ops.py` | 不適用 | M1-7 |
-| 數學 | [數學函數](blocks/math.md) | 可用 | `test_math_ops.py` | 不適用 | M1-7 |
-| 邏輯與路由 | [比較](blocks/logic.md) | 可用 | `test_logic.py` | 不適用 | M1-8 |
-| 邏輯與路由 | [邏輯](blocks/logic.md) | 可用 | `test_logic.py` | 不適用 | M1-8 |
-| 邏輯與路由 | [切換開關](blocks/logic.md) | 可用 | `test_logic.py` | 不適用 | M1-8 |
-| 邏輯與路由 | [合併](blocks/logic.md) | 可用 | `test_logic.py` | 不適用 | M1-8 |
-| 邏輯與路由 | [分解](blocks/logic.md) | 可用 | `test_logic.py` | 不適用 | M1-8 |
-| 連續動態 | [積分](blocks/continuous.md) | 可用 | `test_continuous.py` | 不適用 | M1-9 |
-| 連續動態 | [轉移函數](blocks/continuous.md) | 可用 | `test_continuous.py` | 不適用 | M1-9 |
-| 連續動態 | [狀態空間](blocks/continuous.md) | 可用 | `test_continuous.py` | 不適用 | M1-9 |
-| 離散動態 | [單位延遲](blocks/discrete.md) | 可用 | `test_discrete.py` | 不適用 | M1-10 |
-| 離散動態 | [零階保持](blocks/discrete.md) | 可用 | `test_discrete.py` | 不適用 | M1-10 |
-| 離散動態 | [離散轉移函數](blocks/discrete.md) | 可用 | `test_discrete.py` | 不適用 | M1-10 |
-| 非線性與查表 | [飽和](blocks/nonlinear.md) | 可用 | `test_nonlinear.py` | 不適用 | M1-11 |
-| 非線性與查表 | [死區](blocks/nonlinear.md) | 可用 | `test_nonlinear.py` | 不適用 | M1-11 |
-| 非線性與查表 | [遲滯](blocks/nonlinear.md) | 可用 | `test_nonlinear.py` | 不適用 | M1-11 |
-| 輸出與顯示 | [示波器資料](blocks/output.md) | 可用 | `test_output.py` | 不適用 | M1-12 |
-| 輸出與顯示 | [終端](blocks/output.md) | 可用 | `test_output.py` | 不適用 | M1-12 |
-| 輸出與顯示 | [記錄到工作區](blocks/output.md) | 可用 | `test_output.py` | 不適用 | M1-12 |
+| 訊號源 | [常數](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
+| 訊號源 | [步階](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
+| 訊號源 | [斜坡](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
+| 訊號源 | [正弦](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
+| 訊號源 | [方波](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
+| 訊號源 | [脈衝](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
+| 訊號源 | [時鐘](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
+| 數學 | [加減](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
+| 數學 | [乘除](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
+| 數學 | [增益](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
+| 數學 | [絕對值](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
+| 數學 | [最大最小](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
+| 數學 | [數學函數](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
+| 邏輯與路由 | [比較](blocks/logic.md) | 完成 | `test_logic.py` | 不適用 | M1-8 |
+| 邏輯與路由 | [邏輯](blocks/logic.md) | 完成 | `test_logic.py` | 不適用 | M1-8 |
+| 邏輯與路由 | [切換開關](blocks/logic.md) | 完成 | `test_logic.py` | 不適用 | M1-8 |
+| 邏輯與路由 | [合併](blocks/logic.md) | 完成 | `test_logic.py` | 不適用 | M1-8 |
+| 邏輯與路由 | [分解](blocks/logic.md) | 完成 | `test_logic.py` | 不適用 | M1-8 |
+| 連續動態 | [積分](blocks/continuous.md) | 完成 | `test_continuous.py` | 不適用 | M1-9 |
+| 連續動態 | [轉移函數](blocks/continuous.md) | 完成 | `test_continuous.py` | 不適用 | M1-9 |
+| 連續動態 | [狀態空間](blocks/continuous.md) | 完成 | `test_continuous.py` | 不適用 | M1-9 |
+| 離散動態 | [單位延遲](blocks/discrete.md) | 完成 | `test_discrete.py` | 不適用 | M1-10 |
+| 離散動態 | [零階保持](blocks/discrete.md) | 完成 | `test_discrete.py` | 不適用 | M1-10 |
+| 離散動態 | [離散轉移函數](blocks/discrete.md) | 完成 | `test_discrete.py` | 不適用 | M1-10 |
+| 非線性與查表 | [飽和](blocks/nonlinear.md) | 完成 | `test_nonlinear.py` | 不適用 | M1-11 |
+| 非線性與查表 | [死區](blocks/nonlinear.md) | 完成 | `test_nonlinear.py` | 不適用 | M1-11 |
+| 非線性與查表 | [遲滯](blocks/nonlinear.md) | 完成 | `test_nonlinear.py` | 不適用 | M1-11 |
+| 輸出與顯示 | [示波器資料](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
+| 輸出與顯示 | [終端](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
+| 輸出與顯示 | [記錄到工作區](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 控制器 | PID | 未開始 | — | 不適用 | M1-14 |
 | 自訂 | Python 函數模組 | 未開始 | — | 不適用 | M1-15 |
 

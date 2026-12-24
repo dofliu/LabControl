@@ -132,6 +132,19 @@ class Block:
             follow = shape
         return tuple(follow if p.shape is None else p.shape for p in self.output_ports)
 
+    # --- 開啟舊檔 ---
+
+    @classmethod
+    def upgrade_params(cls, params: Mapping[str, Any], version: int) -> Mapping[str, Any]:
+        """把第 ``version`` 版規格存下的參數換成目前版本；提高 ``spec.version`` 時必須覆寫。
+
+        收到的是使用者輸入的原值，可能帶有單位（``Quantity``）。不可修改 ``params``，須回傳新的。
+        """
+        raise SpecError(
+            f"無法由第 {version} 版的參數換成第 {cls.spec.version} 版",
+            fix=f"在類別 {cls.__name__} 實作 upgrade_params",
+        )
+
     # --- 執行方法 ---
 
     def prepare(self) -> None:

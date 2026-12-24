@@ -33,6 +33,48 @@
 
 除以零或超出定義域（例如負數開根號）時，輸出是無限大或 NaN。這個值進入積分等狀態時模擬會停止，錯誤訊息會指出它最先在哪個模組出現。
 
+## 存檔與載入
+
+模型與模擬設定可以一起存成副檔名 `.lcmodel` 的文字檔：
+
+```python
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.core.modelfile import SimulationSettings, load_model, save_model
+from labcontrol.core.units import Quantity
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.simulation import Simulation
+
+library = load_library()
+model = Model(library)
+source = model.add("labcontrol.sources.step", "輸入", {"step_time": Quantity(500, "ms")})
+plant = model.add("labcontrol.continuous.transfer_function", "受控體")
+scope = model.add("labcontrol.output.scope", "示波器")
+model.connect((source, "y"), (plant, "u"))
+model.connect((plant, "y"), (scope, "u1"))
+save_model("first_order.lcmodel", model, SimulationSettings(solver="rk4", step="0.01", stop_time="2"))
+
+opened = load_model("first_order.lcmodel", library)
+for problem in opened.model.check().problems:
+    print(problem)
+s = opened.settings
+with Simulation(compile_model(opened.model), s.step, s.solver, rtol=s.rtol, atol=s.atol) as simulation:
+    simulation.run(s.stop_time)
+record = simulation.result["示波器"]
+print(f"{record.time[-1]:g} s：{record.series[0].values[-1]:.4f}")
+```
+
+輸出：
+
+```text
+2 s：0.7769
+```
+
+- 檔案保留輸入時的單位。相同的模型存出相同的文字，適合用 git 管理。
+- 缺少外掛或參數有問題時仍可開啟，`check()` 會列出原因。這些模組的資料會保留，再次存檔不會遺失；處理好之前不能模擬。
+- 舊版檔案會自動升級，磁碟上的檔案不變，直到再次存檔。較新版本的檔案無法開啟，須更新 LabControl。
+- 開啟檔案不會執行檔案中的任何內容。
+
 ## 外掛模組
 
 外掛是另外安裝的 Python 套件，可以增加模組種類。用 `pip install` 裝在同一個虛擬環境即可，不需要設定。目前可以載入並檢查外掛，但在命令列執行與編輯器完成前，還不能從介面執行其中的模組。
@@ -88,7 +130,7 @@ py-modules = ["my_blocks"]
 
 在該資料夾執行 `pip install -e .`，再執行 `labcontrol info`，應出現 `外掛「my-blocks：main」：1 個`。
 
-類型代號（`type_id`）會寫入模型檔，發布後不要更改，也不可使用 `labcontrol.` 開頭。單位一律使用 SI。模組介面的完整規則見[架構文件](ARCHITECTURE.md#2-模組介面已實作)。
+類型代號（`type_id`）會寫入模型檔，發布後不要更改，也不可使用 `labcontrol.` 開頭。之後修改參數的名稱、意義或預設值時，提高 `BlockSpec` 的 `version` 並實作 `upgrade_params`，既有的模型檔才能繼續使用；埠不可改名。單位一律使用 SI。模組介面的完整規則見[架構文件](ARCHITECTURE.md#2-模組介面已實作)。
 
 ## 常見問題
 

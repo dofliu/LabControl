@@ -24,7 +24,7 @@ DOCS = {
 
 def test_every_builtin_block_is_documented_and_listed():
     assert [b for blocks in DOCS.values() for b in blocks] == list(BUILTIN_BLOCKS)
-    listed = re.findall(r"^\| \S+ \| \[(\S+)\]\(blocks/(\S+)\) \| (?:可用|完成) \|",
+    listed = re.findall(r"^\| \S+ \| \[(\S+)\]\(blocks/(\S+)\) \| 完成 \|",
                         (ROOT / "MODULES.md").read_text("utf-8"), re.M)  # fmt: skip
     assert listed == [(b.spec.label, name) for name, blocks in DOCS.items() for b in blocks]
 

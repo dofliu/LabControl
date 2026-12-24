@@ -1,0 +1,1377 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 1,
+  "app_version": "0.0.1",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.01",
+    "stop_time": "1",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 129,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "1 sources.constant",
+      "params": {
+        "value": [[1, 2.5], [0.3333333333333333, -4]]
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "1 sources.constant 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "2 sources.step",
+      "params": {
+        "final_value": 3,
+        "initial_value": 0.1,
+        "step_time": {"value": 370, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "2 sources.step 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.sources.ramp",
+      "type_version": 1,
+      "name": "3 sources.ramp",
+      "params": {
+        "initial_value": 2,
+        "slope": -1.7,
+        "start_time": 0.25
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "3 sources.ramp 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "4 sources.sine",
+      "params": {
+        "amplitude": 2,
+        "bias": 1e-09,
+        "frequency": 3.3,
+        "phase": {"value": 30, "unit": "deg"}
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "4 sources.sine 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.sources.square",
+      "type_version": 1,
+      "name": "5 sources.square",
+      "params": {
+        "amplitude": 0.7,
+        "bias": -1,
+        "period": 0.31,
+        "start_time": 0.05
+      }
+    },
+    {
+      "id": "b10",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "5 sources.square 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b11",
+      "type": "labcontrol.sources.pulse",
+      "type_version": 1,
+      "name": "6 sources.pulse",
+      "params": {
+        "count": 2,
+        "duty": {"value": 20, "unit": "%"},
+        "high": 2,
+        "low": -1,
+        "period": 0.3,
+        "start_time": 0.1
+      }
+    },
+    {
+      "id": "b12",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "6 sources.pulse 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b13",
+      "type": "labcontrol.sources.clock",
+      "type_version": 1,
+      "name": "7 sources.clock",
+      "params": {}
+    },
+    {
+      "id": "b14",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "7 sources.clock 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b15",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "8 math.sum",
+      "params": {
+        "signs": "+--"
+      }
+    },
+    {
+      "id": "b16",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "8 math.sum u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b17",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "8 math.sum u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b18",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "8 math.sum u3 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.7000000000000002,
+        "phase": 1.0
+      }
+    },
+    {
+      "id": "b19",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "8 math.sum 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b20",
+      "type": "labcontrol.math.product",
+      "type_version": 1,
+      "name": "9 math.product",
+      "params": {
+        "operations": "*/"
+      }
+    },
+    {
+      "id": "b21",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "9 math.product u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b22",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "9 math.product u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b23",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "9 math.product 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b24",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "10 math.gain",
+      "params": {
+        "gain": [0.1, -2.0, 0.3333333333333333]
+      }
+    },
+    {
+      "id": "b25",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "10 math.gain u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b26",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "10 math.gain 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b27",
+      "type": "labcontrol.math.abs",
+      "type_version": 1,
+      "name": "11 math.abs",
+      "params": {}
+    },
+    {
+      "id": "b28",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "11 math.abs u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b29",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "11 math.abs 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b30",
+      "type": "labcontrol.math.minmax",
+      "type_version": 1,
+      "name": "12 math.minmax",
+      "params": {
+        "function": "min",
+        "inputs": 3
+      }
+    },
+    {
+      "id": "b31",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "12 math.minmax u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b32",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "12 math.minmax u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b33",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "12 math.minmax u3 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.7000000000000002,
+        "phase": 1.0
+      }
+    },
+    {
+      "id": "b34",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "12 math.minmax 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b35",
+      "type": "labcontrol.math.function",
+      "type_version": 1,
+      "name": "13 math.function",
+      "params": {
+        "function": "atan2"
+      }
+    },
+    {
+      "id": "b36",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "13 math.function u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b37",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "13 math.function u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b38",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "13 math.function 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b39",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "14 logic.compare",
+      "params": {
+        "operator": "<="
+      }
+    },
+    {
+      "id": "b40",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "14 logic.compare u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b41",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "14 logic.compare u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b42",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "14 logic.compare 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b43",
+      "type": "labcontrol.logic.logic",
+      "type_version": 1,
+      "name": "15 logic.logic",
+      "params": {
+        "inputs": 3,
+        "operator": "xor"
+      }
+    },
+    {
+      "id": "b44",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "15 logic.logic u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b45",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "15 logic.logic u1 比較",
+      "params": {}
+    },
+    {
+      "id": "b46",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "15 logic.logic u1 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b47",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "15 logic.logic u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b48",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "15 logic.logic u2 比較",
+      "params": {}
+    },
+    {
+      "id": "b49",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "15 logic.logic u2 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b50",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "15 logic.logic u3 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.7000000000000002,
+        "phase": 1.0
+      }
+    },
+    {
+      "id": "b51",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "15 logic.logic u3 比較",
+      "params": {}
+    },
+    {
+      "id": "b52",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "15 logic.logic u3 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b53",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "15 logic.logic 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b54",
+      "type": "labcontrol.logic.switch",
+      "type_version": 1,
+      "name": "16 logic.switch",
+      "params": {
+        "kind": "boolean"
+      }
+    },
+    {
+      "id": "b55",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "16 logic.switch control 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b56",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "16 logic.switch control 比較",
+      "params": {}
+    },
+    {
+      "id": "b57",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "16 logic.switch control 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b58",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "16 logic.switch u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b59",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "16 logic.switch u1 比較",
+      "params": {}
+    },
+    {
+      "id": "b60",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "16 logic.switch u1 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b61",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "16 logic.switch u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.7000000000000002,
+        "phase": 1.0
+      }
+    },
+    {
+      "id": "b62",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "16 logic.switch u2 比較",
+      "params": {}
+    },
+    {
+      "id": "b63",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "16 logic.switch u2 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b64",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "16 logic.switch 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b65",
+      "type": "labcontrol.logic.merge",
+      "type_version": 1,
+      "name": "17 logic.merge",
+      "params": {
+        "inputs": 3,
+        "kind": "boolean"
+      }
+    },
+    {
+      "id": "b66",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "17 logic.merge u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b67",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "17 logic.merge u1 比較",
+      "params": {}
+    },
+    {
+      "id": "b68",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "17 logic.merge u1 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b69",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "17 logic.merge u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b70",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "17 logic.merge u2 比較",
+      "params": {}
+    },
+    {
+      "id": "b71",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "17 logic.merge u2 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b72",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "17 logic.merge u3 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.7000000000000002,
+        "phase": 1.0
+      }
+    },
+    {
+      "id": "b73",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "17 logic.merge u3 比較",
+      "params": {}
+    },
+    {
+      "id": "b74",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "17 logic.merge u3 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b75",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "17 logic.merge 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b76",
+      "type": "labcontrol.logic.split",
+      "type_version": 1,
+      "name": "18 logic.split",
+      "params": {
+        "sizes": [1, 2]
+      }
+    },
+    {
+      "id": "b77",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "18 logic.split u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b78",
+      "type": "labcontrol.logic.merge",
+      "type_version": 1,
+      "name": "18 logic.split u 合併",
+      "params": {
+        "inputs": 3,
+        "kind": "number"
+      }
+    },
+    {
+      "id": "b79",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "18 logic.split 紀錄",
+      "params": {
+        "inputs": 2
+      }
+    },
+    {
+      "id": "b80",
+      "type": "labcontrol.logic.split",
+      "type_version": 1,
+      "name": "19 logic.split",
+      "params": {
+        "kind": "boolean"
+      }
+    },
+    {
+      "id": "b81",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "19 logic.split u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b82",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "19 logic.split u 比較",
+      "params": {}
+    },
+    {
+      "id": "b83",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "19 logic.split u 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b84",
+      "type": "labcontrol.logic.merge",
+      "type_version": 1,
+      "name": "19 logic.split u 合併",
+      "params": {
+        "inputs": 2,
+        "kind": "boolean"
+      }
+    },
+    {
+      "id": "b85",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "19 logic.split 紀錄",
+      "params": {
+        "inputs": 2
+      }
+    },
+    {
+      "id": "b86",
+      "type": "labcontrol.continuous.integrator",
+      "type_version": 1,
+      "name": "20 continuous.integrator",
+      "params": {
+        "initial_value": [0.1, -0.2],
+        "limit": "both",
+        "lower": -0.3,
+        "upper": 0.35
+      }
+    },
+    {
+      "id": "b87",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "20 continuous.integrator u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b88",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "20 continuous.integrator 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b89",
+      "type": "labcontrol.continuous.transfer_function",
+      "type_version": 1,
+      "name": "21 continuous.transfer_function",
+      "params": {
+        "denominator": [1, 0.7, 9],
+        "numerator": [1, 2]
+      }
+    },
+    {
+      "id": "b90",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "21 continuous.transfer_function u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b91",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "21 continuous.transfer_function 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b92",
+      "type": "labcontrol.continuous.state_space",
+      "type_version": 1,
+      "name": "22 continuous.state_space",
+      "params": {
+        "a": [[0, 1], [-9, -0.6]],
+        "b": [[0], [1]],
+        "c": [[1.0, 0.0], [0.0, 1.0]],
+        "d": [[0], [0.5]],
+        "initial_state": [0.3, 0]
+      }
+    },
+    {
+      "id": "b93",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "22 continuous.state_space u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b94",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "22 continuous.state_space 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b95",
+      "type": "labcontrol.discrete.unit_delay",
+      "type_version": 1,
+      "name": "23 discrete.unit_delay",
+      "params": {
+        "initial_value": 0.4,
+        "offset": 0.05,
+        "period": 0.2
+      }
+    },
+    {
+      "id": "b96",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "23 discrete.unit_delay u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b97",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "23 discrete.unit_delay 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b98",
+      "type": "labcontrol.discrete.unit_delay",
+      "type_version": 1,
+      "name": "24 discrete.unit_delay",
+      "params": {
+        "initial_value": 1,
+        "kind": "boolean"
+      }
+    },
+    {
+      "id": "b99",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "24 discrete.unit_delay u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b100",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "24 discrete.unit_delay u 比較",
+      "params": {}
+    },
+    {
+      "id": "b101",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "24 discrete.unit_delay u 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b102",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "24 discrete.unit_delay 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b103",
+      "type": "labcontrol.discrete.zero_order_hold",
+      "type_version": 1,
+      "name": "25 discrete.zero_order_hold",
+      "params": {
+        "offset": 0.05,
+        "period": {"value": 150, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b104",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "25 discrete.zero_order_hold u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b105",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "25 discrete.zero_order_hold 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b106",
+      "type": "labcontrol.discrete.zero_order_hold",
+      "type_version": 1,
+      "name": "26 discrete.zero_order_hold",
+      "params": {
+        "kind": "boolean"
+      }
+    },
+    {
+      "id": "b107",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "26 discrete.zero_order_hold u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b108",
+      "type": "labcontrol.logic.compare",
+      "type_version": 1,
+      "name": "26 discrete.zero_order_hold u 比較",
+      "params": {}
+    },
+    {
+      "id": "b109",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "26 discrete.zero_order_hold u 零",
+      "params": {
+        "value": 0
+      }
+    },
+    {
+      "id": "b110",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "26 discrete.zero_order_hold 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b111",
+      "type": "labcontrol.discrete.transfer_function",
+      "type_version": 1,
+      "name": "27 discrete.transfer_function",
+      "params": {
+        "denominator": [1, -1.2, 0.5],
+        "numerator": [0.3, 0.1],
+        "offset": 0.01,
+        "period": 0.05
+      }
+    },
+    {
+      "id": "b112",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "27 discrete.transfer_function u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b113",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "27 discrete.transfer_function 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b114",
+      "type": "labcontrol.nonlinear.saturation",
+      "type_version": 1,
+      "name": "28 nonlinear.saturation",
+      "params": {
+        "limit": "upper",
+        "lower": -0.2,
+        "upper": 0.6
+      }
+    },
+    {
+      "id": "b115",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "28 nonlinear.saturation u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b116",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "28 nonlinear.saturation 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b117",
+      "type": "labcontrol.nonlinear.dead_zone",
+      "type_version": 1,
+      "name": "29 nonlinear.dead_zone",
+      "params": {
+        "lower": -0.7,
+        "upper": 0.1
+      }
+    },
+    {
+      "id": "b118",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "29 nonlinear.dead_zone u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b119",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "29 nonlinear.dead_zone 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b120",
+      "type": "labcontrol.nonlinear.hysteresis",
+      "type_version": 1,
+      "name": "30 nonlinear.hysteresis",
+      "params": {
+        "high_output": -5,
+        "initial": "high",
+        "low_output": 5,
+        "lower": -0.8,
+        "upper": 0.9
+      }
+    },
+    {
+      "id": "b121",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "30 nonlinear.hysteresis u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b122",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "30 nonlinear.hysteresis 紀錄",
+      "params": {
+        "inputs": 1
+      }
+    },
+    {
+      "id": "b123",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "31 output.scope",
+      "params": {
+        "every": 3,
+        "inputs": 2,
+        "keep": "first",
+        "limit": 20
+      }
+    },
+    {
+      "id": "b124",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "31 output.scope u1 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b125",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "31 output.scope u2 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 1.3,
+        "phase": 0.5
+      }
+    },
+    {
+      "id": "b126",
+      "type": "labcontrol.output.terminator",
+      "type_version": 1,
+      "name": "32 output.terminator",
+      "params": {}
+    },
+    {
+      "id": "b127",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "32 output.terminator u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    },
+    {
+      "id": "b128",
+      "type": "labcontrol.output.to_workspace",
+      "type_version": 1,
+      "name": "33 output.to_workspace",
+      "params": {
+        "every": 2,
+        "keep": "first",
+        "limit": 30,
+        "variable": "溫度"
+      }
+    },
+    {
+      "id": "b129",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "33 output.to_workspace u 來源",
+      "params": {
+        "amplitude": 1.3,
+        "frequency": 0.9,
+        "phase": 0.0
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b2", "u1"]},
+    {"from": ["b3", "y"], "to": ["b4", "u1"]},
+    {"from": ["b5", "y"], "to": ["b6", "u1"]},
+    {"from": ["b7", "y"], "to": ["b8", "u1"]},
+    {"from": ["b9", "y"], "to": ["b10", "u1"]},
+    {"from": ["b11", "y"], "to": ["b12", "u1"]},
+    {"from": ["b13", "y"], "to": ["b14", "u1"]},
+    {"from": ["b16", "y"], "to": ["b15", "u1"]},
+    {"from": ["b17", "y"], "to": ["b15", "u2"]},
+    {"from": ["b18", "y"], "to": ["b15", "u3"]},
+    {"from": ["b15", "y"], "to": ["b19", "u1"]},
+    {"from": ["b21", "y"], "to": ["b20", "u1"]},
+    {"from": ["b22", "y"], "to": ["b20", "u2"]},
+    {"from": ["b20", "y"], "to": ["b23", "u1"]},
+    {"from": ["b25", "y"], "to": ["b24", "u"]},
+    {"from": ["b24", "y"], "to": ["b26", "u1"]},
+    {"from": ["b28", "y"], "to": ["b27", "u"]},
+    {"from": ["b27", "y"], "to": ["b29", "u1"]},
+    {"from": ["b31", "y"], "to": ["b30", "u1"]},
+    {"from": ["b32", "y"], "to": ["b30", "u2"]},
+    {"from": ["b33", "y"], "to": ["b30", "u3"]},
+    {"from": ["b30", "y"], "to": ["b34", "u1"]},
+    {"from": ["b36", "y"], "to": ["b35", "u1"]},
+    {"from": ["b37", "y"], "to": ["b35", "u2"]},
+    {"from": ["b35", "y"], "to": ["b38", "u1"]},
+    {"from": ["b40", "y"], "to": ["b39", "u1"]},
+    {"from": ["b41", "y"], "to": ["b39", "u2"]},
+    {"from": ["b39", "y"], "to": ["b42", "u1"]},
+    {"from": ["b45", "y"], "to": ["b43", "u1"]},
+    {"from": ["b48", "y"], "to": ["b43", "u2"]},
+    {"from": ["b51", "y"], "to": ["b43", "u3"]},
+    {"from": ["b44", "y"], "to": ["b45", "u1"]},
+    {"from": ["b46", "y"], "to": ["b45", "u2"]},
+    {"from": ["b47", "y"], "to": ["b48", "u1"]},
+    {"from": ["b49", "y"], "to": ["b48", "u2"]},
+    {"from": ["b50", "y"], "to": ["b51", "u1"]},
+    {"from": ["b52", "y"], "to": ["b51", "u2"]},
+    {"from": ["b43", "y"], "to": ["b53", "u1"]},
+    {"from": ["b56", "y"], "to": ["b54", "control"]},
+    {"from": ["b59", "y"], "to": ["b54", "u1"]},
+    {"from": ["b62", "y"], "to": ["b54", "u2"]},
+    {"from": ["b55", "y"], "to": ["b56", "u1"]},
+    {"from": ["b57", "y"], "to": ["b56", "u2"]},
+    {"from": ["b58", "y"], "to": ["b59", "u1"]},
+    {"from": ["b60", "y"], "to": ["b59", "u2"]},
+    {"from": ["b61", "y"], "to": ["b62", "u1"]},
+    {"from": ["b63", "y"], "to": ["b62", "u2"]},
+    {"from": ["b54", "y"], "to": ["b64", "u1"]},
+    {"from": ["b67", "y"], "to": ["b65", "u1"]},
+    {"from": ["b70", "y"], "to": ["b65", "u2"]},
+    {"from": ["b73", "y"], "to": ["b65", "u3"]},
+    {"from": ["b66", "y"], "to": ["b67", "u1"]},
+    {"from": ["b68", "y"], "to": ["b67", "u2"]},
+    {"from": ["b69", "y"], "to": ["b70", "u1"]},
+    {"from": ["b71", "y"], "to": ["b70", "u2"]},
+    {"from": ["b72", "y"], "to": ["b73", "u1"]},
+    {"from": ["b74", "y"], "to": ["b73", "u2"]},
+    {"from": ["b65", "y"], "to": ["b75", "u1"]},
+    {"from": ["b78", "y"], "to": ["b76", "u"]},
+    {"from": ["b77", "y"], "to": ["b78", "u1"]},
+    {"from": ["b77", "y"], "to": ["b78", "u2"]},
+    {"from": ["b77", "y"], "to": ["b78", "u3"]},
+    {"from": ["b76", "y1"], "to": ["b79", "u1"]},
+    {"from": ["b76", "y2"], "to": ["b79", "u2"]},
+    {"from": ["b84", "y"], "to": ["b80", "u"]},
+    {"from": ["b81", "y"], "to": ["b82", "u1"]},
+    {"from": ["b83", "y"], "to": ["b82", "u2"]},
+    {"from": ["b82", "y"], "to": ["b84", "u1"]},
+    {"from": ["b82", "y"], "to": ["b84", "u2"]},
+    {"from": ["b80", "y1"], "to": ["b85", "u1"]},
+    {"from": ["b80", "y2"], "to": ["b85", "u2"]},
+    {"from": ["b87", "y"], "to": ["b86", "u"]},
+    {"from": ["b86", "y"], "to": ["b88", "u1"]},
+    {"from": ["b90", "y"], "to": ["b89", "u"]},
+    {"from": ["b89", "y"], "to": ["b91", "u1"]},
+    {"from": ["b93", "y"], "to": ["b92", "u"]},
+    {"from": ["b92", "y"], "to": ["b94", "u1"]},
+    {"from": ["b96", "y"], "to": ["b95", "u"]},
+    {"from": ["b95", "y"], "to": ["b97", "u1"]},
+    {"from": ["b100", "y"], "to": ["b98", "u"]},
+    {"from": ["b99", "y"], "to": ["b100", "u1"]},
+    {"from": ["b101", "y"], "to": ["b100", "u2"]},
+    {"from": ["b98", "y"], "to": ["b102", "u1"]},
+    {"from": ["b104", "y"], "to": ["b103", "u"]},
+    {"from": ["b103", "y"], "to": ["b105", "u1"]},
+    {"from": ["b108", "y"], "to": ["b106", "u"]},
+    {"from": ["b107", "y"], "to": ["b108", "u1"]},
+    {"from": ["b109", "y"], "to": ["b108", "u2"]},
+    {"from": ["b106", "y"], "to": ["b110", "u1"]},
+    {"from": ["b112", "y"], "to": ["b111", "u"]},
+    {"from": ["b111", "y"], "to": ["b113", "u1"]},
+    {"from": ["b115", "y"], "to": ["b114", "u"]},
+    {"from": ["b114", "y"], "to": ["b116", "u1"]},
+    {"from": ["b118", "y"], "to": ["b117", "u"]},
+    {"from": ["b117", "y"], "to": ["b119", "u1"]},
+    {"from": ["b121", "y"], "to": ["b120", "u"]},
+    {"from": ["b120", "y"], "to": ["b122", "u1"]},
+    {"from": ["b124", "y"], "to": ["b123", "u1"]},
+    {"from": ["b125", "y"], "to": ["b123", "u2"]},
+    {"from": ["b127", "y"], "to": ["b126", "u"]},
+    {"from": ["b129", "y"], "to": ["b128", "u"]}
+  ]
+}

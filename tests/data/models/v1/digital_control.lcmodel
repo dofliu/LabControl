@@ -1,0 +1,83 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 1,
+  "app_version": "0.0.1",
+  "simulation": {
+    "solver": "rk4",
+    "step": "1/200",
+    "stop_time": "4",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 6,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "目標",
+      "params": {
+        "final_value": 2,
+        "step_time": {"value": 100, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "誤差",
+      "params": {
+        "signs": "+-"
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.discrete.transfer_function",
+      "type_version": 1,
+      "name": "控制器",
+      "params": {
+        "denominator": [1, -1],
+        "numerator": [1.2, -1.0],
+        "period": {"value": 50, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.nonlinear.saturation",
+      "type_version": 1,
+      "name": "限制",
+      "params": {
+        "lower": 0,
+        "upper": 3
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.continuous.state_space",
+      "type_version": 1,
+      "name": "受控體",
+      "params": {
+        "a": [[0, 1], [-4, -3]],
+        "b": [[0], [4]],
+        "c": [[1, 0]]
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.output.to_workspace",
+      "type_version": 1,
+      "name": "輸出",
+      "params": {
+        "variable": "轉速"
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b2", "u1"]},
+    {"from": ["b5", "y"], "to": ["b2", "u2"]},
+    {"from": ["b2", "y"], "to": ["b3", "u"]},
+    {"from": ["b3", "y"], "to": ["b4", "u"]},
+    {"from": ["b4", "y"], "to": ["b5", "u"]},
+    {"from": ["b5", "y"], "to": ["b6", "u"]}
+  ]
+}

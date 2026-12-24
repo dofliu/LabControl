@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
@@ -14,7 +15,7 @@ from labcontrol.core.errors import LabControlError
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.shapes import infer_shapes
 from labcontrol.core.signals import Shape, SignalError, describe_shape
-from labcontrol.core.spec import PortSpec, check_si_units
+from labcontrol.core.spec import BlockSpec, PortSpec, check_si_units
 from labcontrol.core.units import Temperature, UnitError, conversion
 
 
@@ -40,16 +41,36 @@ class Node:
 
     ``block`` 供查詢埠與檢查使用；模擬時須另建新的實例，以免執行狀態殘留在模型中。
     ``params`` 是使用者輸入的原值，保留單位；換算後的 SI 數值在 ``block.params``。
+    由檔案載入但無法建立的模組，``problem`` 說明原因，``block`` 只是沒有埠的替代品，
+    ``type_id``、``version`` 與 ``params`` 保留檔案的內容，再次存檔不會遺失。
     """
 
     id: str
     type_id: str
     params: Mapping[str, Any]
     block: Block
+    version: int
+    problem: LabControlError | None = None
 
     @property
     def name(self) -> str:
         return self.block.name
+
+
+class SavedBlock(NamedTuple):
+    """檔案中的一個模組，還沒有確認能否建立。"""
+
+    id: str
+    type_id: str
+    version: int
+    name: str
+    params: Mapping[str, Any]
+
+
+class _Unavailable(Block):
+    """無法建立的模組的替代品；沒有埠，也不會被執行。"""
+
+    spec = BlockSpec("labcontrol.unavailable", "無法使用的模組", "其他", "保留無法建立的模組")
 
 
 class Severity(Enum):
@@ -101,7 +122,55 @@ class Model:
         self._links: dict[PortRef, PortRef] = {}  # 輸入埠 → 輸出埠，因此每個輸入只有一個來源
         self._last_id = 0
 
+    @classmethod
+    def restore(
+        cls,
+        registry: BlockRegistry,
+        blocks: Iterable[SavedBlock],
+        connections: Iterable[tuple[tuple[str, str], tuple[str, str]]],
+        last_id: int,
+    ) -> Model:
+        """由檔案的內容還原模型，保留識別碼。
+
+        無法建立的模組與不相容的連線都會保留，由 ``check`` 回報，使用者才能開啟後修正。
+        只有會使模型無法辨識的問題才丟出錯誤，例如識別碼或名稱重複。
+        """
+        model = cls(registry)
+        for saved in blocks:
+            number = re.fullmatch(r"b([1-9][0-9]{0,17})", saved.id)
+            if number is None or saved.id in model._nodes:
+                raise ModelError(
+                    f"模組的識別碼「{saved.id}」重複或不合規定",
+                    fix="改用沒有使用過的識別碼，格式是 b 加上正整數，並一併修改相關的連線",
+                )
+            if int(number[1]) > last_id:
+                raise ModelError(
+                    f"模組的識別碼「{saved.id}」大於最後使用的編號 {last_id}",
+                    fix="把最後使用的編號改成不小於所有識別碼的數字",
+                )
+            name = model._check_name(saved.name)
+            model._nodes[saved.id] = _restore_node(registry, saved, name)
+        for source, target in connections:
+            source, target = PortRef(*source), PortRef(*target)
+            for ref in (source, target):
+                model.node(ref.block_id)
+            if target in model._links:
+                raise ModelError(
+                    "輸入有兩條以上的連線",
+                    fix="只保留其中一條",
+                    block=model.node(target.block_id).name,
+                    port=target.port,
+                )
+            model._links[target] = source
+        model._last_id = last_id
+        return model
+
     # --- 查詢 ---
+
+    @property
+    def last_id(self) -> int:
+        """最後使用過的識別碼編號，包含已刪除的模組。"""
+        return self._last_id
 
     @property
     def nodes(self) -> tuple[Node, ...]:
@@ -147,16 +216,24 @@ class Model:
     def rename(self, block_id: str, name: str) -> None:
         node = self.node(block_id)
         node.block.name = self._check_name(name, block_id)
+        if node.problem is not None:
+            node.problem.block = node.name
 
     def set_params(self, block_id: str, changes: Mapping[str, Any]) -> None:
         """修改部分參數。
 
         埠因此消失時，原有連線會保留並由 ``check`` 回報；參數改回來就能復原，不會悄悄遺失連線。
+        因參數不合規格而無法使用的模組，改正參數後就能恢復。
         """
         node = self.node(block_id)
-        self._nodes[block_id] = _build(
-            block_id, type(node.block), node.name, {**node.params, **changes}
-        )
+        cls = type(node.block)
+        if node.problem is not None:
+            if node.type_id not in self._registry:
+                raise node.problem
+            cls = self._registry.get(node.type_id)
+            if cls.spec.version != node.version:
+                raise node.problem
+        self._nodes[block_id] = _build(block_id, cls, node.name, {**node.params, **changes})
 
     def connect(self, source: tuple[str, str], target: tuple[str, str]) -> None:
         """由輸出埠接到輸入埠。跟隨輸入的維度要看整個模型，由 ``check`` 檢查。"""
@@ -200,6 +277,9 @@ class Model:
         blocks = {node.id: node.block for node in self.nodes}
         inferred = infer_shapes(blocks, self._links, report)
         shapes = {PortRef(*ref): shape for ref, shape in inferred.items()}
+        for node in self.nodes:
+            if node.problem is not None:
+                report(node.id, node.problem)
         self._check_missing(report)
         self._check_links(shapes, report)
         order = {
@@ -236,9 +316,10 @@ class Model:
             output = self._ports(source.block_id, output=True).get(source.port)
             input_ = self._ports(target.block_id, output=False).get(target.port)
             for ref, port in ((source, output), (target, input_)):
-                if port is None:
+                # 無法使用的模組已經回報原因，不再逐一列出它的連線。
+                if port is None and self.node(ref.block_id).problem is None:
                     error = ModelError(
-                        "修改參數後，連線使用的埠已經不存在",
+                        "連線使用的埠已經不存在，可能是修改了參數，或模組的版本不同",
                         fix="把參數改回來，或刪除"
                         f"{self._describe(source)}到{self._describe(target)}的連線",
                         block=self.node(ref.block_id).name,
@@ -296,6 +377,9 @@ class Model:
         return {p.name: p for p in (block.output_ports if output else block.input_ports)}
 
     def _find_port(self, ref: PortRef, output: bool) -> PortSpec:
+        problem = self.node(ref.block_id).problem
+        if problem is not None:
+            raise problem
         ports = self._ports(ref.block_id, output)
         if ref.port in ports:
             return ports[ref.port]
@@ -335,7 +419,33 @@ def _build(block_id: str, cls: type[Block], name: str, params: Mapping[str, Any]
     # 固定的埠在註冊時檢查過；由參數決定的埠到這裡才知道。
     if (block.input_ports, block.output_ports) != (cls.spec.inputs, cls.spec.outputs):
         check_si_units((*block.input_ports, *block.output_ports), name)
-    return Node(block_id, cls.spec.type_id, params, block)
+    return Node(block_id, cls.spec.type_id, params, block, cls.spec.version)
+
+
+def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node:
+    try:
+        cls = registry.get(saved.type_id)
+        params, version = saved.params, cls.spec.version
+        if saved.version > version:
+            raise ModelError(
+                f"檔案使用第 {saved.version} 版的模組「{saved.type_id}」，目前安裝的是第 {version} 版",
+                fix="更新 LabControl 或提供這個模組的外掛",
+            )
+        if saved.version < version:
+            params = cls.upgrade_params(params, saved.version)
+        return _build(saved.id, cls, name, params)
+    except Exception as found:
+        if isinstance(found, LabControlError):
+            error = found
+        else:  # 外掛的程式有誤時，仍要能開啟檔案
+            error = ModelError(
+                f"建立模組時發生例外（{type(found).__name__}：{found}）",
+                fix="更新提供這個模組的外掛；仍無法解決時，把這段訊息提供給外掛作者",
+            )
+            error.__cause__ = found
+        error.block = name
+        params = MappingProxyType(deepcopy(dict(saved.params)))
+        return Node(saved.id, saved.type_id, params, _Unavailable(name), saved.version, error)
 
 
 def _kind_or_unit_mismatch(output: PortSpec, input_: PortSpec) -> tuple[str, str] | None:
