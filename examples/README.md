@@ -7,7 +7,7 @@ labcontrol check examples/dc_motor_speed.lcmodel
 labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 ```
 
-`run` 會在 `輸出` 資料夾產生 CSV，可以用 Excel 畫圖。圖形介面還不能開啟模型檔。
+`run` 會在 `輸出` 資料夾產生 CSV，可以用 Excel 畫圖。也可以用 `labcontrol gui 模型檔` 在圖形介面執行，目前只顯示各訊號的目前值，還沒有波形圖。
 
 > 所有參數都是為了示範而假設的整數值，不是特定產品的規格，也沒有和實體比對。
 

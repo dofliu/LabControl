@@ -1,38 +1,341 @@
-"""主視窗骨架。只放已經能用的功能，未完成的功能不出現在介面上。"""
+"""主視窗：開啟模型檔並控制執行。只放已經能用的功能，未完成的功能不出現在介面上。"""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox
+import os
+import traceback
+from fractions import Fraction
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from labcontrol import __version__
+from labcontrol.apps.checking import Notice, examine, prepare
+from labcontrol.blocks.library import load_library
+from labcontrol.core.errors import LabControlError, visible
+from labcontrol.core.model import Severity
+from labcontrol.core.modelfile import SUFFIX, ModelFile, load_model
+from labcontrol.engine.execution import Execution, RunState, RunStatus
+from labcontrol.gui.code_dialog import CodeDialog
+from labcontrol.gui.signal_table import SignalTable
+
+SPEEDS = (0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, None)
+_REFRESH_MS = 50
+# 關閉視窗時等待目前這一步算完的上限（秒）；算不完時執行緒隨程式結束。
+_CLOSE_TIMEOUT = 1.0
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle(f"LabControl {__version__}")
         self.resize(960, 600)
+        self._registry = load_library()
+        self._path: Path | None = None
+        self._opened: ModelFile | None = None
+        self._execution: Execution | None = None
+        self._notices: tuple[Notice, ...] = ()
+        self._hold = False  # 使用者要求停在每一步；單步計算中也視為暫停，按鈕才不會閃爍
+        self._stopping = False
+        self._decimals = 2
 
-        label = QLabel(
-            "LabControl 開發中\n\n圖形介面還不能建立或執行模型。\n"
-            "目前請使用 Python 或命令列，做法見 docs/USER_GUIDE.md。"
-        )
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label.setWordWrap(True)
-        self.setCentralWidget(label)
+        self._build_actions()
+        self._build_central()
+        self._build_status_bar()
+        self._timer = QTimer(self)
+        self._timer.setInterval(_REFRESH_MS)
+        self._timer.timeout.connect(self._refresh)
+        self._show_model()
 
-        self.quit_action = QAction("結束", self)
-        self.quit_action.setShortcut(QKeySequence("Ctrl+Q"))
-        self.quit_action.triggered.connect(self.close)
-        self.menuBar().addMenu("檔案").addAction(self.quit_action)
+    # --- 建立畫面 ---
 
-        self.about_action = QAction("關於 LabControl", self)
-        self.about_action.triggered.connect(self.show_about)
+    def _build_actions(self) -> None:
+        def action(text: str, shortcut: str | None, slot) -> QAction:
+            item = QAction(text, self)
+            if shortcut:
+                item.setShortcut(QKeySequence(shortcut))
+                item.setToolTip(f"{text}（{shortcut}）")
+            item.triggered.connect(slot)
+            return item
+
+        self.open_action = action("開啟模型檔…", "Ctrl+O", self.choose_file)
+        self.open_action.setIconText("開啟")
+        self.run_action = action("執行", "F5", self.run_model)
+        self.pause_action = action("暫停", "F6", self.pause_model)
+        self.step_action = action("單步", "F10", self.step_model)
+        # 按住不放時不重複，才不會在到達結束時間後又重新開始。
+        self.step_action.setAutoRepeat(False)
+        self.stop_action = action("停止", "Shift+F5", self.stop_model)
+        self.quit_action = action("結束", "Ctrl+Q", self.close)
+        self.about_action = action("關於 LabControl", None, self.show_about)
+        controls = [self.run_action, self.pause_action, self.step_action, self.stop_action]
+
+        self.menuBar().addMenu("檔案").addActions([self.open_action, self.quit_action])
+        self.menuBar().addMenu("模擬").addActions(controls)
         self.menuBar().addMenu("說明").addAction(self.about_action)
 
-        self.statusBar().showMessage(f"版本 {__version__}")
+        bar = self.addToolBar("執行控制")
+        bar.setMovable(False)
+        bar.toggleViewAction().setEnabled(False)  # 不讓工具列被隱藏後找不回來
+        bar.addAction(self.open_action)
+        bar.addSeparator()
+        bar.addActions(controls)
+        bar.addSeparator()
+        bar.addWidget(QLabel(" 倍速 "))
+        self.speed_box = QComboBox()
+        for speed in SPEEDS:
+            self.speed_box.addItem("不限速" if speed is None else f"{speed:g} 倍", speed)
+        self.speed_box.setCurrentIndex(SPEEDS.index(1.0))
+        self.speed_box.setToolTip("1 倍與實際時間相同；不影響計算結果")
+        self.speed_box.currentIndexChanged.connect(self._change_speed)
+        bar.addWidget(self.speed_box)
+
+    def _build_central(self) -> None:
+        welcome = QLabel(
+            "還沒有開啟模型\n\n按「開啟」選擇模型檔，例如專案 examples 資料夾中的範例。\n"
+            "建立與編輯模型目前使用 Python，做法見 docs/USER_GUIDE.md。"
+        )
+        welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        welcome.setWordWrap(True)
+
+        self.summary = QLabel()
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)  # 檔名不可被當成 HTML
+        self.summary.setWordWrap(True)
+        self.table = SignalTable()
+        self.messages = QPlainTextEdit()
+        self.messages.setReadOnly(True)
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.addWidget(self.table)
+        splitter.addWidget(self.messages)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        splitter.setChildrenCollapsible(False)  # 訊息不可被收起而看不到
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(self.summary)
+        layout.addWidget(splitter, 1)
+
+        self.pages = QStackedWidget()
+        self.pages.addWidget(welcome)
+        self.pages.addWidget(page)
+        self.setCentralWidget(self.pages)
+
+    def _build_status_bar(self) -> None:
+        self.state_label, self.time_label, self.speed_label = QLabel(), QLabel(), QLabel()
+        for label in (self.state_label, self.time_label, self.speed_label):
+            self.statusBar().addWidget(label)
+        self.statusBar().addPermanentWidget(QLabel(f"版本 {__version__}"))
+
+    # --- 開啟 ---
+
+    def choose_file(self) -> None:
+        folder = "" if self._path is None else str(self._path.parent)
+        path, _ = QFileDialog.getOpenFileName(
+            self, "開啟模型檔", folder, f"LabControl 模型檔 (*{SUFFIX});;所有檔案 (*)"
+        )
+        if path:
+            self.open_file(path)
+
+    def open_file(self, path: str | os.PathLike[str]) -> bool:
+        """開啟模型檔；失敗時顯示原因並保留目前的模型。執行中不能開啟。"""
+        if self._active:
+            return False
+        try:
+            opened = load_model(path, self._registry)
+            notices = examine(opened.model, opened.settings)
+        except LabControlError as error:
+            self._show_error("無法開啟模型檔", error)
+            return False
+        if opened.upgraded_from is not None:
+            text = f"檔案是第 {opened.upgraded_from} 版格式，已在記憶體中升級；磁碟上的檔案沒有改變"
+            notices = (Notice(Severity.HINT, text), *notices)
+        self._path, self._opened, self._notices = Path(path), opened, notices
+        self._execution = None
+        self._show_model()
+        if self._runnable and not opened.model.pending_code:
+            self._prepare()  # 先列出訊號；含有自訂程式碼時，同意後才能準備
+            self._refresh()
+        return True
+
+    @property
+    def _runnable(self) -> bool:
+        return self._opened is not None and all(
+            notice.severity is not Severity.ERROR for notice in self._notices
+        )
+
+    def _show_model(self) -> None:
+        self._hold = self._stopping = False
+        title = f"LabControl {__version__}"
+        if self._opened is not None and self._path is not None:
+            name, settings = visible(self._path.name), self._opened.settings
+            title = f"{name} - {title}"
+            model = self._opened.model
+            self.summary.setText(
+                visible(
+                    f"{name}：{len(model.nodes)} 個模組、{len(model.connections)} 條連線；"
+                    f"求解器 {settings.solver}，步長 {settings.step} 秒，到 {settings.stop_time} 秒"
+                )
+            )
+            self._decimals = _decimals(settings.step)
+            self.table.set_plan(None)
+            self.pages.setCurrentIndex(1)
+        self.setWindowTitle(title)
+        self._show_messages()
+        self._refresh()
+
+    def _show_messages(self, *extra: Notice) -> None:
+        lines = [str(notice) for notice in (*self._notices, *extra)]
+        if self._opened is not None and self._opened.model.pending_code:
+            lines.append("[注意] 含有自訂程式碼；執行前會先顯示全文，同意後才會執行")
+        if not self._runnable:
+            lines.append("模型有錯誤，修正後才能執行")
+        self.messages.setPlainText("\n".join(lines) or "檢查完成，沒有發現問題")
+
+    # --- 執行控制 ---
+
+    @property
+    def _active(self) -> bool:
+        return self._execution is not None and self._execution.status.state.active
+
+    def run_model(self) -> None:
+        """開始，或由暫停處繼續。"""
+        if self._active:
+            self._hold = False
+            self._execution.resume()
+        else:
+            self._start(paused=False)
+        self._refresh()
+
+    def pause_model(self) -> None:
+        if self._active:
+            self._hold = True
+            self._execution.pause()
+        self._refresh()
+
+    def step_model(self) -> None:
+        """前進一步；還沒開始時，先算完時刻 0。"""
+        if not self._active:
+            self._start(paused=True)
+        elif self._hold:
+            self._execution.step()
+        self._refresh()
+
+    def stop_model(self) -> None:
+        if self._active:
+            self._stopping = True
+            self._execution.stop(0)  # 不等待，結束由定時器得知，介面才不會停住
+        self._refresh()
+
+    def _start(self, *, paused: bool) -> None:
+        if not self._runnable or not self._approved():
+            return
+        if self._execution is None:
+            self._prepare()
+        if self._execution is None:
+            return
+        self._hold, self._stopping = paused, False
+        self._execution.set_speed(self.speed_box.currentData())
+        self._show_messages()
+        self._execution.start(paused=paused)
+        self._timer.start()
+
+    def _prepare(self) -> None:
+        """建立模擬並列出訊號；失敗時顯示原因。"""
+        settings = self._opened.settings
+        try:
+            simulation = prepare(self._opened.model, settings)
+            self._execution = Execution(simulation, settings.stop_time)
+        except LabControlError as error:
+            self._show_error("無法執行", error)
+            return
+        self.table.set_plan(simulation.plan)
+
+    def _approved(self) -> bool:
+        """沒有自訂程式碼，或使用者看過全文後同意。"""
+        model = self._opened.model
+        codes = dict(model.pending_code)
+        if not codes:
+            return True
+        if CodeDialog(model, self).exec() != CodeDialog.DialogCode.Accepted:
+            return False
+        model.approve_code(codes)
+        return True
+
+    def _change_speed(self) -> None:
+        if self._execution is not None:
+            self._execution.set_speed(self.speed_box.currentData())
+
+    # --- 更新畫面 ---
+
+    def _refresh(self) -> None:
+        status = None if self._execution is None else self._execution.status
+        active = status is not None and status.state.active
+        halted = self._hold and not self._stopping
+        self.open_action.setEnabled(not active)
+        self.run_action.setEnabled(halted if active else self._runnable)
+        self.run_action.setText("繼續" if active else "執行")
+        self.pause_action.setEnabled(active and not self._hold and not self._stopping)
+        self.step_action.setEnabled(halted if active else self._runnable)
+        self.stop_action.setEnabled(active and not self._stopping)
+        self._show_status(status)
+        if status is None:
+            return
+        self.table.show_values(self._execution.latest[1])
+        if not active and self._timer.isActive():
+            self._timer.stop()
+            self._show_outcome(status)
+
+    def _show_status(self, status: RunStatus | None) -> None:
+        if self._opened is None:
+            texts = ("尚未開啟模型", "", "")
+        elif status is None:
+            texts = (RunState.IDLE.value if self._runnable else "模型有錯誤", "", "")
+        else:
+            state = "正在停止" if self._stopping and status.state.active else status.state.value
+            speed = "" if status.actual_speed is None else f"實際 {status.actual_speed:.3g} 倍"
+            if status.behind:
+                speed += "，計算追不上設定的倍速"
+            stop_time = self._opened.settings.stop_time
+            texts = (state, f"時間 {status.time:.{self._decimals}f} / {stop_time} 秒", speed)
+        labels = (self.state_label, self.time_label, self.speed_label)
+        for label, text in zip(labels, texts, strict=True):
+            label.setText(text)
+
+    def _show_outcome(self, status: RunStatus) -> None:
+        notices = [
+            Notice(p.severity, visible(str(p.error)))
+            for p in self._execution.simulation.result.problems
+        ]
+        error = status.error
+        if isinstance(error, LabControlError):
+            notices.append(Notice(Severity.ERROR, visible(str(error))))
+        elif error is not None:  # 程式缺陷；完整的內容輸出到終端機，供回報問題使用
+            traceback.print_exception(error)
+            text = visible(
+                f"發生未預期的錯誤：{type(error).__name__}：{error}\n"
+                "修正方式：由終端機執行 labcontrol，重現後把完整訊息回報給開發者"
+            )
+            notices.append(Notice(Severity.ERROR, text))
+        self._show_messages(*notices)
+
+    def _show_error(self, title: str, error: LabControlError) -> None:
+        box = QMessageBox(QMessageBox.Icon.Warning, title, visible(str(error)), parent=self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.exec()
+
+    # --- 其他 ---
 
     def show_about(self) -> None:
         QMessageBox.about(
@@ -40,3 +343,17 @@ class MainWindow(QMainWindow):
             "關於 LabControl",
             f"LabControl {__version__}\n科學運算、模型建立、控制設計與計算模擬",
         )
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._timer.stop()
+        if self._execution is not None:
+            self._execution.stop(_CLOSE_TIMEOUT)
+        super().closeEvent(event)
+
+
+def _decimals(step: str) -> int:
+    """時間要顯示的小數位數，足以看出每一步的變化。"""
+    value, digits = Fraction(step), 2
+    while digits < 9 and (value * 10**digits).denominator != 1:
+        digits += 1
+    return digits

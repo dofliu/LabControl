@@ -43,3 +43,14 @@ class MissingDependencyError(LabControlError):
 
 class SpecError(LabControlError):
     """模組開發者寫錯規格或沒有遵守模組介面。"""
+
+
+def visible(text: str) -> str:
+    """把控制字元與改變文字方向的字元換成跳脫寫法。
+
+    模型檔可能來自別人；原樣輸出時，這些字元可以隱藏或改寫畫面上的內容。
+    """
+    return "".join(
+        c if c.isprintable() or c in "\n\t" else c.encode("unicode_escape").decode("ascii")
+        for c in text
+    )

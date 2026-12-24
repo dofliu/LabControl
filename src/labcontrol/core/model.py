@@ -169,6 +169,10 @@ class Model:
     # --- 查詢 ---
 
     @property
+    def registry(self) -> BlockRegistry:
+        return self._registry
+
+    @property
     def last_id(self) -> int:
         """最後使用過的識別碼編號，包含已刪除的模組。"""
         return self._last_id
