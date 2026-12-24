@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from fractions import Fraction
 from math import ceil, inf, isfinite, nextafter
 from operator import itemgetter
-from types import TracebackType
+from types import MappingProxyType, TracebackType
 from typing import Any, Self
 
 import numpy as np
@@ -15,7 +16,7 @@ from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, SpecError
 from labcontrol.core.spec import exact_seconds
 from labcontrol.engine.compiler import Plan, Signal, Step, common_divisor
-from labcontrol.engine.recording import Recorder, Result
+from labcontrol.engine.recording import Recorder, RecordReader, Result
 from labcontrol.engine.solvers import FIXED_STEP_SOLVERS, VARIABLE_STEP_SOLVERS
 
 # 變步長在一個主要時間步內的上限，避免無止盡地計算。
@@ -25,6 +26,8 @@ MAX_EVENTS = 1000
 _SAMPLES = (0.25, 0.5, 0.75, 1.0)
 # 剛發生事件或剛開始時，另外檢查很靠近起點的位置，才不會漏掉緊接著的下一個事件。
 _FIRST_SAMPLES = (*(2.0**-k for k in range(20, 2, -1)), *_SAMPLES)
+
+_NOTHING: Mapping[str, Any] = MappingProxyType({})
 
 
 class SimulationError(LabControlError):
@@ -135,6 +138,7 @@ class Simulation:
             for item, runner in zip(plan.steps, self._runners, strict=True)
             if item.block.define_recording() is not None
         ]
+        self._record_lock = threading.Lock()  # 寫入與讀取紀錄時持有，計算時不持有
         self._producers = {i: r for r in self._runners for i in r.outputs}
         self._constant = [r for r in self._runners if r.mode == "constant"]
         self._continuous = [r for r in self._runners if r.mode == "continuous"]
@@ -180,8 +184,22 @@ class Simulation:
 
     @property
     def result(self) -> Result:
-        """到目前時刻的紀錄。結束或發生例外後仍可取得，重新 ``start`` 時清除。"""
-        return Result(tuple(r.snapshot() for r in self._recorders))
+        """到目前時刻的紀錄。結束或發生例外後仍可取得，重新 ``start`` 時清除。
+
+        可由其他執行緒讀取，但每次都複製全部資料，複製期間模擬會等待；即時顯示使用 ``reader``。
+        """
+        with self._record_lock:
+            return Result(tuple(r.snapshot() for r in self._recorders))
+
+    def reader(self, block_id: str) -> RecordReader:
+        """逐次讀取一個記錄模組新增的資料，可由其他執行緒使用。"""
+        recorder = next((r for r in self._recorders if r.block_id == block_id), None)
+        if recorder is None:
+            name = self._step(block_id).block.name
+            raise SimulationError(
+                "這個模組不記錄資料", fix="改用示波器資料或記錄到工作區模組", block=name
+            )
+        return RecordReader(recorder, self._record_lock)
 
     # --- 執行 ---
 
@@ -190,8 +208,9 @@ class Simulation:
         self.close()
         self._count = 0
         self._restart()
-        for recorder in self._recorders:
-            recorder.clear()
+        with self._record_lock:
+            for recorder in self._recorders:
+                recorder.clear()
         self._compute(self._start)
         self.running = True
         self._record()
@@ -244,12 +263,21 @@ class Simulation:
         離散模組若不在取樣時刻，輸出維持不變，下一個取樣時刻才使用新的參數。
         不合格的調整會丟出錯誤，模擬不受影響。尚未開始時也可以調整，效果會保留到之後的執行。
         """
-        block = next((s.block for s in self.plan.steps if s.block_id == block_id), None)
-        if block is None:
-            raise SimulationError(f"沒有識別碼為「{block_id}」的模組", fix="確認模組仍在模型中")
-        block.tune(changes)
+        self._step(block_id).block.tune(changes)
         if self.running:
             self._compute(self._retune)
+
+    def check_tune(
+        self, block_id: str, changes: Mapping[str, Any], pending: Mapping[str, Any] = _NOTHING
+    ) -> dict[str, Any]:
+        """檢查 ``tune`` 能否接受這些參數，不影響模擬；回傳換算成 SI 並複製過的值。
+
+        ``pending`` 是已檢查過、但還沒有套用的參數。以另外建立的模組試算，因此可由其他執行緒呼叫。
+        """
+        block = self._step(block_id).block
+        trial = type(block)(block.name, {**block.params, **pending})
+        trial.tune(changes)
+        return {name: trial.params[name] for name in changes}
 
     def close(self) -> None:
         """結束模擬並釋放所有模組；重複呼叫沒有影響。"""
@@ -278,6 +306,12 @@ class Simulation:
 
     # --- 內部 ---
 
+    def _step(self, block_id: str) -> Step:
+        for step in self.plan.steps:
+            if step.block_id == block_id:
+                return step
+        raise SimulationError(f"沒有識別碼為「{block_id}」的模組", fix="確認模組仍在模型中")
+
     def _time(self, count: int) -> float:
         # 整數相除只捨入一次，因此時刻不累積誤差。
         return count * self.step.numerator / self.step.denominator
@@ -300,10 +334,16 @@ class Simulation:
                 )
 
     def _record(self) -> None:
-        for recorder in self._recorders:
-            if recorder.write(self._count, self._event, self.time, self._table):
-                # 視為錯誤的警告也要先釋放模組，因此經過 _guard。
-                self._guard(recorder.warn)
+        if not self._recorders:
+            return
+        time = self.time
+        with self._record_lock:
+            full = [
+                r for r in self._recorders if r.write(self._count, self._event, time, self._table)
+            ]
+        for recorder in full:
+            # 視為錯誤的警告也要先釋放模組，因此經過 _guard。
+            self._guard(recorder.warn)
 
     def _restart(self) -> None:
         """清除變步長的紀錄；開始模擬時使用。"""

@@ -71,8 +71,42 @@ with Execution(simulation, stop_time="2", speed=10) as execution:
 - 倍速 1 與實際時間相同，2 是兩倍快，`None` 是不限速。不指定 `stop_time` 時一直執行到停止為止。
 - 電腦算不夠快時，`status.behind` 為 True，`status.actual_speed` 是實際的倍速。結果的數值不受倍速影響。
 - 發生錯誤時狀態是「發生錯誤」，原因在 `status.error`，不會直接顯示在畫面上。
-- 只有在暫停或結束後，才可以讀取 `simulation` 的訊號與結果。執行中調整參數與讀取波形還沒有完成。
 - 停止與暫停都在目前這一步算完後生效；自訂程式碼若有無窮迴圈，無法中斷。
+
+### 執行中調整參數與讀取波形
+
+繼續使用同一個 `simulation`；`plant` 與 `scope` 是[下一節](#存檔與載入)加入模組時取得的識別碼：
+
+```python
+from labcontrol.engine.execution import Execution
+
+reader = simulation.reader(scope)
+with Execution(simulation, speed=None) as execution:
+    execution.start(paused=True)
+    for _ in range(100):
+        execution.step()
+    execution.wait()
+    print(f"讀到 {len(reader.read().record.time)} 筆")
+    execution.tune(plant, {"numerator": [3.0]})   # 增益改為 3
+    for _ in range(100):
+        execution.step()
+    execution.wait()
+    new = reader.read()                           # 只有新增的資料
+    print(f"新增 {len(new.record.time)} 筆，最後的值 {new.record.series[0].values[-1]:.4f}")
+```
+
+輸出：
+
+```text
+讀到 101 筆
+新增 100 筆，最後的值 2.0411
+```
+
+- `tune` 可以在執行中、暫停或尚未開始時呼叫，在兩個時間步之間生效。參數不合格時立即顯示原因，模擬不受影響。說明文件中標示為可調的參數才能調整。
+- 參數只改變正在執行的模擬，不會寫回模型或模型檔。
+- `reader.read()` 回傳上次讀取之後新增的資料。讀取太慢而遺漏的筆數在 `missed`；重新開始模擬後，`restarted` 為 True。
+- `execution.latest` 是目前時刻與所有訊號的值，順序與 `simulation.plan.signals` 相同。
+- 執行中只能使用上述方法與 `simulation.result`；`simulation` 的其他內容要在暫停或結束後才可以讀取。
 
 ## 存檔與載入
 

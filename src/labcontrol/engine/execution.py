@@ -1,15 +1,16 @@
-"""執行控制：在獨立執行緒執行模擬，可開始、暫停、單步、停止與調整倍速。"""
+"""執行控制：在獨立執行緒執行模擬，可開始、暫停、單步、停止、調整倍速與參數。"""
 
 from __future__ import annotations
 
 import threading
 from collections import deque
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
 from math import isfinite
 from time import perf_counter
-from typing import Self
+from typing import Any, Self
 
 from labcontrol.engine.simulation import Simulation, SimulationError
 
@@ -104,7 +105,8 @@ class Execution:
     要求在主要時間步之間生效。``stop_time`` 為 None 時一直執行到停止為止。到達結束時間、停止或
     發生例外後，執行緒結束且模組都已釋放，紀錄仍可由 ``simulation.result`` 取得；之後可再開始。
 
-    只有在暫停或結束時才可以從其他執行緒使用 ``simulation``，執行中讀取會取得不一致的資料。
+    執行中讀取訊號使用 ``latest``，讀取波形使用 ``simulation.reader`` 或 ``simulation.result``。
+    ``simulation`` 的其他部分只有在暫停或結束時才可以從其他執行緒使用，否則會取得不一致的資料。
     """
 
     def __init__(
@@ -126,6 +128,12 @@ class Execution:
         self._pause = False
         self._stop = False
         self._steps = 0  # 還沒計算的單步數
+        self._latest: tuple[float, tuple[Any, ...]] = (0.0, ())
+        # 「模組識別碼 → 已檢查的參數」：等待套用的，以及正在套用的。
+        self._pending: dict[str, dict[str, Any]] = {}
+        self._applying: dict[str, dict[str, Any]] = {}
+        # 檢查參數可能較久，因此不持有上面的鎖；另以這個鎖確保各次調整依序檢查。
+        self._tuning = threading.Lock()
 
     @property
     def status(self) -> RunStatus:
@@ -141,6 +149,32 @@ class Execution:
                 self._error,
             )
 
+    @property
+    def latest(self) -> tuple[float, tuple[Any, ...]]:
+        """最近算完的時刻與該時刻的所有訊號，順序與 ``simulation.plan.signals`` 相同。
+
+        還沒有算完時刻 0 時，訊號是空的。結束或發生例外後，保留最後一次的值。
+        """
+        with self._changed:
+            return self._latest
+
+    def tune(self, block_id: str, changes: Mapping[str, Any]) -> None:
+        """調整參數，在主要時間步之間套用；同一次的變更一起生效。
+
+        參數不合格時立即丟出錯誤，模擬不受影響。還沒套用之前再次調整時，只套用合併後的結果，
+        因此連續拖動滑桿不會累積。暫停中也會套用並重算目前時刻的輸出，完成前狀態是 ``RUNNING``；
+        尚未開始或已結束時，在下次開始之前套用。還沒計算的單步在套用之後才計算。
+        """
+        with self._tuning:
+            with self._changed:
+                waiting = self._applying.get(block_id, {}) | self._pending.get(block_id, {})
+            checked = self.simulation.check_tune(block_id, changes, waiting)
+            with self._changed:
+                self._pending[block_id] = self._pending.get(block_id, {}) | checked
+                if self._state is RunState.PAUSED:
+                    self._state = RunState.RUNNING
+                self._changed.notify_all()
+
     def start(self, *, paused: bool = False) -> None:
         """由時刻 0 開始；``paused`` 為 True 時算完時刻 0 就暫停，供單步執行。"""
         with self._changed:
@@ -148,7 +182,7 @@ class Execution:
                 raise SimulationError("模擬已經在執行", fix="先停止，或在暫停時選擇繼續")
             if self._thread is not None:
                 self._thread.join()  # 狀態已是結束，執行緒不再需要鎖，很快就會離開
-            self._time, self._error = 0.0, None
+            self._time, self._error, self._latest = 0.0, None, (0.0, ())
             self._pause, self._stop, self._steps = paused, False, 0
             self._pacer.restart()
             # 計算卡住時（例如自訂程式碼的無窮迴圈）仍能關閉程式。
@@ -222,30 +256,47 @@ class Execution:
     def _work(self) -> None:
         error = None
         try:
+            self._apply()
             self.simulation.start()
-            while (outcome := self._next()) is None:
-                self.simulation.advance()
+            while not isinstance(action := self._next(), RunState):
+                action()
+            outcome = action
             self.simulation.close()
         except BaseException as caught:  # 任何例外都要交給使用者，不可只結束執行緒
             outcome, error = RunState.FAILED, caught
+            try:
+                self.simulation.close()  # 套用參數失敗時，模組還沒有釋放
+            except Exception as failure:
+                error.add_note(f"結束模擬時另有錯誤：{failure!r}")
         with self._changed:
+            self._applying = {}
             self._time = self.simulation.time
             self._state, self._error = outcome, error
             self._changed.notify_all()
 
-    def _next(self) -> RunState | None:
-        """等到可以計算下一步時回傳 None；應結束時回傳結束的狀態。"""
+    def _apply(self) -> None:
+        with self._changed:
+            self._applying, self._pending = self._pending, {}
+        for block_id, changes in self._applying.items():
+            self.simulation.tune(block_id, changes)
+
+    def _next(self) -> Callable[[], None] | RunState:
+        """等到有事可做時回傳要執行的動作；應結束時回傳結束的狀態。"""
         simulation = self.simulation
         with self._changed:
+            self._applying = {}
             self._time = simulation.time
+            self._latest = (self._time, simulation.signals)
             while True:
                 if self._last is not None and simulation.step_count >= self._last:
                     return RunState.FINISHED
                 if self._stop:
                     return RunState.STOPPED
+                if self._pending:
+                    return self._apply
                 if self._steps:
                     self._steps -= 1
-                    return None
+                    return simulation.advance
                 if self._pause:
                     self._state = RunState.PAUSED
                     self._changed.notify_all()
@@ -253,7 +304,7 @@ class Execution:
                     continue
                 delay = self._pacer.delay(perf_counter(), self._time, simulation.next_time)
                 if delay <= 0:
-                    return None
+                    return simulation.advance
                 self._changed.wait(min(delay, _LONGEST_WAIT))
 
 

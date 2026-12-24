@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -108,6 +109,19 @@ class Result:
         )
 
 
+@dataclass(frozen=True, eq=False)
+class NewData:
+    """``RecordReader`` 上次讀取之後新增的資料。
+
+    ``missed`` 是這段期間應記錄、但因筆數上限而讀不到的筆數；不為 0 時，``record`` 和先前讀到的
+    資料不相連。``restarted`` 表示先前讀到的不屬於這次模擬，應先清除；第一次讀取時也是 True。
+    """
+
+    record: Record
+    missed: int
+    restarted: bool
+
+
 class RecordingLimitWarning(UserWarning):
     """紀錄達到筆數上限，之後的結果不完整。"""
 
@@ -129,7 +143,7 @@ class Recorder:
         recording = step.block.define_recording()
         assert recording is not None
         self._recording = recording
-        self._block_id = step.block_id
+        self.block_id = step.block_id
         self._name = step.block.name
         # 記錄模組的輸入都是必接，因此一定有來源。
         self._positions = tuple(i for i in step.sources if i is not None)
@@ -138,9 +152,11 @@ class Recorder:
         # 連續模組每個主要時間步都是取樣時刻。
         self._period, self._offset = rate or (1, 0)
         self._continuous = rate is None
+        self._run = 0  # 第幾次模擬，讓讀取的一方知道資料已重新開始
         self.clear()
 
     def clear(self) -> None:
+        self._run += 1
         self._total = 0  # 應記錄的筆數，包含沒有保留的
         self._allocate(min(_FIRST_CAPACITY, self._recording.limit))
 
@@ -176,14 +192,31 @@ class Recorder:
         )
 
     def snapshot(self) -> Record:
+        return self._copy(0)
+
+    def since(self, run: int, row: int) -> tuple[NewData, int, int]:
+        """第 ``run`` 次模擬已讀到第 ``row`` 筆之後的資料，以及下次要傳入的兩個值。"""
+        restarted = run != self._run
+        row = 0 if restarted else row
+        record = self._copy(row)
+        missed = self._total - row - len(record.time)
+        return NewData(record, missed, restarted), self._run, self._total
+
+    def _copy(self, first: int) -> Record:
+        """複製第 ``first`` 筆（由 0 起算，包含沒有保留的）以後仍保留的資料。"""
         limit, total = self._recording.limit, self._total
         dropped = max(0, total - limit)
-        # 覆寫過時，最舊的一筆在下一個寫入的位置。
-        start = total % limit if dropped and self._recording.keep == "latest" else 0
-        size = min(total, limit)
+        if self._recording.keep == "latest":
+            first, last = max(first, dropped), total
+        else:
+            last = min(total, limit)
+            first = min(first, last)
+        start = first % limit
+        stop = start + last - first
+        wrapped = max(0, stop - limit)  # 覆寫過時，較新的資料接續在緩衝區開頭
 
         def ordered(column: np.ndarray) -> np.ndarray:
-            result = np.concatenate([column[start:size], column[:start]])
+            result = np.concatenate([column[start : stop - wrapped], column[:wrapped]])
             result.flags.writeable = False
             return result
 
@@ -202,7 +235,7 @@ class Recorder:
             )
         )
         return Record(
-            self._block_id, self._name, self._recording, ordered(self._time), series, dropped
+            self.block_id, self._name, self._recording, ordered(self._time), series, dropped
         )
 
     def _allocate(self, capacity: int) -> None:
@@ -214,6 +247,25 @@ class Recorder:
         self._allocate(capacity)
         for new, old in zip([self._time, *self._columns], [time, *columns], strict=True):
             new[: len(old)] = old
+
+
+class RecordReader:
+    """逐次讀取一個記錄模組新增的資料，供即時顯示使用；由 ``Simulation.reader`` 建立。
+
+    可在其他執行緒執行模擬時讀取。每個讀取者各自記住讀到哪裡，互不影響；同一個讀取者只能由
+    一個執行緒使用。讀得慢不會拖住計算：來不及讀就被覆寫的筆數列在 ``NewData.missed``。
+    """
+
+    def __init__(self, recorder: Recorder, lock: threading.Lock) -> None:
+        self._recorder = recorder
+        self._lock = lock
+        self._run = self._row = 0
+
+    def read(self) -> NewData:
+        """上次讀取之後新增的資料；第一次讀取時是目前保留的全部資料。沒有新資料時長度為 0。"""
+        with self._lock:
+            data, self._run, self._row = self._recorder.since(self._run, self._row)
+        return data
 
 
 def _labels(signals: tuple[Signal, ...], plan: Plan) -> tuple[str, ...]:
