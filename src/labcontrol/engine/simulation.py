@@ -542,7 +542,7 @@ class Simulation:
                 owners = np.repeat(np.arange(len(self._watched)), self._crossing_sizes)
                 raise SimulationError(
                     f"{after:g} 秒附近，一個主要時間步內的切換超過 {MAX_EVENTS} 次",
-                    fix="加入遲滯或最短切換時間，讓系統不會來回切換；也可以改用定步長求解器",
+                    fix="加入遲滯模組或最短切換時間，讓系統不會來回切換；也可以改用定步長求解器",
                     block=self._watched[owners[np.argmax(hits)]].block.name,
                 )
             sides[hits] *= -1
