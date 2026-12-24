@@ -1,4 +1,7 @@
-"""面板的編輯層：蓋在元件上方，以滑鼠與鍵盤選取、移動、縮放與刪除元件。"""
+"""面板的編輯層：蓋在元件上方，以滑鼠與鍵盤選取、移動、縮放與刪除元件。
+
+修改與複製需要對話框或畫面寬度，因此只發出訊號，由擁有者處理。
+"""
 
 from __future__ import annotations
 
@@ -32,6 +35,13 @@ _CURSORS = {
     (0, -1): Qt.CursorShape.SizeVerCursor,
     (0, 1): Qt.CursorShape.SizeVerCursor,
 }
+_COMMANDS = {  # 和 Ctrl 一起按；第二項為是否同時按住 Shift
+    (Qt.Key.Key_A, False): "all",
+    (Qt.Key.Key_D, False): "duplicate",
+    (Qt.Key.Key_Z, False): "undo",
+    (Qt.Key.Key_Z, True): "redo",
+    (Qt.Key.Key_Y, False): "redo",
+}
 _ADD = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
 
 
@@ -49,6 +59,8 @@ class _Drag:
 class PanelEditor(QWidget):
     selection_changed = Signal()
     settled = Signal()  # 位置或大小的一次改變已完成
+    edit_requested = Signal()  # 修改選取的元件
+    duplicate_requested = Signal()  # 複製選取的元件
 
     def __init__(self, panel: Panel) -> None:
         super().__init__(panel)
@@ -98,8 +110,8 @@ class PanelEditor(QWidget):
 
     def delete(self) -> None:
         self.cancel()
-        for item in list(self.selection):
-            self._panel.remove(item)
+        if self.selection:
+            self._panel.remove(*self.selection)
 
     def _place(self, rects: Iterable[Rect]) -> None:
         for item, rect in zip(self.selection, rects, strict=True):
@@ -108,6 +120,7 @@ class PanelEditor(QWidget):
 
     def _finish(self) -> None:
         self._panel.fit()
+        self._panel.commit()
         self.update()
         self.settled.emit()
 
@@ -201,6 +214,16 @@ class PanelEditor(QWidget):
         elif drag.item is not None and drag.edges is None and not event.modifiers() & _ADD:
             self.select([drag.item])  # 在複選的元件上點一下，改為只選這一個
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        # 第一次按下已選取元件；複選時的連點仍是兩次點選。
+        point = event.position().toPoint()
+        left = event.button() == Qt.MouseButton.LeftButton
+        if left and not event.modifiers() & _ADD and self._item_at(point) is not None:
+            self.cancel()
+            self.edit_requested.emit()
+        else:
+            self.mousePressEvent(event)
+
     # --- 鍵盤 ---
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -226,11 +249,25 @@ class PanelEditor(QWidget):
                 self._place(moved(places, dx, dy))
         elif key == Qt.Key.Key_Space and self._drag is None:
             self._select_next(-1 if shift else 1)
-        elif key == Qt.Key.Key_A and event.modifiers() == Qt.KeyboardModifier.ControlModifier:
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self._drag is None and self.selection:
+                self.edit_requested.emit()
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and (key, shift) in _COMMANDS:
             if self._drag is None:
-                self.select(self._panel.items)
+                self._command(_COMMANDS[key, shift])
         else:
             super().keyPressEvent(event)
+
+    def _command(self, command: str) -> None:
+        if command == "all":
+            self.select(self._panel.items)
+        elif command == "duplicate":
+            if self.selection:
+                self.duplicate_requested.emit()
+        elif command == "undo":
+            self._panel.undo()
+        else:
+            self._panel.redo()
 
     def _select_next(self, step: int) -> None:
         items = self._panel.items

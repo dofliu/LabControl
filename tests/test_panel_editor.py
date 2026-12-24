@@ -262,3 +262,205 @@ def test_an_item_grows_when_its_unit_needs_more_room(panel):
     assert (item.place.x, item.place.y) == (before.x, before.y)
     assert item.place.width == item.minimum[0] > before.width
     assert item.place.height == item.minimum[1]
+
+
+# --- 更換、複製與復原 ---
+
+
+def test_replacing_keeps_place_order_and_selection(panel, qtbot):
+    first, gauge, button = panel.items
+    panel.place(gauge, Rect(60, 60, 220, 160))  # 蓋住滑桿的一部分
+    panel.editor.select([button, gauge])
+    new = panel.replace(gauge, "level", {"title": "液位"}, SignalBinding("b1", "y"))
+    assert panel.items == [first, new, button] and new.item.properties["title"] == "液位"
+    assert places(panel)[1] == (60, 60, 220, 160)
+    assert panel.editor.selection == [button, new]
+    assert new.linked and not new.isEnabled() and not gauge.isVisible()
+    # 畫面上的前後順序也相同：重疊處由下而上是滑桿、液位、按鈕。
+    layers = [child for child in panel.children() if child in panel.items]
+    assert layers == panel.items and panel.children()[-1] is panel.editor
+
+
+def test_a_replacement_grows_when_needed(panel):
+    gauge = panel.items[1]
+    panel.place(gauge, Rect(220, 10, 10, 10))
+    new = panel.replace(gauge, "gauge", None, SignalBinding("b1", "y"))
+    assert (new.place.x, new.place.y) == (220, 10)
+    assert (new.place.width, new.place.height) == new.minimum
+
+
+def test_copies_keep_the_arrangement(panel):
+    slider, gauge, button = panel.items
+    panel.place(gauge, Rect(233, 47, 200, 150))
+    copies = panel.duplicate([gauge, slider], 460)  # 選取的順序不影響前後順序
+    assert panel.items == [slider, gauge, button, *copies]
+    assert [c.type_id for c in copies] == ["slider", "gauge"]
+    assert [c.binding for c in copies] == [slider.binding, gauge.binding]
+    # 整組是 423 × 187；460 以內只有按鈕（底 320）下方放得下。
+    assert places(panel)[3:] == [(10, 330, 200, 150), (233, 367, 200, 150)]
+    assert all(c.linked and not c.isEnabled() for c in copies)
+    assert panel.duplicate([], 460) == []
+
+
+def content(panel):
+    return [(i.type_id, dict(i.item.properties), i.binding, i.place) for i in panel.items]
+
+
+def test_every_operation_can_be_undone_and_redone(panel, qtbot):
+    """隨機操作後逐步復原與重做，每一步都和當時記下的內容相同。"""
+    import random
+
+    chance = random.Random(8)
+    panel.clear()
+    assert not panel.can_undo and not panel.can_redo
+    seen = [content(panel)]
+    kinds = {"slider": ParamBinding("b1", "value"), "gauge": SignalBinding("b1", "y")}
+    for step in range(60):
+        editor, items = panel.editor, panel.items
+        if not panel.editing:  # 沒有元件也可以編輯
+            panel.set_editing(True)
+        some = chance.sample(items, chance.randint(1, len(items))) if items else []
+        editor.select(some)
+        kind = chance.choice(list(kinds))
+        action = chance.choice(("add", "replace", "copy", "delete", "move", "arrange"))
+        if action == "add" or not some:
+            panel.add(kind, {"title": str(step)}, kinds[kind], 700)
+        elif action == "replace":
+            panel.replace(some[0], kind, {"title": str(step)}, kinds[kind])
+        elif action == "copy" and len(items) < 8:
+            panel.duplicate(some, 700)
+        elif action == "delete":
+            key(qtbot, panel, Qt.Key.Key_Delete)
+        elif action == "move":
+            key(qtbot, panel, Qt.Key.Key_Down)
+        else:
+            editor.arrange("right")
+        if content(panel) != seen[-1]:
+            seen.append(content(panel))
+    assert len(seen) > 40
+    for expected in reversed(seen[:-1]):
+        key(qtbot, panel, Qt.Key.Key_Z, CTRL)
+        assert content(panel) == expected
+        places(panel)
+    assert not panel.can_undo
+    key(qtbot, panel, Qt.Key.Key_Z, CTRL)  # 沒有可復原的步驟時不變
+    assert content(panel) == seen[0]
+    for number, expected in enumerate(seen[1:]):
+        if number % 2:
+            key(qtbot, panel, Qt.Key.Key_Y, CTRL)
+        else:
+            key(qtbot, panel, Qt.Key.Key_Z, CTRL | SHIFT)
+        assert content(panel) == expected
+    assert not panel.can_redo
+    assert all(item.linked and not item.isEnabled() for item in panel.items)
+
+
+def test_undo_selects_what_changed_and_keeps_the_rest(panel, qtbot):
+    slider, gauge, button = panel.items
+    panel.commit()
+    panel.editor.select([slider, button])
+    panel.editor.delete()
+    assert panel.items == [gauge]
+    panel.undo()  # 一次刪除是一步
+    assert panel.items[1] is gauge and selected(panel) == [0, 2]
+    drag(qtbot, panel, (300, 80), (300, 200))
+    panel.editor.select([])
+    panel.undo()
+    assert selected(panel) == [1] and places(panel)[1] == (220, 10, 200, 150)
+
+
+def test_a_new_operation_discards_the_redo_steps(panel, qtbot):
+    click(qtbot, panel, 300, 80)
+    key(qtbot, panel, Qt.Key.Key_Right)
+    panel.undo()
+    assert panel.can_redo
+    key(qtbot, panel, Qt.Key.Key_Down)
+    assert not panel.can_redo
+    before = panel._now
+    drag(qtbot, panel, (300, 80), (400, 200), release=False)
+    key(qtbot, panel, Qt.Key.Key_Z, CTRL)  # 拖曳中不處理
+    key(qtbot, panel, Qt.Key.Key_Escape)
+    assert panel._now == before and places(panel)[1] == (220, 20, 200, 150)  # 取消不算一步
+
+
+def test_undo_during_a_drag_cancels_it_first(panel, qtbot):
+    panel.commit()
+    click(qtbot, panel, 300, 80)
+    key(qtbot, panel, Qt.Key.Key_Right)
+    drag(qtbot, panel, (310, 80), (400, 200), release=False)
+    panel.undo()  # 例如由工具列觸發
+    assert places(panel)[1] == (220, 10, 200, 150)
+    qtbot.mouseMove(panel.editor, QPoint(500, 300))  # 還沒放開滑鼠
+    assert places(panel)[1] == (220, 10, 200, 150)
+    panel.redo()
+    assert places(panel)[1] == (230, 10, 200, 150)
+
+
+def test_the_history_is_limited(panel, qtbot):
+    click(qtbot, panel, 300, 80)
+    for _ in range(130):
+        key(qtbot, panel, Qt.Key.Key_Down)
+    steps = 0
+    while panel.can_undo:
+        panel.undo()
+        steps += 1
+    assert steps == 100 and places(panel)[1][1] == 10 + 300
+
+
+def test_undo_outside_the_mode_gives_working_items(panel):
+    panel.set_editing(False)
+    slider = panel.items[0]
+    panel.remove(slider)
+    panel.undo()
+    restored = panel.items[0]
+    assert restored is not slider and restored.isEnabled() and restored.linked
+    restored.item.set_value(1.0)
+    restored._write(4.0)
+    assert panel._execution.params("b1")["value"] == 4.0  # 復原的元件可以使用
+    assert panel.editor.selection == []
+
+
+def test_a_new_model_is_not_an_undo_step(panel):
+    panel.commit()
+    before = panel._now
+    panel.place(panel.items[1], Rect(220, 10, 10, 10))
+    panel.set_execution(constant_model(0.0))
+    panel.commit()
+    assert panel._now == before
+
+
+def test_a_new_model_during_a_drag_cancels_it(panel, qtbot):
+    panel.commit()
+    drag(qtbot, panel, (300, 80), (400, 200), release=False)
+    panel.set_execution(constant_model(0.0))
+    assert places(panel)[1] == (220, 10, 200, 150)
+
+
+def test_restored_items_have_enough_room(panel, qtbot):
+    gauge = panel.items[1]
+    panel.place(gauge, Rect(220, 10, 10, 10))  # 例如字型或單位和當時不同
+    panel.commit()
+    panel.editor.select([gauge])
+    key(qtbot, panel, Qt.Key.Key_Down)
+    panel.undo()
+    assert places(panel)[1] == (220, 10, *gauge.minimum)
+    panel.commit()  # 自動加大不算一步，仍可重做
+    assert panel.can_redo
+
+
+def test_requests_for_the_owner(panel, qtbot):
+    asked = []
+    panel.editor.edit_requested.connect(lambda: asked.append(("edit", selected(panel))))
+    panel.editor.duplicate_requested.connect(lambda: asked.append(("copy", selected(panel))))
+    key(qtbot, panel, Qt.Key.Key_Return)  # 沒有選取
+    key(qtbot, panel, Qt.Key.Key_D, CTRL)
+    qtbot.mouseDClick(panel.editor, LEFT, pos=QPoint(590, 450))  # 空白處
+    qtbot.mouseRelease(panel.editor, LEFT, pos=QPoint(590, 450))
+    assert asked == []
+    click(qtbot, panel, 300, 80)
+    qtbot.mouseDClick(panel.editor, LEFT, pos=QPoint(300, 80))
+    key(qtbot, panel, Qt.Key.Key_Enter)
+    key(qtbot, panel, Qt.Key.Key_D, CTRL)
+    assert asked == [("edit", [1]), ("edit", [1]), ("copy", [1])]
+    qtbot.mouseDClick(panel.editor, LEFT, CTRL, QPoint(100, 80))  # 複選時的連點只改變選取
+    assert len(asked) == 3

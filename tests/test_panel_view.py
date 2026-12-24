@@ -209,6 +209,87 @@ def test_an_item_added_while_editing_is_selected(view, monkeypatch, qtbot):
     qtbot.waitUntil(lambda: items[-1].visibleRegion().boundingRect().height() == items[-1].height())
 
 
+def modify(view, monkeypatch, action):
+    """按「修改」，在對話框中執行 ``action`` 後按「套用」。"""
+
+    def fill(dialog):
+        action(dialog)
+        dialog.accept()
+        assert dialog.chosen, dialog.message.text()
+        return dialog.result()
+
+    monkeypatch.setattr(ItemDialog, "exec", fill)
+    view.modify_button.click()
+
+
+def test_items_can_be_modified_copied_and_restored(window, view, monkeypatch, qtbot):
+    assert not view.undo_button.isEnabled() and not view.redo_button.isEnabled()
+    first = add(view, monkeypatch, "slider", "b1", "value")
+    second = add(view, monkeypatch, "gauge", "b1", "y")
+    width = view.width()
+    view.edit_button.click()
+    assert not view.modify_button.isEnabled() and not view.duplicate_button.isEnabled()
+    view.panel.editor.select([first, second])
+    assert not view.modify_button.isEnabled() and view.duplicate_button.isEnabled()
+    view.panel.editor.select([second])
+    assert view.modify_button.isEnabled()
+    place = second.place
+    modify(view, monkeypatch, lambda dialog: None)  # 沒有改變就不算一步
+    assert view.panel.items[1] is second
+
+    def rename(dialog):
+        dialog.form.fill({"title": "轉速", "maximum": 50.0})
+
+    modify(view, monkeypatch, rename)
+    changed = view.panel.items[1]
+    assert (changed.item.properties["title"], changed.item.properties["maximum"]) == ("轉速", 50.0)
+    assert changed.place == place and view.panel.editor.selection == [changed]
+    qtbot.waitUntil(lambda: view.width() == width)  # 編輯用的按鈕不擠壓波形圖
+
+    view.duplicate_button.click()
+    copy = view.panel.items[2]
+    assert view.panel.editor.selection == [copy] and not copy.place.overlaps(place, 10)
+    view.edit_button.click()
+    window.step_action.trigger()
+    wait_for(qtbot, window, RunState.PAUSED)
+    qtbot.waitUntil(lambda: copy.item.value == changed.item.value == 2.0, timeout=WAIT)
+    view.undo_button.click()
+    view.undo_button.click()
+    assert [i.item.properties["maximum"] for i in view.panel.items] == [5.0, 10.0]
+    qtbot.waitUntil(lambda: view.panel.items[1].item.value == 2.0, timeout=WAIT)
+    view.redo_button.click()
+    assert view.panel.items[1].item.properties["title"] == "轉速"
+
+
+def test_deleting_everything_can_be_undone(view, monkeypatch):
+    add(view, monkeypatch, "gauge", "b1", "y")
+    view.edit_button.click()
+    view.panel.editor.select(view.panel.items)
+    view.delete_button.click()
+    assert not view.panel.editing and view._body.currentIndex() == 0
+    view.undo_button.click()
+    assert len(view.panel.items) == 1 and view._body.currentIndex() == 1
+    assert view.edit_button.isEnabled()
+
+
+def test_opening_another_file_clears_the_history(window, view, monkeypatch, tmp_path):
+    add(view, monkeypatch, "gauge", "b1", "y")
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(window, "_may_clear_panel", lambda: True)
+    window.open_file(save(tmp_path / "b.lcmodel", ramp))
+    assert view.panel.items == [] and not view.undo_button.isEnabled()
+
+
+def test_without_a_model_items_cannot_be_modified(view, monkeypatch):
+    add(view, monkeypatch, "gauge", "b1", "y")
+    view.edit_button.click()
+    view.panel.editor.select(view.panel.items)
+    view.set_execution(None, None)
+    assert not view.modify_button.isEnabled()
+    monkeypatch.setattr(ItemDialog, "exec", lambda d: pytest.fail("不應開啟對話框"))
+    view.panel.editor.edit_requested.emit()
+
+
 def test_cancelling_adds_nothing(view, monkeypatch):
     monkeypatch.setattr(ItemDialog, "exec", lambda d: ItemDialog.DialogCode.Rejected)
     view.add_button.click()

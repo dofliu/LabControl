@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
-from labcontrol.gui.panel_item import format_number
+from labcontrol.gui.panel_item import exact_number
 
 _LINES = 3  # 多行文字欄位顯示的行數
 
@@ -36,7 +36,8 @@ def parse_number(text: str, label: str) -> float:
 class PropertyForm(QWidget):
     """每個屬性一列。可用於數值、整數、布林、文字與選項，不支援陣列。
 
-    ``touched`` 是使用者改過的屬性；由程式填入的建議值不算。
+    ``touched`` 是使用者決定的屬性，建議值不會取代；由程式填入的建議值不算。``loaded`` 是其中
+    由 ``load`` 填入、使用者這次還沒有改過的屬性。
     """
 
     edited = Signal(str)
@@ -46,6 +47,7 @@ class PropertyForm(QWidget):
         self._specs = {spec.name: spec for spec in specs}
         self.fields: dict[str, QWidget] = {}
         self.touched: set[str] = set()
+        self.loaded: set[str] = set()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.layout_rows = layout = QFormLayout()
@@ -64,6 +66,7 @@ class PropertyForm(QWidget):
     def _field(self, spec: ParamSpec) -> QWidget:
         def edit(*_: object) -> None:
             self.touched.add(spec.name)
+            self.loaded.discard(spec.name)
             self.edited.emit(spec.name)
 
         if spec.kind is ParamKind.BOOLEAN:
@@ -101,7 +104,22 @@ class PropertyForm(QWidget):
                 field.setPlainText(value)
                 field.blockSignals(blocked)
             else:
-                field.setText(value if isinstance(value, str) else format_number(value))
+                field.setText(value if isinstance(value, str) else exact_number(value))
+
+    def load(self, values: Mapping[str, Any]) -> None:
+        """填入先前的設定；和目前的建議值不同的，視為使用者決定的屬性。"""
+        for name in values.keys() & self.fields.keys():
+            suggested = self.raw(name)
+            self.fill({name: values[name]})
+            if self.raw(name) != suggested:
+                self.touched.add(name)
+                self.loaded.add(name)
+
+    def release(self, names: Iterable[str]) -> None:
+        """``load`` 填入、使用者這次沒有改過的屬性，改回可由建議值取代。"""
+        for name in self.loaded & set(names):
+            self.loaded.discard(name)
+            self.touched.discard(name)
 
     def raw(self, name: str) -> Any:
         """欄位目前的內容；數值仍是文字。"""
@@ -118,6 +136,8 @@ class PropertyForm(QWidget):
             if self._specs[name].kind is other._specs[name].kind:
                 self.fill({name: other.raw(name)})
                 self.touched.add(name)
+                if name in other.loaded:
+                    self.loaded.add(name)
 
     def values(self) -> dict[str, Any]:
         """檢查並回傳所有屬性；不合規格時丟出說明原因的錯誤。"""

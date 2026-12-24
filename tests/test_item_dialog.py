@@ -1,4 +1,4 @@
-"""加入元件的對話框：可選的對象、建議值、屬性表單與錯誤說明。"""
+"""加入與修改元件的對話框：可選的對象、建議值、屬性表單與錯誤說明。"""
 
 import math
 
@@ -21,6 +21,7 @@ from labcontrol.engine.simulation import Simulation
 from labcontrol.gui.controls import CONTROLS
 from labcontrol.gui.displays import DISPLAYS
 from labcontrol.gui.item_dialog import ItemDialog, suggest_range
+from labcontrol.gui.panel import BoundItem
 from labcontrol.gui.property_form import PropertyForm
 
 DIALOG = ItemDialog.DialogCode
@@ -311,6 +312,139 @@ def test_suggestions_never_replace_what_the_user_typed(dialog, qtbot):
     pick(dialog.type_box, "knob")
     values = dialog.form.values()
     assert (values["title"], values["maximum"]) == ("我的滑桿", 7.0)
+
+
+# --- 修改既有的元件 ---
+
+
+@pytest.fixture
+def edit(qtbot, plant):
+    """以既有元件的設定開啟對話框。"""
+
+    def start(type_id, properties, binding):
+        item = BoundItem(type_id, properties, binding)
+        qtbot.addWidget(item)
+        item.attach(plant[0])
+        dialog = ItemDialog(*plant, item=item)
+        qtbot.addWidget(dialog)
+        dialog.show()
+        return dialog
+
+    return start
+
+
+def full(type_id, **given):
+    cls = CONTROLS.get(type_id) or DISPLAYS[type_id]
+    return {spec.name: spec.default for spec in cls.specs} | given
+
+
+@pytest.mark.parametrize(
+    ("type_id", "given", "binding"),
+    [
+        (
+            "slider",
+            # 十位有效數字放不下的值也不可改變
+            {"title": "甲", "minimum": 0.1 + 0.2, "maximum": 1234.56789012345, "scale": "log"},
+            ParamBinding("b1", "matrix", unit="cm", element=(2, 3)),
+        ),
+        ("knob", {"title": "", "maximum": 2.0, "live": False}, ParamBinding("b1", "speed")),
+        ("switch", {"on_text": "快"}, ParamBinding("b1", "speed", "rpm", on=1 / 3, off=0.0)),
+        ("button", {}, ParamBinding("b1", "mode", on="a", off="b")),
+        ("switch", {}, ParamBinding("b1", "enabled")),
+        (
+            "dropdown",
+            {"value_type": "text", "options": "b = 二\na = 一"},
+            ParamBinding("b1", "mode"),
+        ),
+        ("gauge", {"maximum": 90.0, "zones": "0 至 50 = 綠"}, SignalBinding("b1", "heat", "degC")),
+        ("indicator", {"color": "red"}, SignalBinding("b1", "flags", element=(2,))),
+    ],
+)
+def test_editing_starts_from_the_current_settings(edit, type_id, given, binding):
+    given = full(type_id, **given)
+    dialog = edit(type_id, given, binding)
+    assert dialog.windowTitle() == "修改元件" and dialog.add_button.text() == "套用"
+    assert dialog.message.text() == ""
+    dialog.accept()  # 沒有修改時完全相同
+    assert dialog.chosen == (type_id, given, binding)
+
+
+def test_edited_type_keeps_binding_and_range(edit):
+    binding = ParamBinding("b1", "speed", unit="rpm")
+    dialog = edit("slider", full("slider", title="甲", maximum=3000.0), binding)
+    pick(dialog.type_box, "knob")
+    dialog.accept()
+    assert dialog.chosen == ("knob", full("knob", title="甲", maximum=3000.0), binding)
+    pick(dialog.target_box, "ratio")  # 換過種類之後，仍知道範圍不是這次輸入的
+    assert dialog.form.values()["maximum"] == 2.0
+
+    dialog = edit("slider", full("slider", maximum=50.0), ParamBinding("b1", "count"))
+    pick(dialog.type_box, "knob")  # 不能換算單位的參數也一樣
+    assert dialog.form.values()["maximum"] == 50.0
+
+
+def test_a_new_quantity_replaces_the_loaded_range_but_not_the_title(edit, qtbot):
+    given = full("slider", title="甲", maximum=3000.0)
+    dialog = edit("slider", given, ParamBinding("b1", "speed", unit="rpm"))
+    pick(dialog.target_box, "ratio")  # 3000 rpm 對比例沒有意義
+    dialog.accept()
+    assert dialog.chosen[1] == full("slider", title="甲", maximum=2.0)
+    assert dialog.chosen[2] == ParamBinding("b1", "ratio")
+
+    dialog = edit("slider", given, ParamBinding("b1", "speed", unit="rpm"))
+    write(qtbot, dialog.form.fields["maximum"], "7")  # 這次輸入的值保留
+    pick(dialog.type_box, "knob")
+    pick(dialog.target_box, "ratio")
+    dialog.accept()
+    assert dialog.chosen[1]["maximum"] == 7.0
+
+
+def test_the_same_quantity_in_another_module_keeps_unit_and_range(qtbot):
+    registry = BlockRegistry()
+    registry.register([Plant])
+    model = Model(registry)
+    for name in ("甲", "乙"):
+        model.add("test.plant", name)
+    execution = execution_of(model)
+    given = full("slider", title="甲 轉速", maximum=3000.0)
+    item = BoundItem("slider", given, ParamBinding("b1", "speed", unit="rpm"))
+    qtbot.addWidget(item)
+    item.attach(execution)
+    dialog = ItemDialog(execution, model, item=item)
+    qtbot.addWidget(dialog)
+    pick(dialog.block_box, "b2")
+    dialog.accept()
+    # 標題和建議值相同，表示不是使用者取的，因此跟著對象改變。
+    assert dialog.chosen[1] == given | {"title": "乙 轉速"}
+    assert dialog.chosen[2] == ParamBinding("b2", "speed", unit="rpm")
+
+
+def test_a_missing_target_must_be_chosen_again(edit):
+    dialog = edit("gauge", full("gauge", title="甲"), SignalBinding("b9", "speed"))
+    assert "綁定失效" in dialog.message.text() and "b9" in dialog.message.text()
+    assert dialog.block_box.currentIndex() == -1
+    dialog.accept()
+    assert dialog.chosen is None and "還沒有選擇模組" in dialog.message.text()
+    pick(dialog.type_box, "level")
+    assert dialog.block_box.currentIndex() == -1  # 換種類也不代為選擇
+    pick(dialog.block_box, "b1")
+    dialog.accept()
+    assert dialog.chosen[1]["title"] == "甲"
+
+    dialog = edit("slider", full("slider"), ParamBinding("b1", "gone"))
+    assert dialog.block_box.currentData() == "b1" and dialog.target_box.currentIndex() == -1
+    dialog.accept()
+    assert dialog.chosen is None and "還沒有選擇參數" in dialog.message.text()
+
+
+def test_an_invalid_option_is_left_blank(edit):
+    dialog = edit("switch", full("switch"), ParamBinding("b1", "mode", on="z", off="a"))
+    assert "綁定失效" in dialog.message.text() and dialog.on_field.box.currentIndex() == -1
+    dialog.accept()
+    assert dialog.chosen is None
+    pick(dialog.on_field.box, "b")
+    dialog.accept()
+    assert dialog.chosen[2] == ParamBinding("b1", "mode", on="b", off="a")
 
 
 # --- 建議範圍 ---

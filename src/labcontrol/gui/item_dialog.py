@@ -1,4 +1,4 @@
-"""加入面板元件：選擇元件、要綁定的參數或訊號，以及屬性。"""
+"""加入或修改面板元件：選擇元件、要綁定的參數或訊號，以及屬性。"""
 
 from __future__ import annotations
 
@@ -34,15 +34,17 @@ from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model
 from labcontrol.core.signals import SignalKind
 from labcontrol.core.spec import ParamKind, ParamSpec
+from labcontrol.core.units import Temperature
 from labcontrol.engine.execution import Execution
 from labcontrol.gui.controls import CONTROLS, Button, Control, Dropdown, Switch
 from labcontrol.gui.displays import DISPLAYS
 from labcontrol.gui.panel import BoundItem
-from labcontrol.gui.panel_item import is_dark, round_up
+from labcontrol.gui.panel_item import exact_number, is_dark, round_up
 from labcontrol.gui.property_form import PropertyForm, parse_number
 
 _NUMERIC = (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)
 _TEXTUAL = (ParamKind.CHOICE, ParamKind.TEXT)
+_RANGE = ("minimum", "maximum", "step", "options", "value_type")  # 換了物理量就沒有意義的屬性
 
 
 def suggest_range(link: ParamLink) -> dict[str, float]:
@@ -89,7 +91,14 @@ class _ValueField(QWidget):
         self._stack.setCurrentIndex(1 if spec.choices else 0)
         self.edit.setText(str(position) if spec.kind in _NUMERIC else "")
 
-    def value(self) -> float | str:
+    def load(self, value: float | str | None) -> None:
+        """填入先前的值；不是參數的選項時留白，由使用者重新選擇。"""
+        if self._spec.choices:
+            self.box.setCurrentIndex(self.box.findData(value))
+        elif value is not None:
+            self.edit.setText(value if isinstance(value, str) else exact_number(value))
+
+    def value(self) -> float | str | None:
         if self._spec.choices:
             return self.box.currentData()
         if self._spec.kind in _NUMERIC:
@@ -98,14 +107,21 @@ class _ValueField(QWidget):
 
 
 class ItemDialog(QDialog):
-    """按「加入」時檢查全部設定，有問題就說明並留在對話框中。
+    """按「加入」或「套用」時檢查全部設定，有問題就說明並留在對話框中。
 
-    完成後 ``chosen`` 是 ``Panel.add`` 的參數。
+    指定 ``item`` 時由它目前的設定開始修改，元件本身不變。完成後 ``chosen`` 是 ``Panel.add``
+    或 ``Panel.replace`` 所需的設定。
     """
 
-    def __init__(self, execution: Execution, model: Model, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        execution: Execution,
+        model: Model,
+        parent: QWidget | None = None,
+        item: BoundItem | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("加入元件")
+        self.setWindowTitle("加入元件" if item is None else "修改元件")
         self.resize(460, 560)
         self._execution, self._model = execution, model
         self.chosen: tuple[str, dict[str, Any], ParamBinding | SignalBinding] | None = None
@@ -147,6 +163,11 @@ class ItemDialog(QDialog):
         self._rows.addRow("開的值", self.on_field)
         self._rows.addRow("關的值", self.off_field)
 
+        self._target: tuple[bool, str | None, str | None] | None = None  # 目前顯示的對象
+        self._quantity: tuple[str | None, Temperature | None] | None = None  # None 表示不能換算
+        self._shape: tuple[int, ...] = ()
+        self._pair = False
+
         self.form = PropertyForm(())
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -160,7 +181,9 @@ class ItemDialog(QDialog):
         palette.setColor(QPalette.ColorRole.WindowText, color)
         self.message.setPalette(palette)
         buttons = QDialogButtonBox()
-        self.add_button = buttons.addButton("加入", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.add_button = buttons.addButton(
+            "加入" if item is None else "套用", QDialogButtonBox.ButtonRole.AcceptRole
+        )
         buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -178,6 +201,28 @@ class ItemDialog(QDialog):
         for spin in self.indexes:
             spin.valueChanged.connect(self._suggest)
         self._change_type()
+        if item is not None:
+            self._load(item)
+
+    def _load(self, item: BoundItem) -> None:
+        """填入元件目前的設定；模型中已經沒有的對象留白，不代為改選其他對象。"""
+        binding = item.binding
+        target = binding.param if isinstance(binding, ParamBinding) else binding.port
+        self.type_box.setCurrentIndex(self.type_box.findData(item.type_id))
+        self.block_box.setCurrentIndex(self.block_box.findData(binding.block_id))
+        self.target_box.setCurrentIndex(self.target_box.findData(target))
+        if len(binding.element) == len(self._shape):
+            for spin, value in zip(self.indexes, binding.element, strict=False):
+                spin.setValue(value)
+        if self._quantity is not None:
+            self.unit_edit.setText(binding.unit or "")
+        if self._pair:
+            self.on_field.load(binding.on)
+            self.off_field.load(binding.off)
+        self._suggest()
+        self.form.load(item.given)
+        if not item.linked:
+            self.message.setText(item.note.full)
 
     # --- 選擇 ---
 
@@ -226,12 +271,8 @@ class ItemDialog(QDialog):
         self._target_label.setText("參數" if self._is_control else "輸出")
         self._align_labels()
         self._available = self._targets()
-        kept = self.block_box.currentData()
-        with QSignalBlocker(self.block_box):
-            self.block_box.clear()
-            for block_id, (name, _) in self._available.items():
-                self.block_box.addItem(visible(name), block_id)
-            self.block_box.setCurrentIndex(max(self.block_box.findData(kept), 0))
+        names = [(visible(name), block_id) for block_id, (name, _) in self._available.items()]
+        self._refill(self.block_box, names)
         self.add_button.setEnabled(bool(self._available))
         self._change_block()
 
@@ -246,45 +287,61 @@ class ItemDialog(QDialog):
         for label in labels:
             label.setMinimumWidth(width)
 
+    @staticmethod
+    def _refill(box: QComboBox, options: list[tuple[str, str]]) -> None:
+        """更換選項並保留原本的選擇；沒有時選第一個，原本留白時仍留白。"""
+        blank, kept = box.count() > 0 and box.currentIndex() < 0, box.currentData()
+        with QSignalBlocker(box):
+            box.clear()
+            for label, data in options:
+                box.addItem(label, data)
+            box.setCurrentIndex(-1 if blank else max(box.findData(kept), 0))
+
     def _change_block(self) -> None:
-        kept = self.target_box.currentData()
         _, found = self._available.get(self.block_box.currentData(), ("", []))
-        with QSignalBlocker(self.target_box):
-            self.target_box.clear()
-            for label, name in found:
-                self.target_box.addItem(visible(label), name)
-            self.target_box.setCurrentIndex(max(self.target_box.findData(kept), 0))
+        self._refill(self.target_box, [(visible(label), name) for label, name in found])
         self._change_target()
 
     def _change_target(self) -> None:
         """依參數或輸出，顯示需要填寫的欄位。"""
         self.message.setText("")
-        self.unit_edit.clear()
         if not self._available:
             what = "可調整的參數" if self._is_control else "輸出"
             self.message.setText(f"模型中沒有這種元件可以使用的{what}")
         block_id, name = self.block_box.currentData(), self.target_box.currentData()
         spec = None
         shape: tuple[int, ...] = ()
-        unit, numeric = None, False
+        unit, quantity = None, None
         if name is not None and self._is_control:
             block = self._execution.simulation.block(block_id)
             spec = next(p for p in block.spec.params if p.name == name)
             shape = np.shape(self._execution.params(block_id)[name])
-            unit, numeric = spec.unit, spec.kind in (ParamKind.REAL, ParamKind.ARRAY)
+            unit = spec.unit
+            if spec.kind in (ParamKind.REAL, ParamKind.ARRAY):
+                quantity = (unit, spec.temperature)
         elif name is not None:
             signals = self._execution.simulation.plan.signals
             signal = next(s for s in signals if s.ref == (block_id, name))
             shape = signal.shape
-            unit, numeric = signal.port.unit, signal.port.kind is SignalKind.NUMBER
-        self._show_element(shape)
-        self._rows.setRowVisible(self.unit_edit, numeric)
+            unit = signal.port.unit
+            if signal.port.kind is SignalKind.NUMBER:
+                quantity = (unit, signal.port.temperature)
+        # 只換元件種類時全部保留；換成相同物理量的對象時，保留單位與範圍。
+        target = (self._is_control, block_id, name)
+        same = target == self._target and shape == self._shape
+        if not same and (quantity is None or quantity != self._quantity):
+            self.unit_edit.clear()
+            self.form.release(_RANGE)
+        self._target, self._quantity = target, quantity
+        if not same:
+            self._show_element(shape)
+        self._rows.setRowVisible(self.unit_edit, quantity is not None)
         shown = f"（{unit}）" if unit not in (None, "1") else "（沒有指定單位）"
         self.unit_edit.setPlaceholderText(f"與模型相同{shown}")
         pair = self._is_boolean and spec is not None and spec.kind is not ParamKind.BOOLEAN
         for position, field in enumerate((self.off_field, self.on_field)):
             self._rows.setRowVisible(field, pair)
-            if pair:
+            if pair and not (same and self._pair):
                 field.set_param(spec, position)
         self._pair = pair
         self._suggest()
@@ -345,6 +402,10 @@ class ItemDialog(QDialog):
         return binding
 
     def accept(self) -> None:
+        if self.target_box.currentData() is None:
+            missing = "模組" if self.block_box.currentData() is None else self._target_label.text()
+            self.message.setText(f"還沒有選擇{missing}")
+            return
         try:
             chosen = (self.type_box.currentData(), self.form.values(), self._binding())
             trial = BoundItem(*chosen)

@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import itertools
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from PySide6.QtCore import QPoint, Signal
@@ -32,6 +34,18 @@ from labcontrol.gui.panel_editor import PanelEditor
 from labcontrol.gui.panel_item import PanelItem, Text, format_number
 
 _ITEM_SIZE = (200, 170)  # 新元件的寬與高（點），能容納每種元件；內容更大時加大
+_HISTORY = 100  # 可以復原的步數
+
+
+@dataclass(frozen=True)
+class ItemState:
+    """一個元件的完整設定。``key`` 相同表示位置以外的設定都相同。"""
+
+    key: int
+    type_id: str
+    properties: Mapping[str, Any]
+    binding: ParamBinding | SignalBinding
+    place: Rect
 
 
 class BoundItem(QWidget):
@@ -56,8 +70,9 @@ class BoundItem(QWidget):
         if control != isinstance(binding, ParamBinding):
             wanted = "參數" if control else "訊號"
             raise BindingError(f"{self._class.label}只能綁定{wanted}", fix=f"改為選擇{wanted}")
+        self.type_id = type_id
         self.binding = binding
-        self._given = dict(properties or {})  # 使用者設定的屬性，不含自動填入的單位
+        self.given = dict(properties or {})  # 使用者設定的屬性，不含自動填入的單位
         self._link: ParamLink | SignalLink | None = None
         self._warning = ""  # 連結時發現、但仍可使用的問題
         self._layout = QVBoxLayout(self)
@@ -67,6 +82,7 @@ class BoundItem(QWidget):
         self._layout.addWidget(self.note)
         self._unit = binding.unit or ""
         self.item = self._create()
+        self.key = -1  # 由 ``Panel`` 指定
         self.place = Rect(0, 0, *self.minimum)  # 在面板中的位置，由 ``Panel.place`` 改變
 
     @property
@@ -87,7 +103,7 @@ class BoundItem(QWidget):
 
     def _create(self) -> PanelItem:
         """建立元件；沒有填單位文字時，使用綁定的單位。"""
-        properties = dict(self._given)
+        properties = dict(self.given)
         if any(spec.name == "unit" for spec in self._class.specs) and not properties.get("unit"):
             properties["unit"] = self._unit
         item = self._class(properties)
@@ -190,16 +206,23 @@ class Panel(QWidget):
     """一組可自由擺放的元件。由擁有者定時呼叫 ``refresh``。
 
     編輯時元件停用，操作由上方的 ``editor`` 處理，因此不會改變參數。
+
+    復原以整個面板的快照進行：每次操作完成後呼叫 ``commit``，``undo`` 與 ``redo`` 只重建
+    設定不同的元件。參數的值不屬於面板，不會跟著復原。
     """
 
     written = Signal()  # 使用者的操作已改變參數
-    items_changed = Signal()  # 加入或移除了元件
+    items_changed = Signal()  # 加入、移除或更換了元件
+    history_changed = Signal()  # 能否復原或重做可能已改變
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._execution: Execution | None = None
         self.items: list[BoundItem] = []
         self.editor = PanelEditor(self)
+        self._keys = itertools.count()
+        self._history: list[tuple[ItemState, ...]] = [()]
+        self._now = 0  # 目前的樣子在 ``_history`` 中的位置
 
     def add(
         self,
@@ -209,31 +232,157 @@ class Panel(QWidget):
         room: int | None = None,
     ) -> BoundItem:
         """加入元件，放在寬度 ``room`` 以內的第一個空位；沒有指定時使用面板的寬度。"""
+        item = self._create(type_id, properties, binding)
+        size = map(max, _ITEM_SIZE, item.minimum)
+        others = [other.place for other in self.items]
+        self.items.append(item)
+        self.place(item, find_space(*size, others, self.width() if room is None else room))
+        self._changed()
+        return item
+
+    def remove(self, *items: BoundItem) -> None:
+        for item in items:
+            self._discard(item)
+        self._changed()
+
+    def clear(self) -> None:
+        """移除所有元件，並清除復原紀錄。"""
+        self.remove(*self.items)
+        self._history, self._now = [()], 0
+        self.history_changed.emit()
+
+    def replace(
+        self,
+        item: BoundItem,
+        type_id: str,
+        properties: Mapping[str, Any] | None,
+        binding: ParamBinding | SignalBinding,
+    ) -> BoundItem:
+        """更換元件的種類、屬性或綁定；位置、前後順序與選取不變，放不下時加大。"""
+        new = self._create(type_id, properties, binding)
+        selection = [new if other is item else other for other in self.editor.selection]
+        index = self.items.index(item)
+        self._discard(item)
+        self.items.insert(index, new)
+        self.place(new, item.place)
+        self._grow(new)
+        self.editor.select(selection)
+        self._changed()
+        return new
+
+    def duplicate(self, items: Sequence[BoundItem], room: int | None = None) -> list[BoundItem]:
+        """複製元件，整組放在第一個空位；綁定相同，相對位置與前後順序不變。"""
+        sources = [item for item in self.items if item in items]
+        if not sources:
+            return []
+        places = [item.place for item in sources]
+        left, top = min(p.x for p in places), min(p.y for p in places)
+        size = max(p.right for p in places) - left, max(p.bottom for p in places) - top
+        others = [item.place for item in self.items]
+        space = find_space(*size, others, self.width() if room is None else room)
+        copies = []
+        for item, place in zip(sources, places, strict=True):
+            copy = self._create(item.type_id, item.given, item.binding)
+            self.items.append(copy)
+            self.place(copy, replace(place, x=place.x - left + space.x, y=place.y - top + space.y))
+            copies.append(copy)
+        self._changed()
+        return copies
+
+    def _create(
+        self,
+        type_id: str,
+        properties: Mapping[str, Any] | None,
+        binding: ParamBinding | SignalBinding,
+        key: int | None = None,
+    ) -> BoundItem:
         item = BoundItem(type_id, properties, binding, self)
+        item.key = next(self._keys) if key is None else key
         item.setEnabled(not self.editing)
         item.setAutoFillBackground(True)  # 重疊時下方的文字不透出來
         item.written.connect(lambda: self._sync_others(item))
         item.written.connect(self.written)
         if self._execution is not None:
             item.attach(self._execution)  # 單位在連結後才知道，會影響需要的大小
-        size = map(max, _ITEM_SIZE, item.minimum)
-        others = [other.place for other in self.items]
-        self.items.append(item)
-        self.place(item, find_space(*size, others, self.width() if room is None else room))
-        item.show()
-        self.editor.raise_()
-        self.fit()
-        self.items_changed.emit()
         return item
 
-    def remove(self, item: BoundItem) -> None:
+    def _discard(self, item: BoundItem) -> None:
         self.editor.forget(item)
         item.detach()
         self.items.remove(item)
         item.hide()
         item.deleteLater()
-        self.fit()
+
+    def _changed(self) -> None:
+        """元件的增減或更換已完成。"""
+        self._restack()
+        self.commit()
         self.items_changed.emit()
+
+    def _restack(self) -> None:
+        """前後順序和 ``items`` 相同，後面的在上方。"""
+        for item in self.items:
+            item.show()
+            item.raise_()
+        self.editor.raise_()
+        self.fit()
+
+    # --- 復原 ---
+
+    def _states(self) -> tuple[ItemState, ...]:
+        return tuple(ItemState(i.key, i.type_id, i.given, i.binding, i.place) for i in self.items)
+
+    def commit(self) -> None:
+        """把目前的樣子記為一步；沒有改變時不記。"""
+        states = self._states()
+        if states == self._history[self._now]:
+            return
+        self._history = [*self._history[: self._now + 1], states][-_HISTORY - 1 :]
+        self._now = len(self._history) - 1
+        self.history_changed.emit()
+
+    @property
+    def can_undo(self) -> bool:
+        return self._now > 0
+
+    @property
+    def can_redo(self) -> bool:
+        return self._now < len(self._history) - 1
+
+    def undo(self) -> None:
+        if self.can_undo:
+            self._go(-1)
+
+    def redo(self) -> None:
+        if self.can_redo:
+            self._go(1)
+
+    def _go(self, step: int) -> None:
+        self.editor.cancel()
+        before = {state.key: state for state in self._states()}
+        self._now += step
+        wanted = self._history[self._now]
+        keys = {state.key for state in wanted}
+        for item in [item for item in self.items if item.key not in keys]:
+            self._discard(item)
+        kept = {item.key: item for item in self.items}
+        self.items, changed = [], []
+        for state in wanted:
+            item = kept.get(state.key) or self._create(
+                state.type_id, state.properties, state.binding, state.key
+            )
+            self.items.append(item)
+            self.place(item, state.place)
+            self._grow(item)
+            if before.get(state.key) != state:
+                changed.append(item)
+        self._history[self._now] = self._states()  # 換過模型時，元件可能需要更大的空間
+        self._restack()
+        self.items_changed.emit()
+        self.history_changed.emit()
+        if self.editing and changed:
+            self.editor.select(changed)
+            self.editor.settled.emit()  # 讓擁有者捲動到看得見的位置
 
     # --- 擺放 ---
 
@@ -292,6 +441,7 @@ class Panel(QWidget):
 
     def set_execution(self, execution: Execution | None) -> None:
         """換成另一個模型的執行；None 表示沒有模型。"""
+        self.editor.cancel()
         self._execution = execution
         for item in self.items:
             if execution is None:
@@ -299,6 +449,7 @@ class Panel(QWidget):
             else:
                 item.attach(execution)
                 self._grow(item)
+        self._history[self._now] = self._states()  # 元件自動加大不是使用者的操作，不算一步
         self.fit()
         self.refresh()
 
