@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from fractions import Fraction
 from math import isfinite
@@ -99,6 +99,17 @@ class Pacer:
         return self._limited is not None and now - self._limited < _WINDOW
 
 
+@dataclass
+class _Stage:
+    """同一個模組等待套用的一批參數。``kept`` 是套用後至少要維持一步的參數名稱。
+
+    已套用而還在等這一步算完時，``changes`` 是空的。
+    """
+
+    changes: dict[str, Any] = field(default_factory=dict)
+    kept: set[str] = field(default_factory=set)
+
+
 class Execution:
     """在獨立執行緒執行一個模擬。各方法可由任何執行緒呼叫，除了 ``stop`` 與 ``wait`` 都不等待。
 
@@ -129,9 +140,9 @@ class Execution:
         self._stop = False
         self._steps = 0  # 還沒計算的單步數
         self._latest: tuple[float, tuple[Any, ...]] = (0.0, ())
-        # 「模組識別碼 → 已檢查的參數」：等待套用的，以及正在套用的。
-        self._pending: dict[str, dict[str, Any]] = {}
+        # 「模組識別碼 → 已檢查的參數」：正在套用的，以及等待套用的各批（依序，每批之間至少隔一步）。
         self._applying: dict[str, dict[str, Any]] = {}
+        self._waiting: dict[str, list[_Stage]] = {}
         # 檢查參數可能較久，因此不持有上面的鎖；另以這個鎖確保各次調整依序檢查。
         self._tuning = threading.Lock()
 
@@ -158,19 +169,33 @@ class Execution:
         with self._changed:
             return self._latest
 
-    def tune(self, block_id: str, changes: Mapping[str, Any]) -> None:
+    def params(self, block_id: str) -> dict[str, Any]:
+        """模組目前的參數（SI），包含已接受但還沒有套用的調整。"""
+        with self._changed:
+            waiting = self._merged(block_id)
+        return {**self.simulation.block(block_id).params, **waiting}
+
+    def tune(self, block_id: str, changes: Mapping[str, Any], *, keep: bool = False) -> None:
         """調整參數，在主要時間步之間套用；同一次的變更一起生效。
 
         參數不合格時立即丟出錯誤，模擬不受影響。還沒套用之前再次調整時，只套用合併後的結果，
         因此連續拖動滑桿不會累積。暫停中也會套用並重算目前時刻的輸出，完成前狀態是 ``RUNNING``；
         尚未開始或已結束時，在下次開始之前套用。還沒計算的單步在套用之後才計算。
+
+        ``keep`` 為 True 時，這次的值至少維持一個主要時間步，之後對相同參數的調整延到下一步才套用。
+        按鈕使用這個選項，兩步之間按下又放開時模擬仍看得到。沒有在執行時不需要維持。
         """
         with self._tuning:
             with self._changed:
-                waiting = self._applying.get(block_id, {}) | self._pending.get(block_id, {})
+                waiting = self._merged(block_id)
             checked = self.simulation.check_tune(block_id, changes, waiting)
             with self._changed:
-                self._pending[block_id] = self._pending.get(block_id, {}) | checked
+                stages = self._waiting.setdefault(block_id, [])
+                if not stages or not stages[-1].kept.isdisjoint(checked):
+                    stages.append(_Stage())
+                stages[-1].changes.update(checked)
+                if keep and self._state.active:
+                    stages[-1].kept.update(checked)
                 if self._state is RunState.PAUSED:
                     self._state = RunState.RUNNING
                 self._changed.notify_all()
@@ -251,6 +276,13 @@ class Execution:
     def __exit__(self, *_: object) -> None:
         self.stop()
 
+    def _merged(self, block_id: str) -> dict[str, Any]:
+        """還沒有反映在模組上的參數；須持有鎖。"""
+        merged = dict(self._applying.get(block_id, {}))
+        for stage in self._waiting.get(block_id, ()):
+            merged.update(stage.changes)
+        return merged
+
     # --- 以下在模擬的執行緒執行 ---
 
     def _work(self) -> None:
@@ -270,13 +302,19 @@ class Execution:
                 error.add_note(f"結束模擬時另有錯誤：{failure!r}")
         with self._changed:
             self._applying = {}
+            # 不會再有下一步：等待中的調整合併，下次開始時一起套用，按過的按鈕才不會重演。
+            merged = {block_id: self._merged(block_id) for block_id in self._waiting}
+            self._waiting = {b: [_Stage(changes)] for b, changes in merged.items() if changes}
             self._time = self.simulation.time
             self._state, self._error = outcome, error
             self._changed.notify_all()
 
     def _apply(self) -> None:
         with self._changed:
-            self._applying, self._pending = self._pending, {}
+            self._applying = {b: stages[0].changes for b, stages in self._waiting.items()}
+            for stages in self._waiting.values():
+                stages[0] = _Stage(kept=stages[0].kept)
+            self._waiting = {b: s for b, s in self._waiting.items() if s[0].kept}
         for block_id, changes in self._applying.items():
             self.simulation.tune(block_id, changes)
 
@@ -292,11 +330,11 @@ class Execution:
                     return RunState.FINISHED
                 if self._stop:
                     return RunState.STOPPED
-                if self._pending:
+                if self._waiting and any(s[0].changes for s in self._waiting.values()):
                     return self._apply
                 if self._steps:
                     self._steps -= 1
-                    return simulation.advance
+                    return self._advance()
                 if self._pause:
                     self._state = RunState.PAUSED
                     self._changed.notify_all()
@@ -304,8 +342,14 @@ class Execution:
                     continue
                 delay = self._pacer.delay(perf_counter(), self._time, simulation.next_time)
                 if delay <= 0:
-                    return simulation.advance
+                    return self._advance()
                 self._changed.wait(min(delay, _LONGEST_WAIT))
+
+    def _advance(self) -> Callable[[], None]:
+        """前進一步的動作。已套用的參數在這一步都會用到，因此接著可以套用下一批；須持有鎖。"""
+        if self._waiting:
+            self._waiting = {b: stages[1:] for b, stages in self._waiting.items() if stages[1:]}
+        return self.simulation.advance
 
 
 def _checked_speed(speed: float | None) -> float | None:

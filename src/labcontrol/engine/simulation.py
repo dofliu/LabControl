@@ -257,6 +257,10 @@ class Simulation:
             self.advance()
             notify()
 
+    def block(self, block_id: str) -> Block:
+        """執行用的模組；只供讀取規格與參數，調整請用 ``tune``。"""
+        return self._step(block_id).block
+
     def tune(self, block_id: str, changes: Mapping[str, Any]) -> None:
         """在主要時間步之間調整參數，並立即重算目前時刻的輸出。
 

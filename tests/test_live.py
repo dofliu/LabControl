@@ -613,3 +613,120 @@ def test_user_guide_examples(tmp_path, monkeypatch, capsys):
         assert capsys.readouterr().out == output
     final = 3 + (1 - np.exp(-0.5) - 3) * np.exp(-1)
     assert names["new"].record.series[0].values[-1] == pytest.approx(final, abs=1e-9)
+
+
+# --- 至少維持一步的調整 ---
+
+
+def constant(value=0.0, step="0.1", stop=None):
+    """一個常數；示波器記錄每一步實際使用的值。"""
+    model = Model(load_library())
+    ids = [model.add("labcontrol.sources.constant", f"常數{i}", {"value": value}) for i in (1, 2)]
+    gain = model.add("labcontrol.nonlinear.saturation", "飽和", {"lower": 0.0, "upper": 0.0})
+    record = model.add("labcontrol.output.scope", "示波器", {"inputs": 3})
+    clock = model.add("labcontrol.sources.clock", "時鐘")
+    model.connect((clock, "y"), (gain, "u"))
+    for i, source in enumerate((*ids, gain), 1):
+        model.connect((source, "y"), (record, f"u{i}"))
+    simulation = Simulation(compile_model(model), step)
+    return Execution(simulation, stop, speed=None), (*ids, gain)
+
+
+def advance(execution, count):
+    for _ in range(count):
+        execution.step()
+    settle(execution)
+
+
+def recorded(execution):
+    """各步的紀錄；第 k 筆在第 k 步結束時記錄。"""
+    return [s.values.tolist() for s in execution.simulation.result.records[0].series]
+
+
+def test_a_press_between_two_steps_is_seen_for_exactly_one_step():
+    execution, (block, other, _) = constant()
+    with execution:
+        execution.start(paused=True)
+        settle(execution)
+        # 沒有 keep 時，兩次調整都在下一步之前生效，模擬看不到第一次。
+        execution.tune(block, {"value": 5.0})
+        execution.tune(block, {"value": 0.0})
+        advance(execution, 1)
+        execution.tune(block, {"value": 5.0}, keep=True)
+        execution.tune(block, {"value": 0.0}, keep=True)
+        assert execution.params(block)["value"] == 0.0  # 已接受，等下一步
+        execution.tune(other, {"value": 7.0})  # 其他模組不受影響
+        settle(execution)
+        assert execution.latest[1][:2] == (5.0, 7.0)
+        advance(execution, 3)
+        first, second, _ = recorded(execution)
+    assert first == [0.0, 0.0, 5.0, 0.0, 0.0]
+    assert second == [0.0, 0.0, 7.0, 7.0, 7.0]
+
+
+def test_repeated_presses_stay_in_order_and_other_parameters_are_not_lost():
+    execution, (_, _, limit) = constant()
+    with execution:
+        execution.start(paused=True)
+        settle(execution)
+        for upper in (1.0, 0.0, 2.0, 0.0):
+            execution.tune(limit, {"upper": upper}, keep=True)
+        execution.tune(limit, {"lower": -1.0})  # 併入最後一批
+        with pytest.raises(LabControlError):  # 檢查時包含每一批
+            execution.tune(limit, {"lower": 1.5})
+        settle(execution)
+        seen = []
+        for _ in range(5):
+            seen.append(dict(execution.simulation.block(limit).params))
+            advance(execution, 1)
+    assert [p["upper"] for p in seen] == [1.0, 0.0, 2.0, 0.0, 0.0]
+    assert [p["lower"] for p in seen] == [0.0, 0.0, 0.0, -1.0, -1.0]
+
+
+def test_a_kept_value_does_not_delay_unrelated_changes_of_the_same_block():
+    execution, (_, _, limit) = constant()
+    with execution:
+        execution.start(paused=True)
+        settle(execution)
+        execution.tune(limit, {"upper": 3.0}, keep=True)
+        settle(execution)
+        execution.tune(limit, {"lower": 1.0})
+        settle(execution)
+        params = execution.simulation.block(limit).params
+        assert (params["lower"], params["upper"]) == (1.0, 3.0)
+
+
+def test_a_release_after_the_end_is_not_replayed():
+    """最後一步之後才輪到的放開，下次開始前就要生效，不可重演按下。"""
+    execution, (block, *_) = constant(stop=0.2)
+    execution.tune(block, {"value": 5.0}, keep=True)  # 還沒開始，不需要維持
+    execution.tune(block, {"value": 1.0}, keep=True)
+    with execution:
+        execution.start(paused=True)
+        settle(execution)
+        assert execution.latest[1][0] == 1.0
+        execution.tune(block, {"value": 5.0}, keep=True)
+        execution.tune(block, {"value": 0.0}, keep=True)
+        settle(execution)
+        execution.stop()
+        assert execution.params(block)["value"] == 0.0
+        execution.start()
+        settle(execution, RunState.FINISHED)
+        assert recorded(execution)[0] == [0.0, 0.0, 0.0]
+
+
+def test_every_quick_press_is_seen_while_running():
+    execution, (block, *_) = constant(step="0.001")
+    presses = 200
+    with execution:
+        execution.start()
+        for _ in range(presses):
+            execution.tune(block, {"value": 1.0}, keep=True)
+            execution.tune(block, {"value": 0.0}, keep=True)
+        limit = time.monotonic() + LONG
+        while execution._waiting and time.monotonic() < limit:
+            time.sleep(0.001)
+        execution.pause()
+        settle(execution)
+        values = np.array(recorded(execution)[0])
+    assert np.count_nonzero(np.diff(values) > 0) == presses

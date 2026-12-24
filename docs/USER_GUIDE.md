@@ -148,6 +148,8 @@ with Execution(simulation, speed=None) as execution:
 - `tune` 可以在執行中、暫停或尚未開始時呼叫，在兩個時間步之間生效。參數不合格時立即顯示原因，模擬不受影響。說明文件中標示為可調的參數才能調整。
 - 參數只改變正在執行的模擬，不會寫回模型或模型檔。
 - `reader.read()` 回傳上次讀取之後新增的資料。讀取太慢而遺漏的筆數在 `missed`；重新開始模擬後，`restarted` 為 True。
+- 加上 `keep=True` 時，這次的值至少維持一個時間步，之後對相同參數的調整延到下一步。需要短暫改變參數、又要確保模擬看得到時使用。
+- `execution.params(識別碼)` 是模組目前的參數，包含還沒有生效的調整。
 - `execution.latest` 是目前時刻與所有訊號的值，順序與 `simulation.plan.signals` 相同。
 - 執行中只能使用上述方法與 `simulation.result`；`simulation` 的其他內容要在暫停或結束後才可以讀取。
 

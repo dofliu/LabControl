@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from labcontrol.apps.binding import ValueKind
 from labcontrol.core.errors import visible
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
 from labcontrol.gui.panel_item import PanelItem, Text, format_number, round_up
@@ -367,6 +368,16 @@ class Control(PanelItem):
     """輸入元件的共同介面。"""
 
     changed = Signal(object)  # 使用者改變後的值
+    momentary = False  # 值只維持到放開為止，須確保模擬看得到
+
+    @property
+    def kind(self) -> ValueKind:
+        """提供的值是數值、真或假，還是文字。"""
+        return ValueKind.NUMBER
+
+    def offered(self) -> tuple[Any, ...]:
+        """可能提供的值；有範圍的元件是兩端，供連結時檢查參數是否接受。"""
+        return ()
 
     @property
     def value(self) -> Any:
@@ -423,6 +434,9 @@ class _NumberControl(Control):
         self._layout.addStretch(1)
         self._name(self.field)
         self._show()
+
+    def offered(self) -> tuple[Any, ...]:
+        return (self.scale.minimum, self.scale.maximum)
 
     def _build_body(self) -> None:
         """在數值欄位上方加入其他零件。"""
@@ -580,6 +594,7 @@ class Button(Control):
 
     type_id = "button"
     label = "按鈕"
+    momentary = True
     specs = (*Control.specs, ParamSpec("text", "按鈕文字", "按住", kind=ParamKind.TEXT))
 
     def __init__(
@@ -596,6 +611,10 @@ class Button(Control):
         self._value = False
         if self.properties["title"]:
             self._name(self.button)
+
+    @property
+    def kind(self) -> ValueKind:
+        return ValueKind.BOOLEAN
 
     @property
     def value(self) -> bool:
@@ -636,6 +655,10 @@ class Switch(Control):
         self._layout.addWidget(self.button)
         self._layout.addStretch(1)
         self._name(self.button)
+
+    @property
+    def kind(self) -> ValueKind:
+        return ValueKind.BOOLEAN
 
     @property
     def value(self) -> bool:
@@ -688,6 +711,14 @@ class Dropdown(Control):
         self._layout.addStretch(1)
         self._name(self.box)
         self._value = self._options[0][0]
+
+    @property
+    def kind(self) -> ValueKind:
+        numeric = self.properties["value_type"] == "number"
+        return ValueKind.NUMBER if numeric else ValueKind.TEXT
+
+    def offered(self) -> tuple[Any, ...]:
+        return tuple(value for value, _ in self._options)
 
     @property
     def value(self) -> float | str:

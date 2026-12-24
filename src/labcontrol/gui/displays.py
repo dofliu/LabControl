@@ -555,6 +555,8 @@ class _Lamp(_Canvas):
 class Display(PanelItem):
     """顯示元件的共同介面。"""
 
+    accepts_text = False
+
     def __init__(
         self, properties: Mapping[str, Any] | None = None, parent: QWidget | None = None
     ) -> None:
@@ -698,6 +700,7 @@ class NumberDisplay(Display):
 
     type_id = "number_display"
     label = "數值顯示"
+    accepts_text = True
     specs = (
         *Display.specs,
         ParamSpec("unit", "單位", "", kind=ParamKind.TEXT, description="只用於顯示"),
