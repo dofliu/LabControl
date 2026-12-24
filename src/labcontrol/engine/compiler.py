@@ -91,6 +91,7 @@ def compile_model(model: Model) -> Plan:
         raise CompileError(checked.errors)
 
     blocks = {node.id: type(node.block)(node.name, node.params) for node in model.nodes}
+    _check_variables(blocks)
     links = {link.target: link.source for link in model.connections}
     order = _sort(blocks, links)
     times = _resolve_sample_times(blocks, links)
@@ -121,6 +122,26 @@ def compile_model(model: Model) -> Plan:
         )
 
     return Plan(tuple(step(block_id) for block_id in order), signals)
+
+
+def _check_variables(blocks: Mapping[str, Block]) -> None:
+    """工作區的變數名稱不可重複，否則其中一份紀錄會被蓋掉。"""
+    owners: dict[str, str] = {}
+    problems = []
+    for block_id, block in blocks.items():
+        recording = block.define_recording()
+        if recording is None or recording.variable is None:
+            continue
+        owner = owners.setdefault(recording.variable, block.name)
+        if owner != block.name:
+            error = LabControlError(
+                f"變數名稱「{recording.variable}」已經由模組「{owner}」使用",
+                fix="改用不同的變數名稱",
+                block=block.name,
+            )
+            problems.append(Problem(Severity.ERROR, block_id, error))
+    if problems:
+        raise CompileError(problems)
 
 
 def _default(port: PortSpec, shape: Shape) -> Any:

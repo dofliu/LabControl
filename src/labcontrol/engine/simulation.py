@@ -14,6 +14,7 @@ from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, SpecError
 from labcontrol.core.spec import exact_seconds
 from labcontrol.engine.compiler import Plan, Step, common_divisor
+from labcontrol.engine.recording import Recorder, Result
 from labcontrol.engine.solvers import FIXED_STEP_SOLVERS, VARIABLE_STEP_SOLVERS
 
 # 變步長在一個主要時間步內的上限，避免無止盡地計算。
@@ -124,6 +125,11 @@ class Simulation:
             )
             for item, inputs in layout
         ]
+        self._recorders = [
+            Recorder(item, plan, runner.rate)
+            for item, runner in zip(plan.steps, self._runners, strict=True)
+            if item.block.define_recording() is not None
+        ]
         self._producers = {i: r for r in self._runners for i in r.outputs}
         self._constant = [r for r in self._runners if r.mode == "constant"]
         self._continuous = [r for r in self._runners if r.mode == "continuous"]
@@ -154,6 +160,11 @@ class Simulation:
         self._require_running()
         return tuple(self._table[: len(self.plan.signals)])
 
+    @property
+    def result(self) -> Result:
+        """到目前時刻的紀錄。結束或發生例外後仍可取得，重新 ``start`` 時清除。"""
+        return Result(tuple(r.snapshot() for r in self._recorders))
+
     # --- 執行 ---
 
     def start(self) -> None:
@@ -161,13 +172,17 @@ class Simulation:
         self.close()
         self._count = 0
         self._restart()
+        for recorder in self._recorders:
+            recorder.clear()
         self._compute(self._start)
         self.running = True
+        self._record()
 
     def advance(self) -> None:
         """前進一個主要時間步；變步長求解器遇到零交越時，先停在該時刻。"""
         self._require_running()
         self._compute(self._advance)
+        self._record()
 
     def run(
         self,
@@ -260,6 +275,12 @@ class Simulation:
                     fix=f"步長改為 {_text(base / ceil(base / self.step))} 秒，或調整取樣時間",
                     block=item.block.name,
                 )
+
+    def _record(self) -> None:
+        for recorder in self._recorders:
+            if recorder.write(self._count, self._event, self.time, self._table):
+                # 視為錯誤的警告也要先釋放模組，因此經過 _guard。
+                self._guard(recorder.warn)
 
     def _restart(self) -> None:
         """清除變步長的紀錄；開始模擬時使用。"""

@@ -68,11 +68,12 @@ class PortSpec:
     與無單位的 ``"1"`` 不同。``feedthrough`` 只對輸入有意義：該輸入是否在同一時刻影響輸出。
     不是必接的輸入，未連接時使用 ``default``。列舉埠須提供 ``enum``，預設值填整數值。
     單位為 K 的埠須以 ``temperature`` 指明是溫度或溫差。
+    ``kind`` 為 None 的輸入可接任何型別與單位，只給不使用數值的模組，例如記錄與終端。
     """
 
     name: str
     label: str
-    kind: SignalKind = SignalKind.NUMBER
+    kind: SignalKind | None = SignalKind.NUMBER
     shape: Shape | None = ()
     unit: str | None = None
     feedthrough: bool = True
@@ -83,7 +84,14 @@ class PortSpec:
 
     def __post_init__(self) -> None:
         _check_name(self.name, self.label)
-        _check_type(f"埠「{self.name}」的 kind", self.kind, SignalKind)
+        if self.kind is None:
+            _require(
+                self.required and self.unit is None,
+                f"埠「{self.name}」可接任何型別，不能有單位，也必須是必接",
+                "移除 unit、required 與 default，或指定 kind",
+            )
+        else:
+            _check_type(f"埠「{self.name}」的 kind", self.kind, SignalKind)
         _require(
             self.shape is None
             or (
@@ -105,8 +113,8 @@ class PortSpec:
             "列舉埠必須提供 enum，其他型別不可設定",
         )
         _require(
-            self.kind is SignalKind.NUMBER or self.unit is None,
-            f"{self.kind.label}埠「{self.name}」不能有單位",
+            self.kind in (None, SignalKind.NUMBER) or self.unit is None,
+            f"{self.kind and self.kind.label}埠「{self.name}」不能有單位",
             "移除 unit",
         )
         _check_temperature(f"埠「{self.name}」", self.unit, self.temperature)
@@ -137,6 +145,10 @@ class PortSpec:
             array = np.asarray(value)
         except ValueError:  # 各列長度不同
             raise self._signal_error("的各列長度不同", "讓每一列的元素個數相同", block) from None
+        if self.kind is None:
+            raise SpecError(
+                f"埠「{self.name}」可接任何型別，不能檢查數值", fix="改用來源的埠檢查", block=block
+            )
         allowed = {SignalKind.NUMBER: "iuf", SignalKind.BOOLEAN: "b", SignalKind.ENUM: "iu"}
         if array.dtype.kind not in allowed[self.kind]:
             raise self._signal_error(
@@ -487,3 +499,5 @@ def _check_unique(names: list[str], what: str, block: str) -> None:
 def check_ports(inputs: tuple[PortSpec, ...], outputs: tuple[PortSpec, ...], block: str) -> None:
     """輸入與輸出合起來名稱不可重複，錯誤訊息才能只用埠名稱指出位置。"""
     _check_unique([p.name for p in (*inputs, *outputs)], "埠", block)
+    for port in outputs:
+        _require(port.kind is not None, f"輸出埠「{port.name}」沒有指定型別", "填入 kind", block)

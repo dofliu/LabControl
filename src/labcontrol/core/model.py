@@ -250,7 +250,7 @@ class Model:
             mismatch = self._mismatch(source, output, shapes.get(source), target, input_)
             if mismatch is not None:
                 report(target.block_id, mismatch)
-            elif (output.unit is None) != (input_.unit is None):
+            elif input_.kind is not None and (output.unit is None) != (input_.unit is None):
                 known, blank = ("來源", "輸入") if input_.unit is None else ("輸入", "來源")
                 hint = SignalError(
                     f"{known}的單位是「{output.unit or input_.unit}」，但{blank}沒有指定單位，"
@@ -340,6 +340,9 @@ def _build(block_id: str, cls: type[Block], name: str, params: Mapping[str, Any]
 
 def _kind_or_unit_mismatch(output: PortSpec, input_: PortSpec) -> tuple[str, str] | None:
     """型別、列舉或單位不符時，回傳原因與修正方式。"""
+    if input_.kind is None:
+        return None
+    assert output.kind is not None  # 輸出埠一定有型別
     if output.kind is not input_.kind:
         return (
             f"需要{input_.kind.label}，但來源是{output.kind.label}",

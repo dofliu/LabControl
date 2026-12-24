@@ -51,6 +51,27 @@ class InitContext:
     period: Fraction | None = None
 
 
+@dataclass(frozen=True)
+class Recording:
+    """要求引擎記錄這個模組的所有輸入，每 ``every`` 個取樣時刻一筆。
+
+    超過 ``limit`` 筆時，``keep`` 決定保留最新（``latest``）或最早（``first``）的資料。
+    ``variable`` 是工作區的變數名稱，同一模型中不可重複。
+    """
+
+    limit: int
+    keep: str = "latest"
+    every: int = 1
+    variable: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.limit < 1 or self.every < 1 or self.keep not in ("latest", "first"):
+            raise SpecError(
+                f"記錄設定不合規定（{self}）",
+                fix="limit 與 every 至少為 1，keep 用 latest 或 first",
+            )
+
+
 class Block:
     """所有模組的基底。子類別提供 ``spec``，並覆寫需要的方法。
 
@@ -90,6 +111,10 @@ class Block:
 
     def define_sample_time(self) -> SampleTime:
         return self.spec.sample_time
+
+    def define_recording(self) -> Recording | None:
+        """需要引擎記錄輸入時回傳設定；所有輸入都必須是必接。預設不記錄。"""
+        return None
 
     def output_shapes(self, input_shapes: tuple[Shape, ...]) -> tuple[Shape, ...]:
         """由輸入維度決定輸出維度。跟隨輸入的輸出採逐元素運算規則：純量可配合任何維度。"""
