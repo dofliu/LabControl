@@ -149,15 +149,18 @@ def arrange(command: str, rects: Sequence[Rect], minimums: Sequence[tuple[int, i
             return [replace(r, y=bottom - r.height) for r in rects]
         case "spread_x":
             starts = _spread([(r.x, r.width) for r in rects], right - left)
-            return [replace(r, x=x) for r, x in zip(rects, starts, strict=True)]
+            return [replace(r, x=max(x, 0)) for r, x in zip(rects, starts, strict=True)]
         case "spread_y":
             starts = _spread([(r.y, r.height) for r in rects], bottom - top)
-            return [replace(r, y=y) for r, y in zip(rects, starts, strict=True)]
+            return [replace(r, y=max(y, 0)) for r, y in zip(rects, starts, strict=True)]
     raise ValueError(command)
 
 
 def _spread(spans: Sequence[tuple[int, int]], total: int) -> list[int]:
-    """保持原有的先後順序，讓相鄰元件的間距相等（相差最多 1 點）；放不下時等量重疊。"""
+    """保持原有的先後順序，讓相鄰元件的間距相等（相差最多 1 點）；放不下時等量重疊。
+
+    重疊很多時結果可能是負數，由 ``arrange`` 限制在面板內。
+    """
     order = sorted(range(len(spans)), key=lambda i: 2 * spans[i][0] + spans[i][1])
     free = total - sum(size for _, size in spans)
     starts = [0] * len(spans)

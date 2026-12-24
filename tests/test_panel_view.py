@@ -275,7 +275,7 @@ def test_deleting_everything_can_be_undone(view, monkeypatch):
 def test_opening_another_file_clears_the_history(window, view, monkeypatch, tmp_path):
     add(view, monkeypatch, "gauge", "b1", "y")
     monkeypatch.setattr(QMessageBox, "exec", lambda box: QMessageBox.StandardButton.Ok)
-    monkeypatch.setattr(window, "_may_clear_panel", lambda: True)
+    monkeypatch.setattr(window, "_ask_to_save", lambda: QMessageBox.StandardButton.Discard)
     window.open_file(save(tmp_path / "b.lcmodel", ramp))
     assert view.panel.items == [] and not view.undo_button.isEnabled()
 
@@ -303,30 +303,6 @@ def test_reopening_the_same_file_keeps_the_items(window, view, monkeypatch, tmp_
     assert window.open_file(tmp_path / "c" / ".." / "a.lcmodel")
     assert view.panel.items == [item] and item.linked
     assert item.item.value == 2.0 and view.adjusted == ()  # 重新開啟後是檔案的值
-
-
-def test_opening_another_file_asks_before_clearing(window, view, monkeypatch, tmp_path):
-    other = save(tmp_path / "b.lcmodel", ramp)
-    item = add(view, monkeypatch, "number", "b1", "value")
-    asked = []
-
-    def answer(button):
-        def reply(*args):
-            asked.append(args[2])
-            return button
-
-        monkeypatch.setattr(QMessageBox, "question", reply)
-
-    answer(QMessageBox.StandardButton.Cancel)
-    assert not window.open_file(other)
-    assert window.windowTitle().startswith("a.lcmodel")
-    assert view.panel.items == [item] and item.linked
-    answer(QMessageBox.StandardButton.Yes)
-    assert window.open_file(other)
-    assert view.panel.items == [] and view._body.currentIndex() == 0
-    assert len(asked) == 2 and "1 個元件" in asked[0]
-    assert window.open_file(tmp_path / "a.lcmodel")  # 面板是空的，不必詢問
-    assert len(asked) == 2
 
 
 def test_the_panel_waits_for_consent_to_custom_code(window, qtbot, tmp_path, monkeypatch):
@@ -380,7 +356,7 @@ def test_new_items_never_need_horizontal_scrolling(window, view, qtbot):
         assert view._scroll.verticalScrollBar().maximum() > 0
         assert view._scroll.horizontalScrollBar().maximum() == 0, width
         columns.add(len({item.x() for item in view.panel.items}))
-        view.clear()
+        view.panel.clear()
     assert columns == {1, 2} or columns == {2, 3}
 
 

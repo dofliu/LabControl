@@ -99,7 +99,7 @@ class PanelView(QWidget):
         scroll.setWidget(self.panel)
         empty = QLabel(
             "還沒有元件\n\n按「加入元件」，用滑桿或旋鈕調整參數，用儀表或指示燈顯示訊號。\n"
-            "加入後按「編輯面板」修改元件、位置與大小。面板還不能存檔，關閉程式或開啟其他模型後須重新加入。"
+            "加入後按「編輯面板」修改元件、位置與大小。由「檔案」選單的「儲存面板」存檔，下次開啟模型時會自動載入。"
         )
         empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty.setWordWrap(True)
@@ -127,9 +127,6 @@ class PanelView(QWidget):
         self.panel.set_execution(execution)
         self._show_selection()
         self._show_adjusted()
-
-    def clear(self) -> None:
-        self.panel.clear()
 
     def refresh(self) -> None:
         """更新顯示元件。"""

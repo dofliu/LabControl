@@ -26,6 +26,7 @@ from labcontrol.apps.binding import (
     unit_problem,
 )
 from labcontrol.apps.layout import CELL, Rect, find_space, round_up
+from labcontrol.apps.panelfile import SavedItem
 from labcontrol.core.errors import LabControlError
 from labcontrol.engine.execution import Execution
 from labcontrol.gui.controls import CONTROLS, Control
@@ -39,13 +40,10 @@ _HISTORY = 100  # 可以復原的步數
 
 @dataclass(frozen=True)
 class ItemState:
-    """一個元件的完整設定。``key`` 相同表示位置以外的設定都相同。"""
+    """復原用的快照。``key`` 相同表示位置以外的設定都相同。"""
 
     key: int
-    type_id: str
-    properties: Mapping[str, Any]
-    binding: ParamBinding | SignalBinding
-    place: Rect
+    saved: SavedItem
 
 
 class BoundItem(QWidget):
@@ -209,11 +207,14 @@ class Panel(QWidget):
 
     復原以整個面板的快照進行：每次操作完成後呼叫 ``commit``，``undo`` 與 ``redo`` 只重建
     設定不同的元件。參數的值不屬於面板，不會跟著復原。
+
+    ``contents`` 是要存檔的內容；存檔後呼叫 ``mark_saved``，``modified`` 據此判斷是否還有未
+    儲存的改變。
     """
 
     written = Signal()  # 使用者的操作已改變參數
     items_changed = Signal()  # 加入、移除或更換了元件
-    history_changed = Signal()  # 能否復原或重做可能已改變
+    history_changed = Signal()  # 能否復原或重做，或是否需要存檔，可能已改變
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -223,6 +224,7 @@ class Panel(QWidget):
         self._keys = itertools.count()
         self._history: list[tuple[ItemState, ...]] = [()]
         self._now = 0  # 目前的樣子在 ``_history`` 中的位置
+        self._saved: tuple[SavedItem, ...] = ()  # 上次存檔或載入時的內容
 
     def add(
         self,
@@ -247,9 +249,34 @@ class Panel(QWidget):
 
     def clear(self) -> None:
         """移除所有元件，並清除復原紀錄。"""
-        self.remove(*self.items)
-        self._history, self._now = [()], 0
-        self.history_changed.emit()
+        self.load(())
+
+    def load(self, saved: Sequence[SavedItem]) -> None:
+        """換成存檔的元件，並清除復原紀錄；有任何一個元件不合規定時，原有的元件不變。"""
+        created: list[BoundItem] = []
+        try:
+            for number, one in enumerate(saved, 1):
+                try:
+                    item = self._create(one.type_id, one.properties, one.binding)
+                except LabControlError as error:
+                    raise BindingError(
+                        f"第 {number} 個元件：{error.reason}", fix=error.fix
+                    ) from error
+                created.append(item)
+                self.place(item, one.place)
+                self._grow(item)
+        except LabControlError:
+            for item in created:
+                item.hide()
+                item.deleteLater()
+            raise
+        for item in list(self.items):
+            self._discard(item)
+        self.items = created
+        self._history, self._now = [self._states()], 0
+        self._restack()
+        self.items_changed.emit()
+        self.mark_saved()
 
     def replace(
         self,
@@ -330,7 +357,16 @@ class Panel(QWidget):
     # --- 復原 ---
 
     def _states(self) -> tuple[ItemState, ...]:
-        return tuple(ItemState(i.key, i.type_id, i.given, i.binding, i.place) for i in self.items)
+        return tuple(
+            ItemState(i.key, SavedItem(i.type_id, i.given, i.binding, i.place)) for i in self.items
+        )
+
+    def _amend(self) -> None:
+        """元件自動加大不是使用者的操作：不算一步，也不算需要存檔的改變。"""
+        clean = not self.modified
+        self._history[self._now] = self._states()
+        if clean:
+            self._saved = self.contents
 
     def commit(self) -> None:
         """把目前的樣子記為一步；沒有改變時不記。"""
@@ -339,6 +375,19 @@ class Panel(QWidget):
             return
         self._history = [*self._history[: self._now + 1], states][-_HISTORY - 1 :]
         self._now = len(self._history) - 1
+        self.history_changed.emit()
+
+    @property
+    def contents(self) -> tuple[SavedItem, ...]:
+        """目前的內容；拖曳中的位置還不算。"""
+        return tuple(state.saved for state in self._history[self._now])
+
+    @property
+    def modified(self) -> bool:
+        return self.contents != self._saved
+
+    def mark_saved(self) -> None:
+        self._saved = self.contents
         self.history_changed.emit()
 
     @property
@@ -368,15 +417,16 @@ class Panel(QWidget):
         kept = {item.key: item for item in self.items}
         self.items, changed = [], []
         for state in wanted:
+            saved = state.saved
             item = kept.get(state.key) or self._create(
-                state.type_id, state.properties, state.binding, state.key
+                saved.type_id, saved.properties, saved.binding, state.key
             )
             self.items.append(item)
-            self.place(item, state.place)
+            self.place(item, saved.place)
             self._grow(item)
             if before.get(state.key) != state:
                 changed.append(item)
-        self._history[self._now] = self._states()  # 換過模型時，元件可能需要更大的空間
+        self._amend()  # 換過模型時，元件可能需要更大的空間
         self._restack()
         self.items_changed.emit()
         self.history_changed.emit()
@@ -449,7 +499,7 @@ class Panel(QWidget):
             else:
                 item.attach(execution)
                 self._grow(item)
-        self._history[self._now] = self._states()  # 元件自動加大不是使用者的操作，不算一步
+        self._amend()
         self.fit()
         self.refresh()
 

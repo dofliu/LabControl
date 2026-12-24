@@ -384,7 +384,7 @@ def test_scalar_parameters_keep_their_exact_value(value):
 @pytest.mark.parametrize("value", [math.nan, math.inf, None, object(), [1, math.nan], {"a": 1}])
 def test_values_that_json_cannot_hold_are_rejected(value):
     with pytest.raises(ModelFileError) as caught:
-        modelfile._encode(value, "x", "甲")
+        modelfile._document().encode(value, "參數「x」", "甲")
     assert caught.value.block == "甲"
 
 
