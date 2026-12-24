@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from labcontrol.blocks import logic, math_ops, sources
+from labcontrol.blocks import continuous, logic, math_ops, sources
 from labcontrol.core.block import Block
 from labcontrol.core.registry import BlockRegistry
 
@@ -11,6 +11,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *sources.BLOCKS,
     *math_ops.BLOCKS,
     *logic.BLOCKS,
+    *continuous.BLOCKS,
 )
 
 

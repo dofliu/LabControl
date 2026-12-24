@@ -378,7 +378,9 @@ class Simulation:
         samples = _FIRST_SAMPLES if self._fresh else _SAMPLES
         self._fresh = False
         zero = self._arrange_sides(self._crossings(t)) if self._watched else None
-        for start, stop, state in self._substeps(t, end):
+        if zero is not None and not zero.size:
+            zero = None  # 目前的參數不需要零交越，省去每一步的檢查
+        for start, stop, state in self._substeps(t, end, inside=zero is not None):
             if zero is not None:
                 event = self._find_event(start, stop, state, zero, samples)
                 samples = _SAMPLES
@@ -390,9 +392,12 @@ class Simulation:
         return end
 
     def _substeps(
-        self, t: float, end: float
+        self, t: float, end: float, inside: bool
     ) -> Iterator[tuple[float, float, Callable[[float], np.ndarray]]]:
-        """求解器走的每一步：起點、終點，以及其中任一時刻的狀態。"""
+        """求解器走的每一步：起點、終點，以及其中任一時刻的狀態。
+
+        ``inside`` 為 False 時，只能取終點的狀態。
+        """
         initial = self._x
         if not self._dynamic:
             yield t, end, lambda _: initial
@@ -423,12 +428,12 @@ class Simulation:
                 if solver.status == "failed":
                     raise self._stuck(solver.t, slope)
                 stop, x = solver.t, solver.y
-                inside = solver.dense_output() if self._watched else None
+                interpolate = solver.dense_output() if inside else None
                 # 終點直接使用求解器的結果；內插值在終點會有捨入誤差。
                 yield (
                     solver.t_old,
                     stop,
-                    lambda time, stop=stop, x=x, inside=inside: x if time == stop else inside(time),
+                    lambda time, stop=stop, x=x, at=interpolate: x if time == stop else at(time),
                 )
                 if solver.status == "finished":
                     self._substep = solver.h_abs
