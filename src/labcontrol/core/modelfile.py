@@ -19,6 +19,7 @@ import numpy as np
 
 from labcontrol import __version__
 from labcontrol.core.errors import LabControlError
+from labcontrol.core.files import replacing
 from labcontrol.core.model import Connection, Model, SavedBlock
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.units import Quantity
@@ -93,18 +94,8 @@ def save_model(
     path = Path(path)
     try:
         data = dump_model(model, settings).encode("utf-8")
-        target = path.resolve()  # 路徑是符號連結時，更新它指向的檔案
-        temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        try:
-            with open(temporary, "xb") as file:
-                file.write(data)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, target)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                temporary.unlink()
-            raise
+        with replacing(path) as file:
+            file.write(data)
     except UnicodeEncodeError as error:
         raise ModelFileError(
             f"無法儲存「{path.name}」：文字含有無法編碼的字元",

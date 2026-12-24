@@ -184,6 +184,17 @@ class Simulation:
         self._compute(self._advance)
         self._record()
 
+    def steps_until(self, stop_time: str | float | Fraction) -> int:
+        """由時刻 0 到 ``stop_time`` 的主要時間步數；不是步長的整數倍時丟出錯誤。"""
+        stop = _seconds(stop_time, "結束時間")
+        count = stop / self.step
+        if count.denominator != 1:
+            raise SimulationError(
+                f"結束時間 {float(stop):g} 秒不是步長 {self._h:g} 秒的整數倍",
+                fix="調整結束時間或步長，使兩者可以整除",
+            )
+        return count.numerator
+
     def run(
         self,
         stop_time: str | float | Fraction,
@@ -194,13 +205,7 @@ class Simulation:
         ``on_step`` 在每個主要時間步算完輸出後呼叫，包含開始的時刻與零交越的時刻；
         接續執行時，上次結束的時刻已經呼叫過，不再重複。
         """
-        stop = _seconds(stop_time, "結束時間")
-        count = stop / self.step
-        if count.denominator != 1:
-            raise SimulationError(
-                f"結束時間 {float(stop):g} 秒不是步長 {self._h:g} 秒的整數倍",
-                fix="調整結束時間或步長，使兩者可以整除",
-            )
+        count = self.steps_until(stop_time)
         if count < (self._count if self.running else 0):
             raise SimulationError("結束時間早於目前時刻", fix="輸入較晚的時間，或重新開始模擬")
 
