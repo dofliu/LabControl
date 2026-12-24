@@ -159,12 +159,15 @@ INPUT = np.array([[1 / L, 0], [0, -1 / J]])
 PRECISE = {"solver": "dop853", "step": "0.001", "rtol": 1e-10, "atol": 1e-12}
 
 
-def motor(anti_windup, tracking=1.0, limit=VOLTS):
-    """逐一取樣週期計算：週期內電壓與負載不變，受控體用矩陣指數得到精確解。"""
+def motor(anti_windup, tracking=1.0, limit=VOLTS, count=601, target=lambda k: 200):
+    """逐一取樣週期計算：週期內電壓與負載不變，受控體用矩陣指數得到精確解。
+
+    ``target`` 是第 k 個取樣時刻的目標轉速，由 20 ms 起作用。
+    """
     both = expm(H * np.block([[A, INPUT], [np.zeros((2, 4))]]))
     x, integral, rows = np.zeros(2), 0.0, []
-    for k in range(601):
-        error = (200 if k >= 20 else 0) - x[1]
+    for k in range(count):
+        error = (target(k) if k >= 20 else 0) - x[1]
         load = 0.1 if k >= 350 else 0
         raw = KP * error + integral
         volts = min(max(raw, -limit), limit)

@@ -1,0 +1,159 @@
+{
+  "format": "labcontrol-panel",
+  "format_version": 2,
+  "app_version": "0.2.0",
+  "blocks": {
+    "b1": "步階力",
+    "b10": "位移",
+    "b2": "正弦力",
+    "b3": "外力",
+    "b4": "質量",
+    "b5": "阻尼力",
+    "b6": "彈簧力",
+    "b9": "速度"
+  },
+  "items": [
+    {
+      "type": "animation",
+      "place": [10, 10, 450, 230],
+      "binding": {
+        "signals": {
+          "x": {
+            "block": "b10",
+            "port": "y"
+          },
+          "f": {
+            "block": "b3",
+            "port": "y"
+          }
+        }
+      },
+      "properties": {
+        "bottom": -0.1,
+        "drawing": "# 位移放大 3 倍，比較容易看清楚\n線 -1, 0, 1, 0, 顏色=灰, 粗細=4\n多邊形 -1, 0, -1, 0.6, -0.9, 0.6, -0.9, 0, 顏色=灰\n彈簧 -0.9, 0.3, 3*x - 0.2, 0.3, 0.15, 圈數=8\n矩形 3*x, 0.3, 0.4, 0.4, 顏色=藍\n圓 3*x - 0.1, 0.05, 0.05\n圓 3*x + 0.1, 0.05, 0.05\n# 每 10 N 的外力畫成 0.3\n箭頭 3*x, 0.65, 3*x + 0.03*f, 0.65, 顏色=紅",
+        "left": -1.1,
+        "right": 1.1,
+        "title": "滑車",
+        "top": 0.9
+      }
+    },
+    {
+      "type": "slider",
+      "place": [10, 250, 220, 120],
+      "binding": {
+        "block": "b1",
+        "param": "final_value"
+      },
+      "properties": {
+        "maximum": 20,
+        "minimum": -20,
+        "step": 0.5,
+        "title": "步階力（N）"
+      }
+    },
+    {
+      "type": "slider",
+      "place": [240, 250, 220, 120],
+      "binding": {
+        "block": "b4",
+        "param": "value",
+        "unit": "kg"
+      },
+      "properties": {
+        "maximum": 5,
+        "minimum": 0.2,
+        "step": 0.1,
+        "title": "質量",
+        "unit": "kg"
+      }
+    },
+    {
+      "type": "slider",
+      "place": [10, 380, 220, 120],
+      "binding": {
+        "block": "b5",
+        "param": "gain",
+        "unit": "N*s/m"
+      },
+      "properties": {
+        "maximum": 40,
+        "minimum": 0,
+        "step": 0.5,
+        "title": "阻尼",
+        "unit": "N·s/m"
+      }
+    },
+    {
+      "type": "slider",
+      "place": [240, 380, 220, 120],
+      "binding": {
+        "block": "b6",
+        "param": "gain",
+        "unit": "N/m"
+      },
+      "properties": {
+        "maximum": 400,
+        "minimum": 20,
+        "step": 5,
+        "title": "彈簧常數",
+        "unit": "N/m"
+      }
+    },
+    {
+      "type": "slider",
+      "place": [10, 510, 220, 120],
+      "binding": {
+        "block": "b2",
+        "param": "amplitude"
+      },
+      "properties": {
+        "maximum": 5,
+        "minimum": 0,
+        "step": 0.1,
+        "title": "正弦力振幅（N）"
+      }
+    },
+    {
+      "type": "slider",
+      "place": [240, 510, 220, 120],
+      "binding": {
+        "block": "b2",
+        "param": "frequency",
+        "unit": "Hz"
+      },
+      "properties": {
+        "maximum": 5,
+        "minimum": 0.1,
+        "step": 0.1,
+        "title": "正弦力頻率",
+        "unit": "Hz"
+      }
+    },
+    {
+      "type": "number_display",
+      "place": [10, 640, 220, 100],
+      "binding": {
+        "block": "b10",
+        "port": "y"
+      },
+      "properties": {
+        "digits": 3,
+        "format": "fixed",
+        "title": "位移（m）"
+      }
+    },
+    {
+      "type": "number_display",
+      "place": [240, 640, 220, 100],
+      "binding": {
+        "block": "b9",
+        "port": "y"
+      },
+      "properties": {
+        "digits": 3,
+        "format": "fixed",
+        "title": "速度（m/s）"
+      }
+    }
+  ]
+}

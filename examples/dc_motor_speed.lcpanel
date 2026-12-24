@@ -1,0 +1,128 @@
+{
+  "format": "labcontrol-panel",
+  "format_version": 2,
+  "app_version": "0.2.0",
+  "blocks": {
+    "b1": "目標轉速",
+    "b15": "轉速",
+    "b2": "負載轉矩",
+    "b3": "速度控制器",
+    "b9": "電流"
+  },
+  "items": [
+    {
+      "type": "slider",
+      "place": [10, 10, 220, 120],
+      "binding": {
+        "block": "b1",
+        "param": "final_value",
+        "unit": "rad/s"
+      },
+      "properties": {
+        "maximum": 300,
+        "minimum": 0,
+        "step": 5,
+        "title": "目標轉速",
+        "unit": "rad/s"
+      }
+    },
+    {
+      "type": "slider",
+      "place": [240, 10, 220, 120],
+      "binding": {
+        "block": "b2",
+        "param": "final_value",
+        "unit": "N*m"
+      },
+      "properties": {
+        "maximum": 0.4,
+        "minimum": 0,
+        "step": 0.01,
+        "title": "負載轉矩",
+        "unit": "N·m"
+      }
+    },
+    {
+      "type": "gauge",
+      "place": [10, 140, 220, 190],
+      "binding": {
+        "block": "b15",
+        "port": "y"
+      },
+      "properties": {
+        "maximum": 300,
+        "minimum": 0,
+        "title": "轉速（rad/s）",
+        "zones": "250 至 300 = 黃 偏高"
+      }
+    },
+    {
+      "type": "gauge",
+      "place": [240, 140, 220, 190],
+      "binding": {
+        "block": "b9",
+        "port": "y"
+      },
+      "properties": {
+        "maximum": 15,
+        "minimum": -15,
+        "title": "電流（A）",
+        "zones": "-15 至 -10 = 紅 過大\n10 至 15 = 紅 過大"
+      }
+    },
+    {
+      "type": "knob",
+      "place": [10, 340, 220, 200],
+      "binding": {
+        "block": "b3",
+        "param": "kp"
+      },
+      "properties": {
+        "maximum": 1,
+        "minimum": 0,
+        "step": 0.01,
+        "title": "比例增益"
+      }
+    },
+    {
+      "type": "knob",
+      "place": [240, 340, 220, 200],
+      "binding": {
+        "block": "b3",
+        "param": "ki"
+      },
+      "properties": {
+        "maximum": 20,
+        "minimum": 0,
+        "step": 0.1,
+        "title": "積分增益"
+      }
+    },
+    {
+      "type": "gauge",
+      "place": [10, 550, 220, 190],
+      "binding": {
+        "block": "b3",
+        "port": "y"
+      },
+      "properties": {
+        "maximum": 24,
+        "minimum": -24,
+        "title": "控制器電壓（V）"
+      }
+    },
+    {
+      "type": "number_display",
+      "place": [240, 550, 220, 120],
+      "binding": {
+        "block": "b15",
+        "port": "y"
+      },
+      "properties": {
+        "digits": 1,
+        "format": "fixed",
+        "title": "轉速（rad/s）"
+      }
+    }
+  ]
+}

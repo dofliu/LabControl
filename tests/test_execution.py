@@ -125,6 +125,42 @@ def test_stop_time_zero_only_computes_the_start(probe):
     assert probe.log == ["開始", 0.0, "結束"]
 
 
+def test_stop_time_can_be_changed_while_running(execution, probe):
+    execution.set_stop_time(None)
+    execution.start(paused=True)
+    for _ in range(13):
+        execution.step()
+    status = settle(execution)
+    assert (status.state, status.time) == (RunState.PAUSED, 1.3)  # 原本在 1 秒結束
+    execution.set_stop_time("1.5")
+    execution.resume()
+    status = settle(execution)
+    assert (status.state, status.time) == (RunState.FINISHED, 1.5)
+    execution.start()  # 改變後的結束時間保留到下次執行
+    assert settle(execution).time == 1.5
+    assert probe.log[-2:] == [1.5, "結束"]
+
+
+def test_passing_the_new_stop_time_finishes_without_another_step(execution, probe):
+    execution.set_stop_time(None)
+    execution.start(paused=True)
+    for _ in range(13):
+        execution.step()
+    settle(execution)
+    execution.set_stop_time(1)
+    assert execution.stop(LONG)  # 執行緒已經因到達結束時間而離開，或正要離開
+    status = execution.status
+    assert (status.state, status.time, status.error) == (RunState.FINISHED, 1.3, None)
+    assert probe.log[-2:] == [1.3, "結束"]
+
+
+def test_bad_new_stop_time_keeps_the_old_one(execution):
+    with pytest.raises(SimulationError, match="整數倍"):
+        execution.set_stop_time("0.25")
+    execution.start()
+    assert settle(execution).time == 1.0
+
+
 def test_start_paused_and_single_steps(execution, probe):
     execution.start(paused=True)
     status = settle(execution)
@@ -565,6 +601,7 @@ def test_random_commands_from_several_threads(probe):
             execution.resume,
             execution.step,
             lambda: execution.set_speed([None, 50.0, 1e4][rng.integers(3)]),
+            lambda: execution.set_stop_time([3, 2, 5][rng.integers(3)]),
             execution.stop,
             lambda: execution.status,
         ]

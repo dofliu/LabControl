@@ -108,6 +108,37 @@ def test_without_a_model_only_open_is_available(window):
     assert window.pages.currentIndex() == 0
 
 
+def test_endless_run_passes_the_stop_time_until_unchecked(window, qtbot, tmp_path):
+    window.open_file(save(tmp_path / "a.lcmodel", ramp))  # 到 1 秒
+    unlimited(window)
+    window.endless_box.click()
+    assert window.time_label.text() == "時間 0.00 秒，持續執行"
+    window.run_action.trigger()
+    qtbot.waitUntil(lambda: window._execution.status.time > 1.5, timeout=WAIT)
+    assert enabled(window) == {"pause", "stop"}
+    window.endless_box.click()  # 已超過結束時間，因此立即完成
+    wait_for(qtbot, window, RunState.FINISHED)
+    assert window._execution.status.time > 1.5
+    assert window.time_label.text().endswith(" / 1 秒")
+    window.run_action.trigger()
+    wait_for(qtbot, window, RunState.FINISHED)
+    assert window._execution.status.time == 1.0
+
+
+def test_endless_setting_applies_to_the_next_file(window, qtbot, tmp_path):
+    window.endless_box.click()  # 還沒有開啟模型也可以選擇
+    assert window.state_label.text() == "尚未開啟模型"
+    path = save(tmp_path / "a.lcmodel", ramp)
+    before = path.read_bytes()
+    window.open_file(path)
+    unlimited(window)
+    window.run_action.trigger()
+    qtbot.waitUntil(lambda: window._execution.status.time > 1.5, timeout=WAIT)
+    window.stop_action.trigger()
+    wait_for(qtbot, window, RunState.STOPPED)
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("path", sorted(EXAMPLES.glob("*.lcmodel")), ids=lambda p: p.stem)
 def test_examples_run_to_the_same_result_as_without_gui(window, qtbot, path):
     from labcontrol.apps.checking import prepare

@@ -7,6 +7,7 @@ import random
 import numpy as np
 import pytest
 
+from labcontrol import __version__
 from labcontrol.apps import panelfile
 from labcontrol.apps.binding import ParamBinding, SignalBinding, SignalsBinding
 from labcontrol.apps.layout import ARRANGEMENTS, Rect, arrange
@@ -54,7 +55,7 @@ EXAMPLE = PanelFile(
 TEXT = """{
   "format": "labcontrol-panel",
   "format_version": 2,
-  "app_version": "0.1.0",
+  "app_version": "@VERSION@",
   "blocks": {
     "b1": "目標",
     "b10": "轉速",
@@ -120,7 +121,7 @@ TEXT = """{
     }
   ]
 }
-"""
+""".replace("@VERSION@", __version__)
 
 
 def test_the_text_is_fixed_and_restores_everything(tmp_path):

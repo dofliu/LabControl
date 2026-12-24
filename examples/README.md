@@ -7,7 +7,14 @@ labcontrol check examples/dc_motor_speed.lcmodel
 labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 ```
 
-`run` 會在 `輸出` 資料夾產生 CSV，可以用 Excel 畫圖。也可以用 `labcontrol gui 模型檔` 在圖形介面執行，目前只顯示各訊號的目前值，還沒有波形圖。
+`run` 會在 `輸出` 資料夾產生 CSV，可以用 Excel 畫圖。也可以用 `labcontrol gui 模型檔` 在圖形介面執行並觀看波形。
+
+質量－彈簧－阻尼與直流馬達各附一個同名的面板檔（`.lcpanel`），開啟模型時會自動載入：
+
+1. 執行 `labcontrol gui examples/mass_spring_damper.lcmodel`，切換到「操作面板」。
+2. 勾選工具列的「持續執行」。範例只有幾秒，不勾選時很快就結束。
+3. 馬達的反應很快，倍速改選 0.1 倍；質量－彈簧－阻尼使用 1 倍。
+4. 按「執行」後拖動滑桿，波形、儀表與動畫會跟著改變。波形圖的時間視窗可改為「最近」一段時間。
 
 > 所有參數都是為了示範而假設的整數值，不是特定產品的規格，也沒有和實體比對。
 
@@ -23,7 +30,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 
 `m a = F − c v − k x`。質量 1 kg、阻尼 2 N·s/m、彈簧 100 N/m，0.5 s 時施加 10 N。位移最大 0.173 m，最後停在 0.1 m。
 
-要觀察頻率響應時，把「步階力」的 `final_value` 改成 0，再把「正弦力」的 `amplitude` 改成 1，並調整 `frequency`。共振約在 1.6 Hz。
+要觀察頻率響應時，把「步階力」的 `final_value` 改成 0，再把「正弦力」的 `amplitude` 改成 1，並調整 `frequency`；面板上有這三個滑桿。共振約在 1.6 Hz。
 
 ## 直流馬達速度控制 `dc_motor_speed.lcmodel`
 
@@ -69,4 +76,4 @@ clamping：加上負載前的最高轉速 200.0 rad/s
 
 ## 驗證
 
-`tests/test_examples.py` 把每個範例和解析解、矩陣指數精確解或 python-control 比對，結果見 [M1 驗收報告](../docs/reports/M1.md)。
+`tests/test_examples.py` 把每個範例和解析解、矩陣指數精確解或 python-control 比對，結果見 [M1 驗收報告](../docs/reports/M1.md)。`tests/test_example_panels.py` 在執行中拖動面板的滑桿，再和精確解比對，結果見 [M2 驗收報告](../docs/reports/M2.md)。

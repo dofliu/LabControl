@@ -128,7 +128,7 @@ class Execution:
         speed: float | None = 1.0,
     ) -> None:
         self.simulation = simulation
-        self._last = None if stop_time is None else simulation.steps_until(stop_time)
+        self._last = self._steps_until(stop_time)
         self._pacer = Pacer(_checked_speed(speed))
         # 以下資料都在取得這個鎖之後才能讀寫；計算時不持有鎖，因此讀取狀態不會被計算拖住。
         self._changed = threading.Condition()
@@ -250,6 +250,19 @@ class Execution:
             self._pacer.speed = speed
             self._pacer.restart()
             self._changed.notify_all()
+
+    def set_stop_time(self, stop_time: str | float | Fraction | None) -> None:
+        """改變結束時間；None 表示一直執行到停止為止。
+
+        執行中也可以改變。目前時刻已到達或超過新的結束時間時，這一步算完後就完成。
+        """
+        last = self._steps_until(stop_time)
+        with self._changed:
+            self._last = last
+            self._changed.notify_all()
+
+    def _steps_until(self, stop_time: str | float | Fraction | None) -> int | None:
+        return None if stop_time is None else self.simulation.steps_until(stop_time)
 
     def stop(self, timeout: float | None = None) -> bool:
         """停止並等待執行緒結束；回傳是否已結束。

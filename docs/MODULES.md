@@ -46,7 +46,7 @@
 
 ## 面板元件
 
-在主視窗的「操作面板」加入，可綁定模型的參數與訊號（`test_binding.py`、`test_panel.py`、`test_item_dialog.py`、`test_panel_view.py`），並可修改、複製、調整位置與大小及復原（`test_layout.py`、`test_panel_editor.py`）。面板可存成 `.lcpanel` 檔（`test_panelfile.py`、`test_panel_files.py`）。操作方式見[使用說明](USER_GUIDE.md#操作面板)。
+在主視窗的「操作面板」加入，可綁定模型的參數與訊號（`test_binding.py`、`test_panel.py`、`test_item_dialog.py`、`test_panel_view.py`），並可修改、複製、調整位置與大小及復原（`test_layout.py`、`test_panel_editor.py`）。面板可存成 `.lcpanel` 檔（`test_panelfile.py`、`test_panel_files.py`）。兩個範例附有面板（`test_example_panels.py`）。操作方式見[使用說明](USER_GUIDE.md#操作面板)。
 
 | 名稱 | 狀態 | 測試 | 工作項目 |
 |---|---|---|---|

@@ -11,6 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QLabel,
@@ -133,6 +134,10 @@ class MainWindow(QMainWindow):
         self.speed_box.setToolTip("1 倍與實際時間相同；不影響計算結果")
         self.speed_box.currentIndexChanged.connect(self._change_speed)
         bar.addWidget(self.speed_box)
+        self.endless_box = QCheckBox("持續執行")
+        self.endless_box.setToolTip("到達結束時間後不停止，直到按「停止」；不會寫回模型檔")
+        self.endless_box.toggled.connect(self._change_stop_time)
+        bar.addWidget(self.endless_box)
 
     def _build_central(self) -> None:
         welcome = QLabel(
@@ -462,7 +467,7 @@ class MainWindow(QMainWindow):
         settings = self._opened.settings
         try:
             simulation = prepare(self._opened.model, settings)
-            self._execution = Execution(simulation, settings.stop_time)
+            self._execution = Execution(simulation, self._stop_time)
         except LabControlError as error:
             self._show_error("無法執行", error)
             return
@@ -484,6 +489,16 @@ class MainWindow(QMainWindow):
     def _change_speed(self) -> None:
         if self._execution is not None:
             self._execution.set_speed(self.speed_box.currentData())
+
+    @property
+    def _stop_time(self) -> str | None:
+        """結束時間（秒）；None 表示持續執行。"""
+        return None if self.endless_box.isChecked() else self._opened.settings.stop_time
+
+    def _change_stop_time(self) -> None:
+        if self._execution is not None:
+            self._execution.set_stop_time(self._stop_time)
+            self._refresh()
 
     # --- 更新畫面 ---
 
@@ -527,8 +542,10 @@ class MainWindow(QMainWindow):
             speed = "" if status.actual_speed is None else f"實際 {status.actual_speed:.3g} 倍"
             if status.behind:
                 speed += "，計算追不上設定的倍速"
-            stop_time = self._opened.settings.stop_time
-            texts = (state, f"時間 {status.time:.{self._decimals}f} / {stop_time} 秒", speed)
+            time = f"時間 {status.time:.{self._decimals}f}"
+            stop_time = self._stop_time
+            time += " 秒，持續執行" if stop_time is None else f" / {stop_time} 秒"
+            texts = (state, time, speed)
         labels = (self.state_label, self.time_label, self.speed_label)
         for label, text in zip(labels, texts, strict=True):
             label.setText(text)
