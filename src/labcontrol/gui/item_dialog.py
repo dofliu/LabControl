@@ -263,11 +263,8 @@ class ItemDialog(QDialog):
     def _targets(self) -> dict[str, tuple[str, list[tuple[str, str]]]]:
         """目前的元件可以使用的「模組識別碼 → 模組名稱與各參數或輸出的顯示文字、名稱」。"""
         targets: dict[str, tuple[str, list[tuple[str, str]]]] = {}
-        for (
-            path,
-            name,
-            node,
-        ) in self._model.walk():  # 依加入模型的順序；計畫的順序是計算順序，不好找
+        # 依加入模型的順序；計畫的順序是計算順序，不好找。
+        for path, name, node in self._model.walk():
             if is_structure(node.block):  # 展開後不存在，沒有參數與訊號可用
                 continue
             block = self._execution.simulation.block(path)
