@@ -1,0 +1,13 @@
+[
+  {"name": "HELLO", "type": 1, "session": 0, "sequence": 305419896, "payload": "", "wire": "000301010101010978563412c54f1a9500"},
+  {"name": "WELCOME", "type": 129, "session": 2864434397, "sequence": 305419896, "payload": "10 03 556e6f 05 312e302e30", "wire": "001a0181ddccbbaa785634121003556e6f05312e302e303f8612d300"},
+  {"name": "DESCRIBE 0", "type": 2, "session": 2864434397, "sequence": 1, "payload": "00", "wire": "00080102ddccbbaa0101010105654a28c100"},
+  {"name": "DESCRIBE 0 的回應：AI0，0 到 5 V", "type": 130, "session": 2864434397, "sequence": 1, "payload": "00 00 00000000 0000a040 03 414930 01 56 03 414930", "wire": "00080182ddccbbaa010101010101010101010111a0400341493001560341493040f96dd400"},
+  {"name": "SETUP：看門狗 500 ms，選用 0 與 4", "type": 3, "session": 2864434397, "sequence": 2, "payload": "f401 00 00000000 04 00000000", "wire": "00080103ddccbbaa02010103f40101010101020401010105eae02e8900"},
+  {"name": "SETUP 的回應", "type": 131, "session": 2864434397, "sequence": 2, "payload": "", "wire": "00080183ddccbbaa02010105fa05a62500"},
+  {"name": "READ 0、1", "type": 4, "session": 2864434397, "sequence": 3, "payload": "00 01", "wire": "00080104ddccbbaa030101010601ce09613d00"},
+  {"name": "READ 的回應：1.234567 s，2.5 與 1.0", "type": 132, "session": 2864434397, "sequence": 3, "payload": "87d6120000000000 00002040 0000803f", "wire": "00080184ddccbbaa0301010487d6120101010101010320400107803fa937210d00"},
+  {"name": "WRITE：4 = 2.5", "type": 5, "session": 2864434397, "sequence": 256, "payload": "04 00002040", "wire": "00070105ddccbbaa02010102040107204058f14b4900"},
+  {"name": "WRITE 的回應", "type": 133, "session": 2864434397, "sequence": 256, "payload": "", "wire": "00070185ddccbbaa02010105ccde77fd00"},
+  {"name": "REJECT：不認得目前的連線", "type": 255, "session": 7, "sequence": 9, "payload": "03", "wire": "000401ff0701010209010106033ae736bb00"}
+]

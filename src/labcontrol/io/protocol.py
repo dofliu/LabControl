@@ -1,0 +1,271 @@
+"""電腦與控制板之間的通訊協定：封包格式與各種訊息的內容，不含傳輸。
+
+規格見 ``docs/PROTOCOL.md``。韌體以 C++ 另外實作同一份規格，因此這裡的格式改變時，須同步修改
+文件、韌體與 ``tests/data/protocol/`` 的對照資料，並提高 ``VERSION``。
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+import zlib
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from enum import IntEnum
+
+import numpy as np
+
+from labcontrol.core.errors import SpecError
+from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
+
+VERSION = 1
+MAX_PAYLOAD = 128
+"""內容最多幾個位元組。整個封包因此小於 254，COBS 固定只增加一個位元組。"""
+
+_HEADER = struct.Struct("<BBII")
+_CHECK = struct.Struct("<I")
+_ITEM = struct.Struct("<Bf")
+_MAX_ENCODED = _HEADER.size + MAX_PAYLOAD + _CHECK.size + 1
+
+_KINDS = (ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.PWM)
+_DIRECTIONS = (Direction.INPUT, Direction.OUTPUT)
+
+
+class MessageType(IntEnum):
+    """要求的代碼小於 0x80；回應是要求加上 0x80。"""
+
+    HELLO = 0x01
+    DESCRIBE = 0x02
+    SETUP = 0x03
+    READ = 0x04
+    WRITE = 0x05
+    REJECT = 0xFF
+
+
+REPLY = 0x80
+
+
+class RejectCode(IntEnum):
+    VERSION = 1
+    TYPE = 2
+    SESSION = 3
+    PAYLOAD = 4
+    CHANNEL = 5
+    VALUE = 6
+    WATCHDOG = 7
+
+    @property
+    def label(self) -> str:
+        return {
+            1: "協定版本不同",
+            2: "不支援的要求",
+            3: "不認得目前的連線",
+            4: "內容的格式不符",
+            5: "通道不存在、沒有選用，或方向不符",
+            6: "數值超出範圍",
+            7: "看門狗已動作，輸出停在安全值",
+        }[self.value]
+
+
+class PayloadError(ValueError):
+    """封包正確，但內容不符合這種訊息的格式。"""
+
+
+@dataclass(frozen=True)
+class Frame:
+    """一個封包。``type`` 保留收到的整數，因為可能是不認得的代碼。"""
+
+    type: int
+    session: int
+    sequence: int
+    payload: bytes = b""
+    version: int = VERSION
+
+
+# 封包
+
+
+def encode(frame: Frame) -> bytes:
+    """轉成要送出的位元組，前後都有分隔的 0。"""
+    if len(frame.payload) > MAX_PAYLOAD:
+        raise PayloadError(f"內容有 {len(frame.payload)} 個位元組，最多 {MAX_PAYLOAD} 個")
+    body = _HEADER.pack(frame.version, frame.type, frame.session, frame.sequence) + frame.payload
+    return b"\0" + _stuff(body + _CHECK.pack(zlib.crc32(body))) + b"\0"
+
+
+class Decoder:
+    """由收到的位元組找出完整且正確的封包，可以任意分段輸入。
+
+    不正確的片段直接捨棄並計入 ``discarded``，不嘗試修復。
+    """
+
+    def __init__(self) -> None:
+        self.discarded = 0
+        self._buffer = bytearray()
+        self._overflow = False
+
+    def feed(self, data: bytes) -> list[Frame]:
+        frames = []
+        for byte in data:
+            if byte != 0:
+                if len(self._buffer) < _MAX_ENCODED:
+                    self._buffer.append(byte)
+                else:  # 不可能是封包，略過到下一個分隔
+                    self._overflow = True
+                continue
+            if self._buffer:
+                frame = None if self._overflow else _parse(bytes(self._buffer))
+                if frame is None:
+                    self.discarded += 1
+                else:
+                    frames.append(frame)
+            self._buffer.clear()
+            self._overflow = False
+        return frames
+
+
+def _parse(data: bytes) -> Frame | None:
+    body = _unstuff(data)
+    if body is None or len(body) < _HEADER.size + _CHECK.size:
+        return None
+    body, check = body[: -_CHECK.size], body[-_CHECK.size :]
+    if _CHECK.pack(zlib.crc32(body)) != check:
+        return None
+    version, kind, session, sequence = _HEADER.unpack_from(body)
+    return Frame(kind, session, sequence, body[_HEADER.size :], version)
+
+
+def _stuff(data: bytes) -> bytes:
+    """COBS：以到下一個 0 的距離取代 0。``data`` 須短於 254 個位元組。"""
+    return b"".join(bytes([len(part) + 1]) + part for part in data.split(b"\0"))
+
+
+def _unstuff(data: bytes) -> bytes | None:
+    parts = []
+    position = 0
+    while position < len(data):
+        end = position + data[position]
+        if end > len(data):
+            return None
+        parts.append(data[position + 1 : end])
+        position = end
+    return b"\0".join(parts)
+
+
+# 內容
+
+
+def single(value: float) -> float:
+    """協定的數值是單精度；換成能代表它的最短十進位數，例如 3.3 不會變成 3.29999995。
+
+    這個換算保持大小順序，因此讀值和範圍都換算後，仍不會超出範圍。
+    """
+    return float(str(np.float32(value)))
+
+
+@dataclass(frozen=True)
+class Welcome:
+    """裝置的基本資料。"""
+
+    channels: int
+    board: str
+    firmware: str
+
+    def pack(self) -> bytes:
+        return bytes([self.channels]) + _pack_text(self.board) + _pack_text(self.firmware)
+
+    @classmethod
+    def unpack(cls, payload: bytes) -> Welcome:
+        if not payload:
+            raise PayloadError("沒有內容")
+        return cls(payload[0], *_unpack_texts(payload[1:], 2))
+
+
+def pack_channel(channel: ChannelSpec) -> bytes:
+    """通道的規格；數位通道的上下限填 0 與 1。"""
+    digital = channel.kind is ChannelKind.DIGITAL
+    return struct.pack(
+        "<BBff",
+        _KINDS.index(channel.kind),
+        _DIRECTIONS.index(channel.direction),
+        0.0 if digital else channel.minimum,
+        1.0 if digital else channel.maximum,
+    ) + b"".join(_pack_text(text) for text in (channel.name, channel.unit or "", channel.pin))
+
+
+def unpack_channel(payload: bytes) -> ChannelSpec:
+    if len(payload) < 10:
+        raise PayloadError("通道的資料不完整")
+    kind, direction, minimum, maximum = struct.unpack_from("<BBff", payload)
+    name, unit, pin = _unpack_texts(payload[10:], 3)
+    if kind >= len(_KINDS) or direction >= len(_DIRECTIONS):
+        raise PayloadError("不認得通道的種類或方向")
+    limits = {}
+    if _KINDS[kind] is ChannelKind.ANALOG:
+        limits = {"minimum": single(minimum), "maximum": single(maximum), "unit": unit}
+    try:
+        return ChannelSpec(name, _KINDS[kind], _DIRECTIONS[direction], pin=pin, **limits)
+    except SpecError as error:
+        raise PayloadError(error.reason) from error
+
+
+def pack_items(values: Mapping[int, float]) -> bytes:
+    """通道編號與數值。"""
+    return b"".join(_ITEM.pack(index, value) for index, value in values.items())
+
+
+def unpack_items(payload: bytes) -> dict[int, float]:
+    if len(payload) % _ITEM.size:
+        raise PayloadError("通道與數值的長度不符")
+    items = list(_ITEM.iter_unpack(payload))
+    values = dict(items)
+    if len(values) != len(items):
+        raise PayloadError("通道重複")
+    return values
+
+
+def pack_setup(watchdog: int, channels: Mapping[int, float]) -> bytes:
+    """看門狗的毫秒數，以及選用的通道與安全值；輸入的安全值填 0。"""
+    return struct.pack("<H", watchdog) + pack_items(channels)
+
+
+def unpack_setup(payload: bytes) -> tuple[int, dict[int, float]]:
+    if len(payload) < 2:
+        raise PayloadError("沒有看門狗的時間")
+    return struct.unpack_from("<H", payload)[0], unpack_items(payload[2:])
+
+
+def pack_reading(microseconds: int, values: Iterable[float]) -> bytes:
+    """裝置的時間與讀值，順序和要求的通道相同。"""
+    return struct.pack("<Q", microseconds) + b"".join(struct.pack("<f", v) for v in values)
+
+
+def unpack_reading(payload: bytes, count: int) -> tuple[int, tuple[float, ...]]:
+    if len(payload) != 8 + 4 * count:
+        raise PayloadError("讀值的數量不符")
+    time, *values = struct.unpack(f"<Q{count}f", payload)
+    if not all(math.isfinite(value) for value in values):
+        raise PayloadError("讀值不是有限的數值")
+    return time, tuple(single(value) for value in values)
+
+
+def _pack_text(text: str) -> bytes:
+    data = text.encode()
+    if len(data) > 255:
+        raise PayloadError("文字太長")
+    return bytes([len(data)]) + data
+
+
+def _unpack_texts(data: bytes, count: int) -> list[str]:
+    texts = []
+    for _ in range(count):
+        if not data or len(data) < 1 + data[0]:
+            raise PayloadError("文字不完整")
+        try:
+            texts.append(data[1 : 1 + data[0]].decode())
+        except UnicodeDecodeError as error:
+            raise PayloadError("文字不是 UTF-8") from error
+        data = data[1 + data[0] :]
+    if data:
+        raise PayloadError("內容太長")
+    return texts
