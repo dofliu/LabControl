@@ -1,0 +1,485 @@
+"""硬體抽象層：通道的規格，以及所有驅動共用的連線、讀取、寫入與關閉。
+
+驅動繼承 ``Device`` 並實作四個底線開頭的方法；狀態、數值檢查與錯誤的說明由基底類別負責，
+因此每個驅動的行為一致。這一層只擋下裝置做不到的命令；是否允許輸出、使用者設定的上下限
+與安全值屬於安全管理，模組與介面不可直接呼叫這裡的 ``write``。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import math
+import re
+import threading
+from abc import ABC, abstractmethod
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import date
+from enum import Enum
+from numbers import Real
+from types import MappingProxyType, TracebackType
+from typing import Any, ClassVar, Self
+
+import numpy as np
+
+from labcontrol.core.errors import LabControlError, SpecError
+from labcontrol.core.units import is_si
+
+
+class DeviceError(LabControlError):
+    """裝置的錯誤；``device`` 與 ``channel`` 指出是哪個裝置的哪個通道。"""
+
+    def __init__(
+        self, reason: str, *, fix: str, device: str | None = None, channel: str | None = None
+    ) -> None:
+        super().__init__(reason, fix=fix)
+        self.device = device
+        self.channel = channel
+
+    def __str__(self) -> str:
+        parts = []
+        if self.device is not None:
+            parts.append(f"裝置「{self.device}」")
+        if self.channel is not None:
+            parts.append(f"通道「{self.channel}」")
+        where = "的".join(parts)
+        return f"{where}{'：' if where else ''}{self.reason}\n修正方式：{self.fix}"
+
+
+class DeviceStateError(DeviceError):
+    """在目前的連線狀態不能做這個動作，例如沒有連線就讀取，或重複關閉。"""
+
+
+class DeviceTimeoutError(DeviceError):
+    """裝置沒有在時限內回應。連線仍保留，可以再試。"""
+
+
+class DeviceLostError(DeviceError):
+    """連線中斷。須先關閉，再重新連線。"""
+
+
+class DeviceDataError(DeviceError):
+    """裝置傳回的資料不完整或不合規格，不可使用。"""
+
+
+class ChannelError(DeviceError):
+    """選錯通道，或寫入通道不接受的值。"""
+
+
+class Direction(Enum):
+    """以電腦的角度區分：輸入是讀取，輸出是寫入。"""
+
+    INPUT = "input"
+    OUTPUT = "output"
+
+    @property
+    def label(self) -> str:
+        return "輸入" if self is Direction.INPUT else "輸出"
+
+
+class ChannelKind(Enum):
+    ANALOG = "analog"
+    DIGITAL = "digital"
+    PWM = "pwm"
+
+    @property
+    def label(self) -> str:
+        return {"analog": "類比", "digital": "數位", "pwm": "PWM"}[self.value]
+
+
+@dataclass(frozen=True)
+class ChannelSpec:
+    """裝置的一個通道。
+
+    類比通道須有範圍與 SI 單位；數位通道的值是布林；PWM 只能輸出，值是 0 到 1 的占空比。
+    同一支腳位可以有多種用途時，各列成一個通道並填相同的 ``pin``，一次只能選用其中一個；
+    省略 ``pin`` 時，腳位就是通道名稱。
+    """
+
+    name: str
+    kind: ChannelKind
+    direction: Direction
+    minimum: float | None = None
+    maximum: float | None = None
+    unit: str | None = None
+    pin: str = ""
+
+    def __post_init__(self) -> None:
+        def require(condition: bool, reason: str, fix: str) -> None:
+            if not condition:
+                raise SpecError(f"通道「{self.name}」{reason}", fix=fix)
+
+        require(
+            isinstance(self.name, str)
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", self.name) is not None,
+            "的名稱不合規定",
+            "以英文字母開頭，只含英文字母、數字與底線",
+        )
+        require(
+            isinstance(self.kind, ChannelKind) and isinstance(self.direction, Direction),
+            "的種類或方向型別不符",
+            "使用 ChannelKind 與 Direction",
+        )
+        limits = (self.minimum, self.maximum)
+        if self.kind is ChannelKind.ANALOG:
+            require(
+                all(is_number(x) and math.isfinite(x) for x in limits)
+                and self.minimum < self.maximum,
+                "的範圍不合規定",
+                "填入 minimum 與 maximum，且 minimum 小於 maximum",
+            )
+            require(
+                isinstance(self.unit, str) and bool(self.unit.strip()),
+                "沒有單位",
+                "填入 SI 單位，例如 V",
+            )
+        else:
+            require(
+                limits == (None, None) and self.unit is None,
+                "不能設定範圍或單位",
+                "移除 minimum、maximum 與 unit；數位的值是布林，PWM 固定為 0 到 1",
+            )
+        if self.kind is ChannelKind.PWM:
+            require(self.direction is Direction.OUTPUT, "是 PWM，不能當作輸入", "改為輸出")
+            object.__setattr__(self, "minimum", 0.0)
+            object.__setattr__(self, "maximum", 1.0)
+            object.__setattr__(self, "unit", "1")
+        if not self.pin:
+            object.__setattr__(self, "pin", self.name)
+
+    @property
+    def label(self) -> str:
+        """種類與方向，例如「類比輸入」。"""
+        return f"{self.kind.label}{self.direction.label}"
+
+    def check_units(self) -> None:
+        """確認單位是 SI。會載入 pint，因此只在註冊驅動與測試時呼叫。"""
+        if self.unit is not None and not is_si(self.unit):
+            raise SpecError(
+                f"通道「{self.name}」的單位「{self.unit}」不是 SI 單位",
+                fix="改用 SI 單位，由驅動換算數值",
+            )
+
+    def problem(self, value: Any) -> tuple[str, str] | None:
+        """這個值不能用於此通道時，回傳原因與修正方式。"""
+        if self.kind is ChannelKind.DIGITAL:
+            if isinstance(value, (bool, np.bool_)):
+                return None
+            return f"需要布林值，收到「{value!r}」", "使用 True 或 False"
+        if not is_number(value):
+            return f"需要一個數值，收到「{value!r}」", "使用單一數值"
+        if not math.isfinite(value):
+            return f"的值是 {float(value)}，不是有限的數值", "先找出計算發散或除以零的原因"
+        if not self.minimum <= value <= self.maximum:
+            unit = "" if self.unit == "1" else f" {self.unit}"
+            return (
+                f"的值 {float(value):g}{unit} 超出範圍",
+                f"使用 {self.minimum:g} 到 {self.maximum:g}{unit}",
+            )
+        return None
+
+    def convert(self, value: Any) -> float | bool:
+        """把檢查過的值轉成 Python 的標準型別。"""
+        return bool(value) if self.kind is ChannelKind.DIGITAL else float(value)
+
+
+def is_number(value: object) -> bool:
+    """單一的實數，不含布林；可能是 NaN 或無限大。"""
+    return isinstance(value, Real) and not isinstance(value, bool)
+
+
+class DeviceState(Enum):
+    CLOSED = "closed"
+    OPEN = "open"
+    LOST = "lost"
+
+    @property
+    def label(self) -> str:
+        return {"closed": "未連線", "open": "已連線", "lost": "連線中斷"}[self.value]
+
+
+@dataclass(frozen=True)
+class Reading:
+    """一次讀取的結果。``time`` 是裝置端的時間（秒），裝置沒有提供時為 None。"""
+
+    values: Mapping[str, float | bool]
+    time: float | None = None
+
+
+@dataclass(frozen=True)
+class Verification:
+    """驅動通過實機測試的紀錄，依據是 ``docs/hw_tests/`` 的結果檔。"""
+
+    day: date
+    model: str
+    tester: str
+
+
+class Device(ABC):
+    """一個裝置。驅動實作 ``_open``、``_read``、``_write`` 與 ``_close``。
+
+    驅動的規則：
+
+    - ``_open`` 不可改變輸出；失敗時基底類別會呼叫 ``_close``，因此 ``_close`` 必須能處理
+      只完成一半的連線。
+    - 等待不可超過 ``self.timeout`` 秒。逾時丟出 ``TimeoutError``，連線中斷丟出其他
+      ``OSError``，由基底類別換成有說明的錯誤；也可以直接丟出 ``DeviceError``。
+    - 其他例外視為驅動的缺陷，原樣丟出，並把狀態改為連線中斷，因為無法確定裝置的情形。
+
+    同一時間只有一個執行緒能使用裝置，另一個執行緒最多等待進行中的動作完成。
+    """
+
+    simulated: ClassVar[bool] = False
+    verification: ClassVar[Verification | None] = None
+
+    def __init__(self, name: str, channels: Iterable[ChannelSpec], *, timeout: float = 1.0) -> None:
+        if not isinstance(name, str) or not name.strip():
+            raise SpecError("裝置沒有名稱", fix="填入 name")
+        if not (is_number(timeout) and math.isfinite(timeout) and timeout > 0):
+            raise DeviceError(
+                f"逾時時間「{timeout}」不合規定", fix="使用大於 0 的秒數", device=name
+            )
+        self.name = name
+        self.timeout = float(timeout)
+        self.channels = tuple(channels)
+        repeated = [n for n, count in Counter(c.name for c in self.channels).items() if count > 1]
+        if repeated:
+            raise SpecError(
+                f"裝置「{name}」的通道名稱重複：{'、'.join(repeated)}", fix="使用不同的名稱"
+            )
+        self._available = {channel.name: channel for channel in self.channels}
+        self._selected: dict[str, ChannelSpec] = {}
+        self._state = DeviceState.CLOSED
+        self._lock = threading.RLock()
+
+    # 驅動實作的方法
+
+    @abstractmethod
+    def _open(self, channels: tuple[ChannelSpec, ...]) -> None:
+        """建立連線並設定選用的通道。"""
+
+    @abstractmethod
+    def _read(self, channels: tuple[ChannelSpec, ...]) -> Reading:
+        """讀取這些輸入通道，數值使用通道的單位。"""
+
+    @abstractmethod
+    def _write(self, values: Mapping[str, float | bool]) -> None:
+        """一次送出這些輸出通道的值，並確認裝置收到。"""
+
+    @abstractmethod
+    def _close(self) -> None:
+        """釋放資源。"""
+
+    # 使用者呼叫的方法
+
+    @property
+    def state(self) -> DeviceState:
+        return self._state
+
+    @property
+    def selected(self) -> tuple[ChannelSpec, ...]:
+        """目前連線所選用的通道。"""
+        return tuple(self._selected.values())
+
+    @property
+    def verification_label(self) -> str:
+        """介面與文件標示的驗證情形。"""
+        if self.simulated:
+            return "模擬裝置"
+        if self.verification is None:
+            return "尚未實機驗證"
+        v = self.verification
+        return f"已實機驗證（{v.day.isoformat()}，{v.model}，{v.tester}）"
+
+    def connect(self, *names: str) -> Self:
+        """連線並選用這些通道；沒有選用的通道不能讀寫。"""
+        with self._lock:
+            if self._state is not DeviceState.CLOSED:
+                lost = self._state is DeviceState.LOST
+                raise self._error(
+                    DeviceStateError,
+                    "先前的連線已中斷，但還沒有關閉" if lost else "已經連線",
+                    "先關閉再重新連線",
+                )
+            chosen = {name: self._find(name, self._available) for name in names}
+            self._check_pins(chosen.values())
+            try:
+                self._run(lambda: self._open(tuple(chosen.values())), "連線")
+            except BaseException:
+                # 連線失敗的原因比清理時的錯誤重要。
+                with contextlib.suppress(Exception):
+                    self._close()
+                self._state = DeviceState.CLOSED
+                raise
+            self._selected = chosen
+            self._state = DeviceState.OPEN
+            return self
+
+    def read(self, *names: str) -> Reading:
+        """讀取輸入通道；省略名稱時讀取所有選用的輸入。"""
+        with self._lock:
+            self._require_open("讀取")
+            if names:
+                channels = tuple(
+                    self._pick(name, Direction.INPUT) for name in dict.fromkeys(names)
+                )
+            else:
+                channels = tuple(c for c in self.selected if c.direction is Direction.INPUT)
+            reading = self._run(lambda: self._read(channels), "讀取")
+            return self._checked(reading, channels)
+
+    def write(self, values: Mapping[str, float | bool]) -> None:
+        """寫入輸出通道。任何一個值不合規定時，全部不送出。
+
+        發生逾時的時候，無法得知裝置是否已經套用。
+        """
+        with self._lock:
+            self._require_open("寫入")
+            accepted = {}
+            for name, value in values.items():
+                channel = self._pick(name, Direction.OUTPUT)
+                problem = channel.problem(value)
+                if problem is not None:
+                    raise self._error(ChannelError, *problem, channel=name)
+                accepted[name] = channel.convert(value)
+            if accepted:
+                self._run(lambda: self._write(MappingProxyType(accepted)), "寫入")
+
+    def close(self) -> None:
+        """關閉連線。無論是否成功，之後都視為未連線。
+
+        不會改變輸出；關閉前送出安全值是安全管理的工作。
+        """
+        with self._lock:
+            if self._state is DeviceState.CLOSED:
+                raise self._error(
+                    DeviceStateError, "沒有連線，不能關閉", "只在連線後關閉一次"
+                )
+            lost = self._state is DeviceState.LOST
+            try:
+                self._run(self._close, "關閉")
+            except DeviceError:
+                if not lost:  # 已經中斷的連線，關閉時出錯是預期中的事
+                    raise
+            finally:
+                self._state = DeviceState.CLOSED
+                self._selected = {}
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        with self._lock:
+            if self._state is DeviceState.CLOSED:
+                return
+            try:
+                self.close()
+            except DeviceError as problem:
+                if error is None:
+                    raise
+                error.add_note(str(problem))  # 不蓋掉原本的錯誤
+
+    # 內部
+
+    def _error(
+        self, kind: type[DeviceError], reason: str, fix: str, channel: str | None = None
+    ) -> DeviceError:
+        return kind(reason, fix=fix, device=self.name, channel=channel)
+
+    def _run(self, action: Callable[[], Any], what: str) -> Any:
+        """執行驅動的方法，把例外換成有說明的錯誤並更新狀態。"""
+        try:
+            return action()
+        except DeviceError as error:
+            if error.device is None:
+                error.device = self.name
+            if isinstance(error, DeviceLostError):
+                self._state = DeviceState.LOST
+            raise
+        except TimeoutError as error:
+            raise self._error(
+                DeviceTimeoutError,
+                f"{what}時，{self.timeout:g} 秒內沒有回應",
+                "確認裝置已通電並接好；仍發生時加長逾時時間",
+            ) from error
+        except OSError as error:
+            self._state = DeviceState.LOST
+            detail = f"（{error}）" if str(error) else ""
+            raise self._error(
+                DeviceLostError,
+                f"{what}時連線中斷{detail}",
+                "檢查接線與電源，關閉後再重新連線",
+            ) from error
+        except BaseException:
+            self._state = DeviceState.LOST
+            raise
+
+    def _require_open(self, what: str) -> None:
+        if self._state is DeviceState.LOST:
+            raise self._error(
+                DeviceStateError, f"連線已中斷，不能{what}", "檢查接線與電源，關閉後再重新連線"
+            )
+        if self._state is DeviceState.CLOSED:
+            raise self._error(DeviceStateError, f"沒有連線，不能{what}", "先連線")
+
+    def _find(self, name: str, channels: Mapping[str, ChannelSpec]) -> ChannelSpec:
+        try:
+            return channels[name]
+        except KeyError:
+            raise self._error(
+                ChannelError,
+                f"沒有通道「{name}」",
+                f"改用其中一個：{'、'.join(channels) or '（沒有通道）'}",
+            ) from None
+
+    def _pick(self, name: str, direction: Direction) -> ChannelSpec:
+        channel = self._find(name, self._available)
+        if name not in self._selected:
+            raise self._error(ChannelError, "沒有選用", "連線時一併選用這個通道", channel=name)
+        if channel.direction is not direction:
+            verb = "讀取" if direction is Direction.INPUT else "寫入"
+            raise self._error(
+                ChannelError,
+                f"是{channel.label}，不能{verb}",
+                f"改用{direction.label}通道",
+                channel=name,
+            )
+        return channel
+
+    def _check_pins(self, channels: Iterable[ChannelSpec]) -> None:
+        owners: dict[str, ChannelSpec] = {}
+        for channel in channels:
+            other = owners.setdefault(channel.pin, channel)
+            if other is not channel:
+                raise self._error(
+                    ChannelError,
+                    f"和通道「{other.name}」使用同一支腳位「{channel.pin}」",
+                    "只選用其中一個，或改接其他腳位",
+                    channel=channel.name,
+                )
+
+    def _checked(self, reading: Reading, channels: tuple[ChannelSpec, ...]) -> Reading:
+        fix = "檢查接線是否受到干擾；持續發生時回報驅動的問題"
+        values = {}
+        for channel in channels:
+            if channel.name not in reading.values:
+                raise self._error(DeviceDataError, "沒有傳回資料", fix, channel=channel.name)
+            value = reading.values[channel.name]
+            problem = channel.problem(value)
+            if problem is not None:
+                raise self._error(
+                    DeviceDataError, f"傳回的資料{problem[0]}", fix, channel=channel.name
+                )
+            values[channel.name] = channel.convert(value)
+        time = reading.time
+        if time is not None:
+            if not (is_number(time) and math.isfinite(time)):
+                raise self._error(DeviceDataError, f"傳回的時間「{time}」不是有限的數值", fix)
+            time = float(time)
+        return Reading(MappingProxyType(values), time)
