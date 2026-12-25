@@ -78,7 +78,7 @@ def test_panel_loads_with_the_model_without_problems(window, path):
     window.open_file(path.with_suffix(".lcmodel"))
     items = window.panel.panel.items
     assert items and all(item.linked for item in items)
-    assert "沒有發現問題" in window.messages.toPlainText()
+    assert "沒有發現問題" in window.messages.text
     # 元件下方的說明只有範圍，沒有單位或超出範圍等問題。
     assert {item.note.full for item in items} == {""}
     for item in items:

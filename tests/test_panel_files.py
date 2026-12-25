@@ -87,7 +87,7 @@ def test_a_saved_panel_returns_with_the_model(open_window, model, qtbot):
     panel = second.panel.panel
     assert panel.contents == contents and not panel.modified and not panel.can_undo
     assert [item.linked for item in panel.items] == [True] * 4
-    assert "沒有發現問題" in second.messages.toPlainText()
+    assert "沒有發現問題" in second.messages.text
     panel.items[0].item.changed.emit(4.0)  # 元件確實連到參數
     assert second._execution.params("b1")["value"] == 4.0
     second.step_action.trigger()
@@ -232,7 +232,7 @@ def test_a_damaged_panel_does_not_block_the_model(open_window, model, tmp_path):
     path = model.with_suffix(".lcpanel")
     path.write_text("{", "utf-8")
     window = open_window(model)
-    text = window.messages.toPlainText()
+    text = window.messages.text
     assert "沒有載入面板檔「a.lcpanel」" in text and "修正方式" in text
     assert window.run_action.isEnabled() and window.panel.panel.items == []
     assert window._panel_path is None and path.read_text("utf-8") == "{"
@@ -242,7 +242,7 @@ def test_a_damaged_panel_does_not_block_the_model(open_window, model, tmp_path):
     other._write_panel(path)
     assert window.open_file(model)
     assert len(window.panel.panel.items) == 4
-    assert "沒有發現問題" in window.messages.toPlainText()
+    assert "沒有發現問題" in window.messages.text
 
 
 @pytest.mark.parametrize(
@@ -306,12 +306,12 @@ def test_blocks_that_changed_are_pointed_out(open_window, model):
     save(model, swapped)
     for shown in (open_window(model), window):
         assert shown.open_file(model)  # 重新開啟時保留元件，也要指出
-        text = shown.messages.toPlainText()
+        text = shown.messages.text
         assert "面板綁定的模組「常數」現在是「別的常數」" in text and "現在是「積分」" not in text
         assert not shown.panel.panel.modified
         assert shown._write_panel(model.with_suffix(".lcpanel"))  # 使用者確認後存檔
         shown.open_file(model)
-        assert "現在是" not in shown.messages.toPlainText()
+        assert "現在是" not in shown.messages.text
         save(model, ramp)
         shown.open_file(model)
         shown._write_panel(model.with_suffix(".lcpanel"))
@@ -407,11 +407,11 @@ def test_opening_a_panel_updates_the_screen(open_window, model, answers, errors,
     assert window.open_panel(path)
     assert window.tabs.currentWidget() is window.panel
     assert window.panel._body.currentIndex() == 1 and window.panel.edit_button.isEnabled()
-    assert "「舊名」現在是「常數」" in window.messages.toPlainText()
+    assert "「舊名」現在是「常數」" in window.messages.text
     window._write_panel(path)  # 存檔後視為已確認
     assert window._panel_notices == ()
     window.open_file(model)
-    assert "舊名" not in window.messages.toPlainText()
+    assert "舊名" not in window.messages.text
     # 檔案有問題時不必先問是否儲存目前的面板。
     window.panel.panel.remove(window.panel.panel.items[0])
     path.write_text("{", "utf-8")

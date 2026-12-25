@@ -70,6 +70,19 @@ class Levels:
         return model
 
 
+def common_level(paths: Collection[str]) -> tuple[Path, list[str]]:
+    """能同時看見 ``paths`` 全部模組的最深一層，以及它們在這一層的識別碼。
+
+    在更深處的模組以包含它的子系統代表。``paths`` 不可是空的。
+    """
+    split = [tuple(path.split(SEPARATOR)) for path in paths]
+    level = split[0][:-1]
+    for path in split:
+        while path[:-1][: len(level)] != level:
+            level = level[:-1]
+    return level, list(dict.fromkeys(path[len(level)] for path in split))
+
+
 def can_enter(model: Model, block_id: str) -> bool:
     node = model.node(block_id)
     return node.inner is not None and node.problem is None

@@ -145,7 +145,7 @@ def test_examples_run_to_the_same_result_as_without_gui(window, qtbot, path):
 
     assert window.open_file(path)
     assert path.name in window.windowTitle()
-    assert "沒有發現問題" in window.messages.toPlainText()
+    assert "沒有發現問題" in window.messages.text
     assert enabled(window) == {"open", "run", "step"}
     unlimited(window)
     window.run_action.trigger()
@@ -199,8 +199,8 @@ def test_model_with_errors_can_be_opened_but_not_run(window, tmp_path):
     path = save(tmp_path / "a.lcmodel", lambda m: m.add("labcontrol.math.gain", "<b>放大</b>"))
     assert window.open_file(path)
     assert enabled(window) == {"open"}
-    assert "模組「<b>放大</b>」" in window.messages.toPlainText()
-    assert "[錯誤]" in window.messages.toPlainText()
+    assert "模組「<b>放大</b>」" in window.messages.text
+    assert "[錯誤]" in window.messages.text
     assert window.state_label.text() == "模型有錯誤"
     window.run_model()
     assert window._execution is None
@@ -235,7 +235,7 @@ def test_upgraded_file_is_mentioned(window, tmp_path, monkeypatch):
 
     monkeypatch.setattr(main_window, "load_model", load)
     window.open_file(save(tmp_path / "a.lcmodel", ramp))
-    assert "[提示] 檔案是第 1 版格式" in window.messages.toPlainText()
+    assert "[提示] 檔案是第 1 版格式" in window.messages.text
 
 
 # --- 執行控制 ---
@@ -313,13 +313,13 @@ def test_error_during_execution_is_shown_and_cleared_on_restart(window, qtbot, t
     unlimited(window)
     window.run_action.trigger()
     wait_for(qtbot, window, RunState.FAILED)
-    text = window.messages.toPlainText()
+    text = window.messages.text
     assert "模組「自訂」" in text
     assert "第 2 行" in text
     assert enabled(window) == {"open", "run", "step"}
     window.step_action.trigger()
     wait_for(qtbot, window, RunState.PAUSED)
-    assert "第 2 行" not in window.messages.toPlainText()
+    assert "第 2 行" not in window.messages.text
 
 
 def test_unexpected_error_is_not_hidden(window, qtbot, tmp_path, monkeypatch, capsys):
@@ -333,7 +333,7 @@ def test_unexpected_error_is_not_hidden(window, qtbot, tmp_path, monkeypatch, ca
     monkeypatch.setattr(window._execution.simulation, "advance", fail)
     window.step_action.trigger()
     wait_for(qtbot, window, RunState.FAILED)
-    assert "RuntimeError：測試用的缺陷" in window.messages.toPlainText()
+    assert "RuntimeError：測試用的缺陷" in window.messages.text
     assert "Traceback" in capsys.readouterr().err
 
 
@@ -360,7 +360,7 @@ def test_incomplete_recording_is_reported(window, qtbot, tmp_path):
     with pytest.warns():
         window.run_action.trigger()
         wait_for(qtbot, window, RunState.FINISHED)
-    assert "[警告]" in window.messages.toPlainText()
+    assert "[警告]" in window.messages.text
 
 
 # --- 自訂程式碼 ---
@@ -373,7 +373,7 @@ def marking(path):
 def test_custom_code_never_runs_without_consent(window, qtbot, tmp_path, monkeypatch):
     marker = tmp_path / "ran"
     window.open_file(save(tmp_path / "a.lcmodel", custom(marking(marker))))
-    assert "同意後才會執行" in window.messages.toPlainText()
+    assert "同意後才會執行" in window.messages.text
     shown = []
 
     def answer(result):

@@ -6,22 +6,44 @@ import re
 from dataclasses import dataclass
 
 from labcontrol.core.errors import LabControlError, visible
-from labcontrol.core.model import Model, Severity
+from labcontrol.core.model import Model, Problem, Severity
 from labcontrol.core.modelfile import SimulationSettings, dump_model, parse_model
 from labcontrol.core.spec import exact_seconds
-from labcontrol.engine.compiler import CompileError, Plan, compile_model
+from labcontrol.engine.compiler import AlgebraicLoopError, Plan, compile_model, structure_problems
 from labcontrol.engine.simulation import Simulation, check_options, check_periods, count_steps
 
 
 @dataclass(frozen=True)
 class Notice:
-    """給使用者看的一項訊息。``text`` 已處理過，可以直接顯示。"""
+    """給使用者看的一項訊息。``text`` 已處理過，可以直接顯示。
+
+    ``blocks`` 是相關模組的路徑，供介面跳到方塊圖；和特定模組無關時是空的。
+    """
 
     severity: Severity
     text: str
+    blocks: tuple[str, ...] = ()
 
     def __str__(self) -> str:
         return f"[{self.severity.label}] {self.text}"
+
+
+def describe(problem: Problem) -> Notice:
+    """檢查發現的問題。代數迴路列出整圈的模組，其他問題只有一個。"""
+    blocks = (problem.block_id,)
+    if isinstance(problem.error, AlgebraicLoopError):
+        blocks = tuple(dict.fromkeys(link.source.block_id for link in problem.error.path))
+    return Notice(problem.severity, visible(str(problem.error)), blocks)
+
+
+def describe_error(model: Model, error: LabControlError) -> Notice:
+    """準備或執行時丟出的錯誤；只有模組的名稱（含路徑，不重複），因此由名稱找出模組。"""
+    return Notice(Severity.ERROR, visible(str(error)), blocks_named(model, error.block))
+
+
+def blocks_named(model: Model, name: str | None) -> tuple[str, ...]:
+    """``Model.walk`` 列出的名稱對應的模組；沒有時是空的。"""
+    return tuple(path for path, found, _ in model.walk() if found == name)
 
 
 def prepare(model: Model, settings: SimulationSettings) -> Simulation:
@@ -45,16 +67,20 @@ def examine(model: Model, settings: SimulationSettings) -> tuple[Notice, ...]:
     """
     model = _with_consent(model)
     result = model.check()
-    notices = [Notice(p.severity, visible(str(p.error))) for p in result.problems]
-    if result.ok:
+    problems = structure_problems(model)
+    notices = [describe(p) for p in (*result.problems, *problems)]
+    if not result.ok or problems:
+        try:  # 不能編譯時，仍檢查和模型無關的設定
+            check_settings(settings)
+        except LabControlError as error:
+            notices.append(describe_error(model, error))
+    else:
         try:
             if not prepare(model, settings).result.records:
                 text = "沒有記錄模組，執行後不會有資料；先加入示波器資料"
                 notices.append(Notice(Severity.WARNING, text))
-        except CompileError as error:
-            notices += [Notice(p.severity, visible(str(p.error))) for p in error.problems]
         except LabControlError as error:
-            notices.append(Notice(Severity.ERROR, visible(str(error))))
+            notices.append(describe_error(model, error))
     return tuple(notices)
 
 

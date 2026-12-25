@@ -596,7 +596,7 @@ def test_model_built_with_the_mouse_equals_the_python_model(window, qtbot, tmp_p
         view.canvas.add_block(type_id, QPointF(view.canvas.mapFromScene(180 * number, 0)))
     view.canvas.fit()
     ids = [node.id for node in model.nodes]
-    assert "輸入沒有連接" in window.messages.toPlainText()
+    assert "輸入沒有連接" in window.messages.text
     assert not window.run_action.isEnabled()
     pairs = [("y", "u"), ("y", "u"), ("y", "u1")]
     for (a, b), (out, into) in zip(pairwise(ids), pairs, strict=True):
@@ -637,7 +637,7 @@ def test_deleting_an_adjusted_block_keeps_the_other_adjustments(window, qtbot, t
     view = window.diagram
     view.canvas.diagram.blocks[ids[0]].setSelected(True)
     qtbot.keyClick(view.canvas, Qt.Key.Key_Delete)
-    assert window._execution is None and "輸入沒有連接" in window.messages.toPlainText()
+    assert window._execution is None and "輸入沒有連接" in window.messages.text
     wire(view, port(view, ids[1], "y", output=True), port(view, scope, "u1"))
     assert window._execution.params(ids[1])["value"] == 7.0
     assert [item.linked for item in items] == [False, True]

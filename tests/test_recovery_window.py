@@ -176,7 +176,7 @@ def test_recovering_an_untitled_model_and_its_panel(
     other.start()
     assert text_of(other) == text and other.panel.panel.contents == panel
     assert starred(other) and other.panel.panel.modified and other._path is None
-    assert "已取回" in other.messages.toPlainText()
+    assert "已取回" in other.messages.text
     assert not left.exists() and len(files(folder)) == 1  # 換成這個視窗自己的復原檔
     unlimited(other)
     other.run_action.trigger()
@@ -187,7 +187,7 @@ def test_recovering_an_untitled_model_and_its_panel(
     assert other.save()
     assert (tmp_path / "b.lcmodel").read_text("utf-8") == text
     assert load_panel(tmp_path / "b.lcpanel").items == panel
-    assert "已取回" not in other.messages.toPlainText() and files(folder) == []
+    assert "已取回" not in other.messages.text and files(folder) == []
 
 
 def test_recovering_changes_to_a_file(window, start, path, offered):
@@ -329,11 +329,11 @@ def test_a_failed_write_is_told_without_interrupting(window, path, monkeypatch, 
     with monkeypatch.context() as patch:
         patch.setattr("labcontrol.core.files.os.replace", broken)
         other.start()
-    text = other.messages.toPlainText()
+    text = other.messages.text
     assert "沒有寫入自動復原檔" in text and "磁碟已滿" in text and "已取回" in text
     assert left.exists()  # 自己的復原檔沒有寫好之前，不可刪除唯一的一份
     assert other._write_recovery()
-    assert "沒有寫入自動復原檔" not in other.messages.toPlainText()
+    assert "沒有寫入自動復原檔" not in other.messages.text
 
 
 def test_names_of_deleted_blocks_are_kept(window, start, path, offered):

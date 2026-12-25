@@ -77,11 +77,11 @@ def bound_names(
 
 def renamed(
     items: Iterable[SavedItem], model: Model, known: Mapping[str, str]
-) -> list[tuple[str, str]]:
-    """名稱和先前不同的模組：先前與目前的名稱。可能只是改名，也可能已是不同的模組。"""
+) -> list[tuple[str, str, str]]:
+    """名稱和先前不同的模組：路徑、先前與目前的名稱。可能只是改名，也可能已是不同的模組。"""
     names = {path: name for path, name, _ in model.walk()}
     return [
-        (known[x], names[x])
+        (x, known[x], names[x])
         for x in _bound(items)
         if x in known and x in names and known[x] != names[x]
     ]

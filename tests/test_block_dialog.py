@@ -464,11 +464,12 @@ def test_model_value_replaces_the_panel_adjustment(window, qtbot, tmp_path, answ
     answer.append(act)
     double_click(window.diagram, middle(window.diagram, b))
     assert [(i.block_id, i.current) for i in window.panel.adjusted] == [(a, 4.0)]
-    assert "不再使用操作面板對「增益」的調整（3）" in window.messages.toPlainText()
+    assert "不再使用操作面板對「增益」的調整（3）" in window.messages.text
+    assert [n.blocks for n in window.messages.notices if "不再使用" in n.text] == [(b,)]
     finish(window, qtbot)
     assert last(window) == pytest.approx(28)
     undo(window.diagram, qtbot)  # 回到模型的 2，不是先前調整的 3
-    assert "不再使用" not in window.messages.toPlainText()
+    assert "不再使用" not in window.messages.text
     finish(window, qtbot)
     assert last(window) == pytest.approx(8)
     # 復原時，修改之後的調整也不再適用。
@@ -491,7 +492,7 @@ def test_adjustment_that_conflicts_with_the_new_value_is_dropped(window, qtbot, 
     answer.append(change("upper", "0.5"))  # 模型中的下限 -10 仍小於 0.5，但調整後的 1 不是
     window._edit_block(c)
     assert not window.panel.adjusted and window.run_action.isEnabled()
-    assert "對「下限」的調整（1）" in window.messages.toPlainText()
+    assert "對「下限」的調整（1）" in window.messages.text
     finish(window, qtbot)
     assert last(window) == pytest.approx(0.5)
 

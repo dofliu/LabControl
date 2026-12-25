@@ -328,7 +328,7 @@ def test_adding_a_block_checks_the_model_again(window, qtbot):
     finish(window, qtbot)
     window.diagram.palette_view.chosen.emit(CLOCK)  # 沒有輸入，模型仍可執行
     assert f"{count + 1} 個模組" in window.summary.text()
-    assert "模組「時鐘」的埠「y」：輸出沒有使用" in window.messages.toPlainText()
+    assert "模組「時鐘」的埠「y」：輸出沒有使用" in window.messages.text
     assert window.run_action.isEnabled()
     assert window._execution.status.state is RunState.IDLE  # 先前的結果已清除
     finish(window, qtbot)
@@ -339,7 +339,7 @@ def test_adding_a_block_checks_the_model_again(window, qtbot):
     assert window._execution.latest[1][index] == pytest.approx(stop)
     window.diagram.palette_view.chosen.emit(GAIN)  # 輸入沒有連接
     assert not window.run_action.isEnabled()
-    assert "輸入沒有連接" in window.messages.toPlainText()
+    assert "輸入沒有連接" in window.messages.text
     assert window.open_file(EXAMPLES / "rc_circuit.lcmodel")
     assert len(window._opened.model.nodes) == count
     assert window.run_action.isEnabled()
@@ -400,11 +400,11 @@ def test_adjusted_parameters_and_panel_survive_adding_blocks(window, qtbot, tmp_
 def test_upgrade_notice_stays_after_editing(window):
     old = next((Path(__file__).parent / "data" / "models" / "v1").glob("*.lcmodel"))
     window.open_file(old)
-    assert "已在記憶體中升級" in window.messages.toPlainText()
+    assert "已在記憶體中升級" in window.messages.text
     window.diagram.palette_view.chosen.emit(CLOCK)
-    assert "已在記憶體中升級" in window.messages.toPlainText()
+    assert "已在記憶體中升級" in window.messages.text
     window.open_file(EXAMPLES / "rc_circuit.lcmodel")
-    assert "已在記憶體中升級" not in window.messages.toPlainText()
+    assert "已在記憶體中升級" not in window.messages.text
 
 
 def test_plugin_error_is_shown_by_the_window(window, monkeypatch):

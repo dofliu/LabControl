@@ -293,10 +293,10 @@ def test_blocks_that_became_another_block_are_found():
         model.add("labcontrol.sources.constant", name)
     known = {"b1": "甲", "b2": "舊的乙", "b3": "沒有綁定", "b8": "已刪除"}
     shown = items("b2", "b1", "b8", "b2", "b9")
-    assert renamed(shown, model, known) == [("舊的乙", "乙")]
+    assert renamed(shown, model, known) == [("b2", "舊的乙", "乙")]
     group = SignalsBinding(tuple((n, SignalBinding(b, "y")) for n, b in (("x", "b1"), ("z", "b2"))))
     animation = [SavedItem("animation", {}, group, Rect(0, 0, 1, 1))]
-    assert renamed(animation, model, known) == [("舊的乙", "乙")]
+    assert renamed(animation, model, known) == [("b2", "舊的乙", "乙")]
     assert bound_names(animation, model, {}) == {"b1": "甲", "b2": "乙"}
     assert bound_names(shown, model, known) == {"b2": "乙", "b1": "甲", "b8": "已刪除"}
 

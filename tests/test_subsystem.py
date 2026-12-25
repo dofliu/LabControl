@@ -634,7 +634,7 @@ def test_panel_names_and_adjustments_use_paths():
     assert names == {"b3/b3": "乙 › 增益"}
     assert renamed(items, model, names) == []
     model.rename("b3", "丙")
-    assert renamed(items, model, names) == [("乙 › 增益", "丙 › 增益")]
+    assert renamed(items, model, names) == [("b3/b3", "乙 › 增益", "丙 › 增益")]
 
     execution = Execution(Simulation(compile_model(model), "0.01"), "1")
     execution.tune("b3/b3", {"gain": 9.0})

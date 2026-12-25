@@ -361,7 +361,7 @@ def test_save_as_without_a_panel_warns_about_an_existing_one(window, path, choos
     (tmp_path / "b.lcpanel").write_text("別人的", "utf-8")
     choose.paths += [tmp_path / "b.lcmodel", tmp_path / "c.lcmodel"]
     assert window.save_as()
-    assert "同名的面板檔「b.lcpanel」" in window.messages.toPlainText()
+    assert "同名的面板檔「b.lcpanel」" in window.messages.text
     assert window.save_as()
     assert not (tmp_path / "c.lcpanel").exists() and not window.panel.panel.modified
 
@@ -524,7 +524,7 @@ def test_the_original_of_an_old_format_can_be_kept(window, old, asked):
     assert window.save()
     kept = old.with_name("舊.v1.lcmodel")
     assert kept.read_bytes() == before
-    text = window.messages.toPlainText()
+    text = window.messages.text
     assert "保留為「舊.v1.lcmodel」" in text and "已在記憶體中升級" not in text
     assert load_model(old, load_library()).upgraded_from is None
     edit(window)
@@ -542,7 +542,7 @@ def test_the_original_can_be_replaced_or_left_alone(window, old, asked, choose):
     edit(window)
     asked.replies.append(Button.No)
     assert window.save()
-    assert "版格式" not in window.messages.toPlainText()
+    assert "版格式" not in window.messages.text
     assert {p.name for p in old.parent.glob("*.lcmodel")} == {"舊.lcmodel", "新.lcmodel"}
     assert asked.seen == [1]
 

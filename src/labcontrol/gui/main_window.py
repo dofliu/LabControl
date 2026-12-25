@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QPlainTextEdit,
     QSplitter,
     QStackedWidget,
     QTabWidget,
@@ -30,7 +29,15 @@ from PySide6.QtWidgets import (
 
 from labcontrol import __version__
 from labcontrol.apps.adjustments import Adjustment, unchanged
-from labcontrol.apps.checking import Notice, count_text, examine, prepare
+from labcontrol.apps.checking import (
+    Notice,
+    blocks_named,
+    count_text,
+    describe,
+    describe_error,
+    examine,
+    prepare,
+)
 from labcontrol.apps.panelfile import SUFFIX as PANEL_SUFFIX
 from labcontrol.apps.panelfile import (
     PanelFile,
@@ -61,6 +68,7 @@ from labcontrol.core.modelfile import (
 from labcontrol.engine.execution import Execution, RunState, RunStatus
 from labcontrol.gui.code_dialog import CodeDialog
 from labcontrol.gui.diagram_view import DiagramView
+from labcontrol.gui.message_panel import MessagePanel
 from labcontrol.gui.panel_view import PanelView
 from labcontrol.gui.signal_table import SignalTable
 from labcontrol.gui.waveform import Waveform
@@ -136,7 +144,8 @@ class MainWindow(QMainWindow):
             if shortcut:
                 item.setShortcut(QKeySequence(shortcut))
                 item.setToolTip(f"{text}（{shortcut}）")
-            item.triggered.connect(slot)
+            if slot is not None:
+                item.triggered.connect(slot)
             return item
 
         self.new_action = action("新增模型", "Ctrl+N", self.new_model)
@@ -158,6 +167,8 @@ class MainWindow(QMainWindow):
         self.step_action.setAutoRepeat(False)
         self.stop_action = action("停止", "Shift+F5", self.stop_model)
         self.quit_action = action("結束", "Ctrl+Q", self.close)
+        self.next_action = action("下一個問題", "F8", None)
+        self.previous_action = action("上一個問題", "Shift+F8", None)
         self.about_action = action("關於 LabControl", None, self.show_about)
         self.settings_action = action("模擬設定…", "Ctrl+E", self.diagram.edit_simulation)
         self.settings_action.setIconText("模擬設定")
@@ -184,6 +195,8 @@ class MainWindow(QMainWindow):
         simulation.addActions(controls)
         simulation.addSeparator()
         simulation.addAction(self.settings_action)
+        simulation.addSeparator()
+        simulation.addActions([self.next_action, self.previous_action])
         library = self.menuBar().addMenu("模組庫")
         library.addActions([self.store_action, self.update_action])
         library.addSeparator()
@@ -247,13 +260,16 @@ class MainWindow(QMainWindow):
         signals.setStretchFactor(1, 3)
         signals.setSizes([680, 500])  # 操作面板可排成兩欄
         signals.setChildrenCollapsible(False)
-        self.messages = QPlainTextEdit()
-        self.messages.setReadOnly(True)
+        self.messages = MessagePanel()
+        self.messages.located.connect(self._reveal)
+        self.next_action.triggered.connect(self.messages.go_on)
+        self.previous_action.triggered.connect(self.messages.go_back)
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.addWidget(signals)
         splitter.addWidget(self.messages)
         splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 1)
+        splitter.setSizes([500, 150])  # 至少看得到三項訊息
         splitter.setChildrenCollapsible(False)  # 訊息不可被收起而看不到
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -425,6 +441,7 @@ class MainWindow(QMainWindow):
                     f"模組「{name}」更新後，無法判斷埠「{port}」對應哪一個埠，因此刪除了它的連線\n"
                     "修正方式：重新連接；也可以復原這次更新"
                 ),
+                blocks_named(self._opened.model, name),
             )
             for name, port in lost
         ]
@@ -765,8 +782,9 @@ class MainWindow(QMainWindow):
                     f"面板綁定的模組「{old}」現在是「{new}」\n"
                     "修正方式：確認面板的元件仍對應正確的參數與訊號，不正確時修改綁定"
                 ),
+                (path,),
             )
-            for old, new in changes
+            for path, old, new in changes
         )
 
     def _reset_panel(self) -> None:
@@ -914,24 +932,25 @@ class MainWindow(QMainWindow):
         )
 
     def _show_messages(self, *extra: Notice) -> None:
-        lines = [
-            str(notice)
-            for notice in (
-                *self._recovery_problem,
-                *self._recovered,
-                *self._file_notices,
-                *self._notices,
-                *self._update_notices,
-                *self._library_notices,
-                *self._panel_notices,
-                *extra,
-            )
+        found = [
+            *self._recovery_problem,
+            *self._recovered,
+            *self._file_notices,
+            *self._notices,
+            *self._update_notices,
+            *self._library_notices,
+            *self._panel_notices,
+            *extra,
         ]
-        if self._opened is not None and self._opened.model.pending_code:
-            lines.append("[注意] 含有自訂程式碼；執行前會先顯示全文，同意後才會執行")
-        if not self._runnable:
-            lines.append("模型有錯誤，修正後才能執行")
-        self.messages.setPlainText("\n".join(lines) or "檢查完成，沒有發現問題")
+        if self._opened is not None and (codes := self._opened.model.pending_code):
+            text = "含有自訂程式碼；執行前會先顯示全文，同意後才會執行"
+            found.append(Notice(Severity.HINT, text, tuple(codes)))
+        self.messages.show_notices(found, "" if self._runnable else "模型有錯誤，修正後才能執行")
+
+    def _reveal(self, blocks: tuple[str, ...]) -> None:
+        """在方塊圖顯示訊息所指的模組。"""
+        self.views.setCurrentWidget(self.diagram)
+        self.diagram.canvas.reveal(blocks)
 
     # --- 執行控制 ---
 
@@ -1083,13 +1102,10 @@ class MainWindow(QMainWindow):
             label.setText(text)
 
     def _show_outcome(self, status: RunStatus) -> None:
-        notices = [
-            Notice(p.severity, visible(str(p.error)))
-            for p in self._execution.simulation.result.problems
-        ]
+        notices = [describe(p) for p in self._execution.simulation.result.problems]
         error = status.error
         if isinstance(error, LabControlError):
-            notices.append(Notice(Severity.ERROR, visible(str(error))))
+            notices.append(describe_error(self._opened.model, error))
         elif error is not None:  # 程式缺陷；完整的內容輸出到終端機，供回報問題使用
             traceback.print_exception(error)
             text = visible(
@@ -1140,7 +1156,7 @@ def _dropped(item: Adjustment) -> Notice:
         f"「{item.block_name}」的參數已在模型中改變，不再使用操作面板對「{item.spec.label}」的調整"
         f"（{describe_param(item.spec, item.current)}）"
     )
-    return Notice(Severity.HINT, visible(text))
+    return Notice(Severity.HINT, visible(text), (item.block_id,))
 
 
 def _decimals(step: str) -> int:

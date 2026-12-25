@@ -223,7 +223,7 @@ def test_step_not_dividing_a_sample_time_is_a_warning(window, dialogs, tmp_path)
     dialogs.append(action)
     window.settings_action.trigger()
     assert not window.run_action.isEnabled()
-    assert "取樣週期 0.02 秒不是步長 0.05 秒的整數倍" in window.messages.toPlainText()
+    assert "取樣週期 0.02 秒不是步長 0.05 秒的整數倍" in window.messages.text
     window.diagram.canvas.undo()
     assert window.run_action.isEnabled() and "步長 0.01 秒" in window.summary.text()
 

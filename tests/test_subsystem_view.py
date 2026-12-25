@@ -133,7 +133,7 @@ def test_build_a_subsystem_from_a_blank_diagram(window, qtbot, monkeypatch, tmp_
     assert diagram.path == () and diagram.selection == [system]
     join(view, source, system, u)
     join(view, system, scope, "u1", start=y)
-    assert window.messages.toPlainText() == "檢查完成，沒有發現問題"
+    assert window.messages.text == "檢查完成，沒有發現問題"
 
     diagram.configure_simulation(SimulationSettings("rk4", "0.002", "1"))
     window.speed_box.setCurrentIndex(window.speed_box.count() - 1)
@@ -371,7 +371,7 @@ def test_panel_adjustment_of_an_inner_block(window, tmp_path, qtbot, monkeypatch
     assert "目前調整為 5" in seen[0]
     assert window._execution.params("b2/b3")["gain"] == 8.0
     assert window._execution.params("b3/b3")["gain"] == 2.0
-    assert "不再使用操作面板" in window.messages.toPlainText()
+    assert "不再使用操作面板" in window.messages.text
 
 
 def test_panel_items_lose_their_block_when_grouped_and_recover_with_undo(

@@ -73,7 +73,7 @@ from labcontrol.apps.diagram import (
     port_offset,
 )
 from labcontrol.apps.history import ModelHistory
-from labcontrol.apps.levels import Levels, can_enter, group
+from labcontrol.apps.levels import Levels, can_enter, common_level, group
 from labcontrol.apps.routing import junctions, on_path, route_links
 from labcontrol.apps.userlibrary import (
     Use,
@@ -1275,6 +1275,33 @@ class DiagramCanvas(QGraphicsView):
         """返回外面一層。"""
         if self.diagram.path:
             self._open_level(self.diagram.path[:-1])
+
+    def reveal(self, paths: Collection[str]) -> None:
+        """顯示並選取 ``paths`` 的模組，需要時換到它們所在的那一層；執行中也可以。"""
+        if self.diagram.root is None or self._dragging:
+            return
+        self._cancel_wire()
+        present = {path for path, _, _ in self.diagram.root.walk()}
+        found = [path for path in paths if path in present]
+        if not found:
+            self._tell_briefly("這個模組已經不在模型中")
+            return
+        level, chosen = common_level(found)
+        self.diagram.open_level(level)
+        self.diagram.clearSelection()
+        area = QRectF()
+        for block_id in chosen:
+            item = self.diagram.blocks[block_id]
+            item.setSelected(True)
+            area |= item.sceneBoundingRect()
+        shown = self.mapToScene(self.viewport().rect()).boundingRect()
+        if shown.contains(area):  # 已經看得見時不捲動，畫面才不會跳動
+            return
+        if area.width() > shown.width() or area.height() > shown.height():
+            self.fit()
+            return
+        self._fitted = False
+        self.centerOn(area.center())
 
     def group(self) -> None:
         """把選取的模組收成子系統。"""

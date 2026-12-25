@@ -36,7 +36,7 @@ def path(tmp_path):
 def test_inner_parameter_on_the_panel_changes_the_result(window, path, qtbot, monkeypatch):
     window.open_file(path)
     assert "4 個模組、3 條連線（含子系統內共 14 個模組）" in window.summary.text()
-    assert "沒有發現問題" in window.messages.toPlainText()
+    assert "沒有發現問題" in window.messages.text
     window.tabs.setCurrentWidget(window.panel)
     number = add(window.panel, monkeypatch, "number", "b3/b3", "gain").item
     assert number.value == 2.0
@@ -73,7 +73,7 @@ def test_diagram_shows_ports_and_keeps_the_inner_model_when_edited(window, path,
     diagram = window.diagram.canvas.diagram
     diagram.configure("b2", "控制器", {})
     assert diagram.model.port_text(PortRef("b2", "b5")) == "實際"
-    assert "沒有發現問題" in window.messages.toPlainText()
+    assert "沒有發現問題" in window.messages.text
     assert window.save()
     model = load_model(path, LIBRARY).model
     assert model.node("b2").name == "控制器" and model.find("b2/b3").params["gain"] == 2.0
@@ -91,7 +91,7 @@ def test_problems_and_code_inside_are_shown(window, tmp_path):
     broken.set_inner("b2", inner)
     save_model(tmp_path / "c.lcmodel", broken)
     window.open_file(tmp_path / "c.lcmodel")
-    assert "模組「甲 › 增益」的埠「u」：輸入沒有連接" in window.messages.toPlainText()
+    assert "模組「甲 › 增益」的埠「u」：輸入沒有連接" in window.messages.text
 
 
 def test_adjustment_survives_other_edits_until_the_model_value_changes(

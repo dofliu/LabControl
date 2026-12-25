@@ -416,7 +416,7 @@ def notices(model: Model, library: UserLibrary) -> tuple[Notice, ...]:
             versions += f"，模組庫是第 {use.module.revision} 版"
         severity = Severity.WARNING if use.status is Status.CONFLICT else Severity.HINT
         text = f"模組「{use.name}」：{reason}（{versions}）；模擬使用模型中保存的內容"
-        result.append(Notice(severity, visible(text)))
+        result.append(Notice(severity, visible(text), (use.path,)))
     return tuple(result)
 
 

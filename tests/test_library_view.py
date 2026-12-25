@@ -168,7 +168,7 @@ def test_store_with_the_mouse_and_reuse_in_another_model(
     assert user_key(module) in view.palette_view.shown
     assert diagram.root.node("b2").library == module.ref
     assert window._model_modified and text_of(window) != before
-    assert window.messages.toPlainText() == "檢查完成，沒有發現問題"
+    assert window.messages.text == "檢查完成，沒有發現問題"
 
     window.new_action.trigger()
     palette = view.palette_view
@@ -245,7 +245,7 @@ def test_new_version_and_update_from_the_dialogs(window, qtbot, tmp_path, dialog
     diagram.open_level((block,))
     diagram.configure(K, "增益", {"gain": 5.0})
     view.leave_button.click()
-    assert "內容在模型中修改過" in window.messages.toPlainText()
+    assert "內容在模型中修改過" in window.messages.text
     assert diagram.selection == [block]
 
     def revise(dialog):
@@ -262,7 +262,7 @@ def test_new_version_and_update_from_the_dialogs(window, qtbot, tmp_path, dialog
     window.store_action.trigger()
     assert "第 2 版" in view.canvas.notice.text()
     assert model.node(block).library.revision == 2
-    assert window.messages.toPlainText() == "檢查完成，沒有發現問題"
+    assert window.messages.text == "檢查完成，沒有發現問題"
     dialogs.append(store())
     steps, edits = len(diagram.history._steps), []
     window.diagram.edited.connect(lambda: edits.append(1))
@@ -272,19 +272,23 @@ def test_new_version_and_update_from_the_dialogs(window, qtbot, tmp_path, dialog
     assert len(diagram.history._steps) == steps
 
     model = show(window, other, tmp_path, "b.lcmodel")
-    assert "模組庫有較新的版本" in window.messages.toPlainText()
-    assert "更新使用者模組…" in window.messages.toPlainText()
+    assert "模組庫有較新的版本" in window.messages.text
+    assert "更新使用者模組…" in window.messages.text
+    (newer,) = [n for n in window.messages.notices if "模組庫有較新的版本" in n.text]
+    assert [window.diagram.canvas.diagram.root.find(x).library.id for x in newer.blocks] == [
+        window._library.modules[0].id
+    ]
     before = text_of(window)
     run_and_check(window, qtbot, 2.0)
     dialogs.append(update_all([True]))
     window.update_action.trigger()
     after = text_of(window)
     assert model.node("b2").name == "乙" and diagram.selection == ["b2"]
-    assert window.messages.toPlainText() == "檢查完成，沒有發現問題"
+    assert window.messages.text == "檢查完成，沒有發現問題"
     assert "更新「乙」" in view.undo_button.toolTip()
     run_and_check(window, qtbot, 5.0)
     undo(view, qtbot)
-    assert text_of(window) == before and "較新的版本" in window.messages.toPlainText()
+    assert text_of(window) == before and "較新的版本" in window.messages.text
     assert diagram.selection == ["b2"]
     redo(view, qtbot)
     assert text_of(window) == after
@@ -378,7 +382,7 @@ def test_missing_broken_and_conflicting_files_are_explained(
     choose(window.diagram, block)
     window.reload_action.trigger()
     assert "1 個檔案無法使用" in window.statusBar().currentMessage()
-    assert "模組庫中沒有這個模組" in window.messages.toPlainText()
+    assert "模組庫中沒有這個模組" in window.messages.text
     assert user_key(module) not in palette._items and user_key(kept) in palette.shown
     assert not palette._broken_group.isHidden()
     assert palette._broken_group.text(0) == "無法使用的模組檔（1）"
@@ -494,12 +498,15 @@ def test_update_reports_lost_links_and_taken_over_bindings(
 
     dialogs.append(agree)
     window.update_action.trigger()
-    text = window.messages.toPlainText()
+    text = window.messages.text
     assert "模組「甲」更新後，無法判斷埠「速度」" in text and "重新連接" in text
     assert "面板綁定的模組「甲 › 增益」現在是「甲 › 別的模組」" in text
+    located = {n.text.split("\n")[0]: n.blocks for n in window.messages.notices}
+    assert [located[x] for x in located if "無法判斷埠" in x] == [(block,)]
+    assert [located[x] for x in located if "現在是" in x] == [(f"{block}/{K}",)]
     assert all(target.block_id != sink for _, target in model.connections)
     undo(window.diagram, qtbot)
-    assert "無法判斷埠" not in window.messages.toPlainText()
+    assert "無法判斷埠" not in window.messages.text
     assert len(model.connections) == 3
 
 
@@ -594,7 +601,7 @@ def test_library_actions_are_disabled_while_running(window, qtbot, tmp_path, oth
     assert window.diagram.update_modules() is None
     window.diagram.palette_view.chosen.emit(user_key(module))
     window.reload_action.trigger()  # 只重新比較，不影響執行
-    assert window._active and "較新的版本" in window.messages.toPlainText()
+    assert window._active and "較新的版本" in window.messages.text
     assert text_of(window) == text
     window.stop_action.trigger()
     qtbot.waitUntil(lambda: not window._active, timeout=20000)

@@ -95,7 +95,8 @@ def compile_model(model: Model) -> Plan:
     # 子系統只是模型的結構：展開後只剩真正執行的模組，因此不影響執行順序與速度。
     flat = expand(model)
     blocks = {path: type(node.block)(node.name, node.params) for path, node in flat.leaves.items()}
-    _check_variables(blocks)
+    if problems := _variable_problems(blocks):
+        raise CompileError(problems)
     links = flat.links
     order = _sort(blocks, links)
     times = _resolve_sample_times(blocks, links)
@@ -128,7 +129,19 @@ def compile_model(model: Model) -> Plan:
     return Plan(tuple(step(block_id) for block_id in order), signals)
 
 
-def _check_variables(blocks: Mapping[str, Block]) -> None:
+def structure_problems(model: Model) -> list[Problem]:
+    """重複的變數名稱與代數迴路。模型有其他錯誤而不能編譯時也能檢查，才能一次列出。"""
+    flat = expand(model)
+    blocks = {path: node.block for path, node in flat.leaves.items()}
+    problems = _variable_problems(blocks)
+    try:
+        _sort(blocks, flat.links)
+    except CompileError as error:
+        problems += error.problems
+    return problems
+
+
+def _variable_problems(blocks: Mapping[str, Block]) -> list[Problem]:
     """工作區的變數名稱不可重複，否則其中一份紀錄會被蓋掉。"""
     owners: dict[str, str] = {}
     problems = []
@@ -144,8 +157,7 @@ def _check_variables(blocks: Mapping[str, Block]) -> None:
                 block=block.name,
             )
             problems.append(Problem(Severity.ERROR, block_id, error))
-    if problems:
-        raise CompileError(problems)
+    return problems
 
 
 def _default(port: PortSpec, shape: Shape) -> Any:
