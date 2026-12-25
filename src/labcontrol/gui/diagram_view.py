@@ -1,4 +1,4 @@
-"""方塊圖的畫面：模組圖形、連線與格線，以及平移、縮放、選取與移動。
+"""方塊圖的畫面：模組圖形、連線與格線，以及平移、縮放、選取、移動、連接與刪除。
 
 外觀完全由模組的規格產生，不為個別模組寫專用的圖形。大小與位置的計算在 ``apps/diagram.py``。
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 import html
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -22,6 +23,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPainterPath,
+    QPainterPathStroker,
     QPalette,
     QPen,
     QPolygonF,
@@ -43,6 +45,8 @@ from PySide6.QtWidgets import (
 
 from labcontrol.apps.diagram import (
     GRID,
+    PORT_GAP,
+    STUB,
     WIDTH,
     block_height,
     dropped,
@@ -55,7 +59,7 @@ from labcontrol.apps.diagram import (
 )
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, visible
-from labcontrol.core.model import POSITION_LIMIT, Connection, Model, Node, Point
+from labcontrol.core.model import POSITION_LIMIT, Connection, Model, Node, Point, PortRef
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import PortSpec
 from labcontrol.gui.display_base import sized_font, themed_color
@@ -72,8 +76,15 @@ _DETAIL_ZOOM, _NAME_ZOOM = 0.55, 0.25
 _ARROW = 8
 _MIN_DOTS = 8  # 格點在畫面上的最小間隔；太密時改畫較疏的格點
 _PALETTE_WIDTH = 150
+_LINK_REACH = 10  # 點選連線時可接受的寬度
+# 埠可以拉出連線的範圍：往方塊內只有一小段，其餘用來移動模組；往外縮小時加大。
+_PORT_INSIDE, _PORT_OUTSIDE = 8, 12
+_PORT_PIXELS, _PORT_SIDE_PIXELS = 8, 6  # 在畫面上的最小範圍：往外與上下
+_NOTICE_MARGIN = 8
+_NOTICE_MS = 6000  # 不能連接時，放開滑鼠後說明保留的時間
 _HINT = (
-    "拖曳移動模組，在空白處拖曳可框選，按住 Ctrl 點選可複選；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
+    "由埠拖曳到另一個埠可連接，拖曳方塊可移動，選取後按 Delete 刪除；在空白處拖曳可框選，"
+    "按住 Ctrl 點選可複選；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
 )
 
 _ARROWS = {
@@ -92,6 +103,13 @@ def _blend(palette: QPalette, weight: float) -> QColor:
     return QColor(*(round(a * weight + b * (1 - weight)) for a, b in pairs))
 
 
+def _screen_pen(color: QColor, width: float, style: Qt.PenStyle = Qt.PenStyle.SolidLine) -> QPen:
+    """粗細不隨縮放改變的筆，縮小時仍看得清楚。"""
+    pen = QPen(color, width, style)
+    pen.setCosmetic(True)
+    return pen
+
+
 class BlockItem(QGraphicsItem):
     """一個模組。大小、埠與文字都來自模組的規格。"""
 
@@ -99,7 +117,7 @@ class BlockItem(QGraphicsItem):
         super().__init__()
         self.block_id = node.id
         self._block, self._problem = node.block, node.problem
-        self._connected = connected  # 已經連接的埠
+        self.connected = connected  # 已經連接的埠
         self._captions = {side: port_captions(node.block, output=side) for side in (False, True)}
         self._title = visible(node.block.spec.label if node.problem is None else node.type_id)
         self._name = visible(node.name)
@@ -163,7 +181,7 @@ class BlockItem(QGraphicsItem):
         color = _blend(palette, 0.7)
         painter.setPen(QPen(color, 1.2))
         for port in ports:
-            if port.name not in self._connected:  # 已連接的由連線表示
+            if port.name not in self.connected:  # 已連接的由連線表示
                 x, y = port_offset(self._block, port.name, output=output)
                 tip = x + (6 if output else 0)
                 points = [QPointF(tip - 6, y - 4), QPointF(tip, y), QPointF(tip - 6, y + 4)]
@@ -212,7 +230,7 @@ class LinkItem(QGraphicsItem):
         self.link, self.broken = link, broken
         self.points: list[Point] = []
         self.setZValue(-1)
-        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
 
     def set_points(self, points: list[Point]) -> None:
         self.prepareGeometryChange()
@@ -223,11 +241,21 @@ class LinkItem(QGraphicsItem):
         polygon = QPolygonF([QPointF(*point) for point in self.points])
         return polygon.boundingRect().adjusted(-_ARROW, -_ARROW, _ARROW, _ARROW)
 
+    def shape(self) -> QPainterPath:
+        path = QPainterPath()
+        path.addPolygon(QPolygonF([QPointF(*point) for point in self.points]))
+        stroker = QPainterPathStroker()
+        stroker.setWidth(_LINK_REACH)
+        return stroker.createStroke(path)
+
     def paint(self, painter: QPainter, option, widget: QWidget | None = None) -> None:
         palette = widget.palette() if widget is not None else QApplication.palette()
         color = themed_color("red", palette) if self.broken else _blend(palette, 0.7)
         style = Qt.PenStyle.DashLine if self.broken else Qt.PenStyle.SolidLine
-        painter.setPen(QPen(color, 1.4, style))
+        width = 1.4
+        if self.isSelected():
+            color, width = palette.color(QPalette.ColorRole.Highlight), 2.6
+        painter.setPen(QPen(color, width, style))
         painter.drawPolyline(QPolygonF([QPointF(*point) for point in self.points]))
         x, y = self.points[-1]
         painter.setPen(Qt.PenStyle.NoPen)
@@ -239,7 +267,7 @@ class LinkItem(QGraphicsItem):
 class DiagramScene(QGraphicsScene):
     """方塊圖的內容。移動完成時才寫入模型，拖曳途中可以取消。"""
 
-    added = Signal()  # 模型增加了模組
+    changed = Signal()  # 模組或連線有增減；只移動位置時不發出
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -260,24 +288,38 @@ class DiagramScene(QGraphicsScene):
         if model is None:
             return
         place_missing(model)
-        connected: dict[str, set[str]] = {node.id: set() for node in model.nodes}
-        for link in model.connections:
+        for node in model.nodes:
+            self._show_block(node)
+        self._update_links()
+
+    def _update_links(self) -> None:
+        """讓畫面上的連線與模型相同；沒有改變的連線保留原本的圖形與選取。"""
+        kept = {item.link: item for item in self.links}
+        self.links = []
+        connected: dict[str, set[str]] = {block_id: set() for block_id in self.blocks}
+        for link in self.model.connections:
+            self.links.append(kept.pop(link, None) or self._show_link(link))
             for ref in link:
                 connected[ref.block_id].add(ref.port)
-        for node in model.nodes:
-            self._show_block(node, connected[node.id])
-        for link in model.connections:
-            source, target = (model.node(ref.block_id).block for ref in link)
-            broken = link.source.port not in [p.name for p in source.output_ports] or (
-                link.target.port not in [p.name for p in target.input_ports]
-            )
-            item = LinkItem(link, broken)
-            item.set_points(link_path(model, self._shown(link), link))
-            self.links.append(item)
-            self.addItem(item)
+        for item in kept.values():
+            self.removeItem(item)
+        for block_id, item in self.blocks.items():
+            if item.connected != connected[block_id]:
+                item.connected = connected[block_id]
+                item.update()
 
-    def _show_block(self, node: Node, connected: set[str]) -> BlockItem:
-        item = self.blocks[node.id] = BlockItem(node, connected)
+    def _show_link(self, link: Connection) -> LinkItem:
+        source, target = (self.model.node(ref.block_id).block for ref in link)
+        broken = link.source.port not in [p.name for p in source.output_ports] or (
+            link.target.port not in [p.name for p in target.input_ports]
+        )
+        item = LinkItem(link, broken)
+        item.set_points(link_path(self.model, self._shown(link), link))
+        self.addItem(item)
+        return item
+
+    def _show_block(self, node: Node) -> BlockItem:
+        item = self.blocks[node.id] = BlockItem(node, set())
         item.setPos(*self.model.position(node.id))
         self.addItem(item)
         return item
@@ -294,11 +336,77 @@ class DiagramScene(QGraphicsScene):
         if avoid:
             point = free_spot(self.model, node.block, point)
         self.model.place({block_id: point})
-        item = self._show_block(node, set())
+        item = self._show_block(node)
         self.clearSelection()
         item.setSelected(True)
-        self.added.emit()
+        self.changed.emit()
         return item
+
+    def connect_ports(self, source: PortRef, target: PortRef) -> None:
+        """接上一條連線；不能連接時丟出錯誤，模型不變。"""
+        self.model.connect(source, target)
+        self._update_links()
+        self.changed.emit()
+
+    def delete_selection(self) -> bool:
+        """刪除選取的連線與模組，以及接在這些模組上的連線；沒有刪除時回傳 False。"""
+        links = [item.link for item in self.links if item.isSelected()]
+        blocks = self.selection
+        if self._starts or not (links or blocks):  # 拖曳途中不處理
+            return False
+        for link in links:
+            self.model.disconnect(link.target)
+        for block_id in blocks:
+            self.model.remove(block_id)
+            self.removeItem(self.blocks.pop(block_id))
+        self._update_links()
+        self.changed.emit()
+        return True
+
+    # --- 埠 ---
+
+    def port_position(self, ref: PortRef, *, output: bool) -> QPointF:
+        offset = port_offset(self.model.node(ref.block_id).block, ref.port, output=output)
+        return self.blocks[ref.block_id].pos() + QPointF(*offset)
+
+    def ports(self, *, output: bool) -> list[PortRef]:
+        """畫面上所有的輸出埠或輸入埠。"""
+        found = []
+        for node in self.model.nodes:
+            ports = node.block.output_ports if output else node.block.input_ports
+            found += [PortRef(node.id, port.name) for port in ports]
+        return found
+
+    def port_at(
+        self, at: QPointF, zoom: float = 1.0, sides: Sequence[bool] = (False, True)
+    ) -> tuple[PortRef, bool] | None:
+        """``at`` 指到的埠，以及它是不是輸出；被上方的模組蓋住時不算。
+
+        ``zoom`` 是畫面的縮放比例，縮小時加大可接受的範圍；``sides`` 是要找的種類。
+        """
+        reach = max(_PORT_OUTSIDE, _PORT_PIXELS / zoom)
+        tolerance = max(PORT_GAP / 2, _PORT_SIDE_PIXELS / zoom)
+        for block_id, item in reversed(self.blocks.items()):  # 後加入的在上方
+            block, local = self.model.node(block_id).block, at - item.pos()
+            near = []
+            for output in sides:
+                for port in block.output_ports if output else block.input_ports:
+                    x, y = port_offset(block, port.name, output=output)
+                    outward = local.x() - x if output else x - local.x()
+                    apart = abs(local.y() - y)
+                    if -_PORT_INSIDE <= outward <= reach and apart <= tolerance:
+                        near.append((apart, PortRef(block_id, port.name), output))
+            if near:
+                return min(near)[1:]
+            if item.body.contains(local):
+                return None
+        return None
+
+    def block_at(self, at: QPointF) -> str | None:
+        for block_id, item in reversed(self.blocks.items()):
+            if item.body.contains(at - item.pos()):
+                return block_id
+        return None
 
     @property
     def selection(self) -> list[str]:
@@ -370,6 +478,23 @@ class DiagramScene(QGraphicsScene):
         self._show_at(positions)
 
 
+@dataclass
+class _Wire:
+    """拖曳中的連線。``start`` 是按下的埠，另一端必須是相反的種類。"""
+
+    start: PortRef
+    output: bool  # 按下的是輸出埠
+    press: QMouseEvent  # 沒有拖曳時當成一般的點選，因此保留原本的事件
+    errors: dict[PortRef, LabControlError | None]  # 另一端每個埠不能連接的原因
+    at: QPointF  # 滑鼠的位置（方塊圖的座標）
+    end: PortRef | None = None  # 指到的埠
+    dragged: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.end is not None and self.errors[self.end] is None
+
+
 class DiagramCanvas(QGraphicsView):
     """可以平移與縮放的畫布。"""
 
@@ -378,7 +503,7 @@ class DiagramCanvas(QGraphicsView):
 
     def __init__(self) -> None:
         super().__init__()
-        self.editable = True  # 執行中不可增加模組
+        self._editable = True
         self._ghost: tuple[QPointF, Block] | None = None  # 拖曳中的模組與它的中心
         self.diagram = DiagramScene(self)
         self.setScene(self.diagram)
@@ -393,6 +518,32 @@ class DiagramCanvas(QGraphicsView):
         self._fitted = True  # 使用者還沒有改變畫面，視窗大小改變時重新配合
         self._space = False
         self._pan: QPoint | None = None
+        self._wire: _Wire | None = None
+        self._over_port = False
+        self.viewport().setMouseTracking(True)  # 滑鼠移到埠上時改變游標
+        # 蓋在畫布下緣，不占用版面，出現時畫布的大小不變。
+        self.notice = QLabel(self.viewport())
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)  # 模組名稱不可被當成 HTML
+        self.notice.setWordWrap(True)
+        self.notice.setMargin(6)
+        self.notice.setAutoFillBackground(True)
+        self.notice.setFrameShape(QLabel.Shape.Box)
+        self.notice.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.notice.hide()
+        self._notice_timer = QTimer(self)
+        self._notice_timer.setSingleShot(True)
+        self._notice_timer.timeout.connect(self.notice.hide)
+
+    @property
+    def editable(self) -> bool:
+        """執行中不可增減模組與連線。"""
+        return self._editable
+
+    @editable.setter
+    def editable(self, editable: bool) -> None:
+        self._editable = editable
+        if not editable:
+            self._cancel_wire()
 
     @property
     def zoom(self) -> float:
@@ -400,6 +551,7 @@ class DiagramCanvas(QGraphicsView):
 
     def set_model(self, model: Model | None) -> None:
         self._stop_pan()
+        self._cancel_wire()
         self.diagram.set_model(model)
         self.fit()
 
@@ -436,6 +588,7 @@ class DiagramCanvas(QGraphicsView):
         """在畫面上的 ``at`` 加入模組；省略時放在畫面中央附近的空位。"""
         if not self.editable or self.diagram.model is None:
             return
+        self._cancel_wire()
         where = QPointF(self.viewport().rect().center()) if at is None else at
         inverse, _ = self.viewportTransform().inverted()
         try:
@@ -499,7 +652,9 @@ class DiagramCanvas(QGraphicsView):
         self.add_block(type_id, event.position())
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
-        """拖曳中的模組會放在哪裡。"""
+        """拖曳中的連線，或拖曳中的模組會放在哪裡。"""
+        if self._wire is not None and self._wire.dragged:
+            self._draw_wire(painter, self._wire)
         if self._ghost is None:
             return
         center, block = self._ghost
@@ -509,6 +664,135 @@ class DiagramCanvas(QGraphicsView):
         )
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(QRectF(*corner, WIDTH, block_height(block)), 4, 4)
+
+    # --- 連接 ---
+
+    def _port_at(
+        self, at: QPointF, sides: Sequence[bool] = (False, True)
+    ) -> tuple[PortRef, bool] | None:
+        """縮小到看不清楚埠時不處理，才能拖曳模組。"""
+        if self.diagram.model is None or self.zoom < _NAME_ZOOM:
+            return None
+        return self.diagram.port_at(at, self.zoom, sides)
+
+    def _press_port(self, event: QMouseEvent) -> bool:
+        """按在埠上時準備拉出連線；要拖曳一段距離才開始。"""
+        at = self.mapToScene(event.position().toPoint())
+        found = self._port_at(at) if self.editable else None
+        if found is None:
+            return False
+        start, output = found
+        model, errors = self.diagram.model, {}
+        for end in self.diagram.ports(output=not output):
+            errors[end] = model.connect_error(*((start, end) if output else (end, start)))
+        self._wire = _Wire(start, output, event.clone(), errors, at)
+        return True
+
+    def _move_wire(self, event: QMouseEvent) -> None:
+        wire = self._wire
+        distance = event.position() - wire.press.position()
+        if not wire.dragged and distance.manhattanLength() < QApplication.startDragDistance():
+            return
+        wire.dragged = True
+        wire.at = self.mapToScene(event.position().toPoint())
+        wire.end = self._wire_end(wire)
+        if wire.end is None:
+            side = "輸入" if wire.output else "輸出"
+            self._tell(f"拖到另一個模組的{side}埠上放開，按 Esc 取消；圓圈是可以連接的埠")
+        elif (error := wire.errors[wire.end]) is not None:
+            self._tell(f"不能連接\n{error}", problem=True)
+        else:
+            ends = (wire.start, wire.end) if wire.output else (wire.end, wire.start)
+            names = [f"「{self.diagram.model.node(r.block_id).name}」的 {r.port}" for r in ends]
+            self._tell(f"放開後連接：{' → '.join(names)}")
+        self.viewport().update()
+
+    def _wire_end(self, wire: _Wire) -> PortRef | None:
+        """滑鼠指到的埠。指到方塊的其他部分時，選最近且可以連接的埠；都不行時選最近的。"""
+        exact = self._port_at(wire.at, (not wire.output,))
+        if exact is not None:
+            return exact[0]
+        block_id = self.diagram.block_at(wire.at)
+        if block_id is None or block_id == wire.start.block_id:  # 接回自己必須明確指到埠
+            return None
+
+        def rank(ref: PortRef) -> tuple[bool, float]:
+            y = self.diagram.port_position(ref, output=not wire.output).y()
+            return wire.errors[ref] is not None, abs(y - wire.at.y())
+
+        return min((ref for ref in wire.errors if ref.block_id == block_id), key=rank, default=None)
+
+    def _release_wire(self, event: QMouseEvent) -> None:
+        wire = self._wire
+        if not wire.dragged:
+            self._cancel_wire()
+            super().mousePressEvent(wire.press)
+            super().mouseReleaseEvent(event)
+            return
+        self._move_wire(event)
+        if wire.end is not None and not wire.ok:
+            self._wire = None
+            self.viewport().update()
+            self._notice_timer.start(_NOTICE_MS)  # 放得太快時仍看得到原因
+            return
+        self._cancel_wire()
+        if wire.end is not None:
+            ends = (wire.start, wire.end) if wire.output else (wire.end, wire.start)
+            self.diagram.connect_ports(*ends)
+
+    def _cancel_wire(self) -> bool:
+        """放棄拖曳中的連線並收起說明；沒有在拖曳時回傳 False。"""
+        used, self._wire = self._wire is not None, None
+        self._notice_timer.stop()
+        self.notice.hide()
+        self.viewport().update()
+        return used
+
+    def _tell(self, text: str, *, problem: bool = False) -> None:
+        palette = self.palette()
+        base = palette.color(QPalette.ColorRole.Base)
+        color = themed_color("red", palette) if problem else palette.color(QPalette.ColorRole.Text)
+        palette.setColor(QPalette.ColorRole.Window, base)
+        palette.setColor(QPalette.ColorRole.WindowText, color)
+        self.notice.setPalette(palette)
+        self.notice.setText(visible(text))
+        self._place_notice()
+        self.notice.show()
+
+    def _place_notice(self) -> None:
+        area = self.viewport().rect().adjusted(*(_NOTICE_MARGIN * i for i in (1, 1, -1, -1)))
+        width = min(self.notice.sizeHint().width(), area.width())
+        width = area.width() if self.notice.heightForWidth(width) > area.height() / 3 else width
+        height = self.notice.heightForWidth(width)
+        self.notice.setGeometry(area.left(), area.bottom() + 1 - height, width, height)
+
+    def _draw_wire(self, painter: QPainter, wire: _Wire) -> None:
+        palette = self.palette()
+        highlight = palette.color(QPalette.ColorRole.Highlight)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(_screen_pen(highlight, 1.6))
+        radius = max(6, 4 / self.zoom)
+        for ref, error in wire.errors.items():
+            if error is None:
+                center = self.diagram.port_position(ref, output=not wire.output)
+                painter.drawEllipse(center, radius, radius)
+        color = highlight if wire.ok else _blend(palette, 0.7)
+        if wire.end is not None and not wire.ok:
+            color = themed_color("red", palette)
+        begin = self.diagram.port_position(wire.start, output=wire.output)
+        away = QPointF(STUB if wire.output else -STUB, 0)
+        points = [begin, begin + away, wire.at]
+        if wire.end is not None:
+            tip = self.diagram.port_position(wire.end, output=not wire.output)
+            points[2:] = [tip - away, tip]
+        style = Qt.PenStyle.SolidLine if wire.ok else Qt.PenStyle.DashLine
+        painter.setPen(_screen_pen(color, 2, style))
+        painter.drawPolyline(QPolygonF(points))
+
+    def _delete(self) -> None:
+        if self.editable:
+            self._cancel_wire()  # 收起先前的說明
+            self.diagram.delete_selection()
 
     def _scroll(self, dx: int, dy: int) -> None:
         for bar, distance in ((self.horizontalScrollBar(), dx), (self.verticalScrollBar(), dy)):
@@ -523,6 +807,8 @@ class DiagramCanvas(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
         elif self._space:
             self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+        elif self._over_port:
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.viewport().unsetCursor()
 
@@ -545,6 +831,7 @@ class DiagramCanvas(QGraphicsView):
         super().resizeEvent(event)
         if self._fitted:
             self.fit()
+        self._place_notice()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         turned = event.angleDelta().y()
@@ -560,11 +847,22 @@ class DiagramCanvas(QGraphicsView):
             self._show_cursor()
         elif self._pan is None and left:  # 其他按鍵還沒有功能，也不可清除選取
             self._fitted = False
-            super().mousePressEvent(event)
+            self._cancel_wire()
+            if not self._press_port(event):
+                super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._pan is None:
+            if self._wire is not None:
+                self._move_wire(event)
+                return
             super().mouseMoveEvent(event)
+            if event.buttons() == Qt.MouseButton.NoButton:
+                at = self.mapToScene(event.position().toPoint())
+                over = self.editable and self._port_at(at) is not None
+                if over != self._over_port:
+                    self._over_port = over
+                    self._show_cursor()
             return
         at = event.position().toPoint()
         self._scroll(self._pan.x() - at.x(), self._pan.y() - at.y())
@@ -572,7 +870,10 @@ class DiagramCanvas(QGraphicsView):
         self._fitted = False
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._pan is None:
+        if self._wire is not None:
+            if event.button() is Qt.MouseButton.LeftButton:
+                self._release_wire(event)
+        elif self._pan is None:
             super().mouseReleaseEvent(event)
         elif event.buttons() == Qt.MouseButton.NoButton:
             self._stop_pan()
@@ -585,12 +886,16 @@ class DiagramCanvas(QGraphicsView):
             self.zoom_by(_ZOOM_STEP)
         elif event.matches(QKeySequence.StandardKey.ZoomOut):
             self.zoom_by(1 / _ZOOM_STEP)
+        elif plain and event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            if self._wire is None:  # 拖曳途中不處理，和方向鍵相同
+                self._delete()
         elif plain and event.key() in _ARROWS:
-            self._nudge(*_ARROWS[event.key()])
+            if self._wire is None:
+                self._nudge(*_ARROWS[event.key()])
         elif plain and event.key() == Qt.Key.Key_Home:
             self.fit()
         elif plain and event.key() == Qt.Key.Key_Escape:
-            if not self.diagram.cancel():
+            if not self._cancel_wire() and not self.diagram.cancel():
                 self.diagram.clearSelection()
         elif plain and event.key() == Qt.Key.Key_Space:
             self._space = True
@@ -633,7 +938,7 @@ class DiagramView(QWidget):
         super().__init__(parent)
         self.canvas = DiagramCanvas()
         self.canvas.failed.connect(self.failed)
-        self.canvas.diagram.added.connect(self.edited)
+        self.canvas.diagram.changed.connect(self.edited)
         self.palette_view = BlockPalette(registry)
         self.palette_view.chosen.connect(self.canvas.add_block)
         self.palette_button = QPushButton("模組面板")
@@ -682,14 +987,14 @@ class DiagramView(QWidget):
         self.canvas.set_model(model)
 
     def set_editable(self, editable: bool) -> None:
-        """執行中不可加入模組；移動位置不受影響。"""
+        """執行中不可增減模組與連線；移動位置不受影響。"""
         if editable != self.canvas.editable:
             self.canvas.editable = editable
             self._show_hint()
 
     def _show_hint(self) -> None:
-        warning = "" if self.canvas.editable else "執行中不能加入模組，須先停止。"
-        self.hint.setText(f"{warning}{_HINT}。加入的模組與移動後的位置目前不能存檔。")
+        warning = "" if self.canvas.editable else "執行中不能修改模型，須先停止。"
+        self.hint.setText(f"{warning}{_HINT}。修改後的方塊圖目前不能存檔，也不能復原。")
 
     def _show_zoom(self) -> None:
         self.zoom_label.setText(f"{self.canvas.zoom:.0%}")

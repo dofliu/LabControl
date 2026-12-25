@@ -235,7 +235,7 @@ def test_nothing_can_be_added_without_a_model_or_while_running(view):
     model = view.canvas.diagram.model
     assert "執行中" not in view.hint.text()
     view.set_editable(False)
-    assert "執行中不能加入" in view.hint.text()
+    assert "執行中不能修改" in view.hint.text()
     for cls in (QDragEnterEvent, QDragMoveEvent, QDropEvent):
         assert not drag_event(view, cls, QPoint(100, 100), mime())
     view.palette_view.chosen.emit(GAIN)

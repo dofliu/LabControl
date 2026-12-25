@@ -276,21 +276,32 @@ class Model:
 
     def connect(self, source: tuple[str, str], target: tuple[str, str]) -> None:
         """由輸出埠接到輸入埠。跟隨輸入的維度要看整個模型，由 ``check`` 檢查。"""
-        source, target = PortRef(*source), PortRef(*target)
+        error = self.connect_error(source, target)
+        if error is not None:
+            raise error
+        self._links[PortRef(*target)] = PortRef(*source)
+
+    def connect_error(
+        self, source: tuple[str, str], target: tuple[str, str]
+    ) -> LabControlError | None:
+        """``connect`` 會丟出的錯誤；可以連接時為 None。不修改模型，供介面在放開滑鼠前檢查。"""
+        try:
+            return self._connect_error(PortRef(*source), PortRef(*target))
+        except LabControlError as error:  # 模組或埠不存在
+            return error
+
+    def _connect_error(self, source: PortRef, target: PortRef) -> LabControlError | None:
         output = self._find_port(source, output=True)
         input_ = self._find_port(target, output=False)
         existing = self._links.get(target)
         if existing is not None:
-            raise ModelError(
+            return ModelError(
                 f"輸入已經接到{self._describe(existing)}",
                 fix="先刪除原有的連線；要合成多個訊號時，使用加減或合併模組",
                 block=self.node(target.block_id).name,
                 port=target.port,
             )
-        error = self._mismatch(source, output, output.shape, target, input_)
-        if error is not None:
-            raise error
-        self._links[target] = source
+        return self._mismatch(source, output, output.shape, target, input_)
 
     def disconnect(self, target: tuple[str, str]) -> None:
         """刪除接到這個輸入埠的連線。"""

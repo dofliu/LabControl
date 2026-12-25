@@ -146,7 +146,7 @@ class MainWindow(QMainWindow):
     def _build_central(self) -> None:
         welcome = QLabel(
             "還沒有開啟模型\n\n按「開啟」選擇模型檔，例如專案 examples 資料夾中的範例。\n"
-            "目前可以加入模組，但還不能連線與存檔；建立模型請使用 Python，做法見 docs/USER_GUIDE.md。"
+            "目前可以加入、連接與刪除模組，但還不能修改參數與存檔；建立模型請使用 Python，做法見 docs/USER_GUIDE.md。"
         )
         welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
         welcome.setWordWrap(True)
@@ -257,6 +257,8 @@ class MainWindow(QMainWindow):
         """模型改變後重新檢查。先前的結果不再對應這個模型，因此清除；調整過的參數保留。"""
         for item in self.panel.adjusted:
             self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item.current
+        left = {node.id for node in self._opened.model.nodes}
+        self._adjusted = {i: values for i, values in self._adjusted.items() if i in left}
         self._execution = None
         self._notices = examine(self._opened.model, self._opened.settings)
         self._show_model()
