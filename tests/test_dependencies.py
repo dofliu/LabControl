@@ -140,7 +140,7 @@ def direct_writes(source: str, package: str) -> list[int]:
 
 def test_only_the_safety_layer_writes_to_devices():
     # 其他檔案改為呼叫 SafeOutputs.write 時，逐一確認對象後列在這裡。
-    reviewed = {Path("io/safety.py")}
+    reviewed = {Path("io/safety.py"), Path("engine/realtime.py")}
     found = {}
     for path in ROOT.rglob("*.py"):
         relative = path.relative_to(ROOT)

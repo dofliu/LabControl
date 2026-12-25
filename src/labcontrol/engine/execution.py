@@ -1,9 +1,8 @@
-"""執行控制：在獨立執行緒執行模擬，可開始、暫停、單步、停止、調整倍速與參數，並支援斷點。"""
+"""執行控制：在獨立執行緒執行模擬，可暫停、單步、調整倍速與參數，並支援斷點與即時執行。"""
 
 from __future__ import annotations
 
 import threading
-from collections import deque
 from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
@@ -13,15 +12,16 @@ from time import perf_counter
 from typing import Any, Self
 
 from labcontrol.engine.breakpoints import Breakpoint, Watch
+from labcontrol.engine.pacing import MAX_LAG as MAX_LAG
+from labcontrol.engine.pacing import CycleStats, CycleTimer, Pacer
+from labcontrol.engine.realtime import RealTime
 from labcontrol.engine.simulation import Simulation, SimulationError
 
-# 落後在這個時間（秒）以內時會趕上；超過的部分放棄，避免長時間落後之後突然快轉。
-MAX_LAG = 0.25
-# 實際倍速取最近這段時間（秒）的平均。
-_WINDOW = 1.0
-_SAMPLE_INTERVAL = 0.05
 # 單次等待的上限（秒）；作業系統不接受太長的等待，醒來後會重新計算。
 _LONGEST_WAIT = 3600.0
+# 即時執行時，最後這段時間（秒）改用 time.sleep：Windows 上等待鎖的誤差可達約 16 毫秒，
+# time.sleep 則使用高解析度的計時器。這段時間不能中斷，因此暫停與停止最多晚這麼久。
+_PRECISE_WAIT = 0.02
 
 
 class RunState(Enum):
@@ -45,7 +45,8 @@ class RunStatus:
 
     ``speed`` 是要求的倍速（模擬秒數／實際秒數），None 表示不限速。``actual_speed`` 是最近約
     1 秒的實際倍速，沒有在連續執行或還量不到時為 None。``behind`` 表示計算追不上要求的倍速。
-    ``hits`` 是在這個時刻觸發的斷點，時間前進後清除。
+    ``hits`` 是在這個時刻觸發的斷點，時間前進後清除。``timing`` 只在即時執行時有，是這次執行到
+    目前為止的週期量測；此時 ``behind`` 表示最近 1 秒內略過了週期。
     """
 
     state: RunState
@@ -55,51 +56,7 @@ class RunStatus:
     behind: bool
     error: BaseException | None
     hits: tuple[Hashable, ...] = ()
-
-
-class Pacer:
-    """決定下一步要等多久，並量測實際倍速。時刻由呼叫者提供，本身不讀時鐘也不等待。"""
-
-    def __init__(self, speed: float | None) -> None:
-        self.speed = speed
-        self.restart()
-
-    def restart(self) -> None:
-        """重新對時；開始、繼續與改變倍速時使用，暫停的時間因此不算落後。"""
-        self._origin: tuple[float, float] | None = None  # 對齊的實際時刻與模擬時刻
-        self._samples: deque[tuple[float, float]] = deque()
-        self._limited: float | None = None  # 最近一次放棄落後時間的時刻
-
-    def delay(self, now: float, time: float, following: float) -> float:
-        """模擬在 ``time``、下一步到 ``following`` 時，還要等幾秒才計算；不必等時小於等於 0。"""
-        samples = self._samples
-        if not samples or now - samples[-1][0] >= _SAMPLE_INTERVAL and time > samples[-1][1]:
-            samples.append((now, time))
-            # 保留一筆較舊的，步長很長時才有兩筆可以計算。
-            while len(samples) > 2 and now - samples[1][0] >= _WINDOW:
-                samples.popleft()
-        if self.speed is None:
-            return 0.0
-        if self._origin is None:
-            self._origin = (now, time)
-        # 由對齊點計算，等待的誤差不會累積。
-        wall, start = self._origin
-        ahead = wall + (following - start) / self.speed - now
-        if ahead < -MAX_LAG:
-            self._origin = (wall - ahead - MAX_LAG, start)
-            self._limited = now
-            return -MAX_LAG
-        return ahead
-
-    @property
-    def actual_speed(self) -> float | None:
-        if len(self._samples) < 2:
-            return None
-        (wall, time), (last_wall, last_time) = self._samples[0], self._samples[-1]
-        return (last_time - time) / (last_wall - wall)
-
-    def behind(self, now: float) -> bool:
-        return self._limited is not None and now - self._limited < _WINDOW
+    timing: CycleStats | None = None
 
 
 @dataclass
@@ -121,6 +78,10 @@ class Execution:
 
     執行中讀取訊號使用 ``latest``，讀取波形使用 ``simulation.reader`` 或 ``simulation.result``。
     ``simulation`` 的其他部分只有在暫停或結束時才可以從其他執行緒使用，否則會取得不一致的資料。
+
+    填入 ``realtime`` 時依實際時間執行：倍速固定為 1，每個週期讀取輸入、計算一步，再送出命令。
+    落後時略過週期，不連續補算，模擬時間因此比實際時間慢。暫停、停止、完成與發生例外時都送出
+    安全值並停用輸出，之後須由操作者重新啟用；暫停中的單步只讀取與計算，不送出命令。
     """
 
     def __init__(
@@ -129,10 +90,16 @@ class Execution:
         stop_time: str | float | Fraction | None = None,
         *,
         speed: float | None = 1.0,
+        realtime: RealTime | None = None,
     ) -> None:
         self.simulation = simulation
         self._last = self._steps_until(stop_time)
-        self._pacer = Pacer(_checked_speed(speed))
+        self._realtime = realtime
+        self._clock = perf_counter if realtime is None else realtime.clock
+        self._pacer = Pacer(self._checked_speed(speed))
+        if realtime is not None:
+            realtime.check(simulation)
+            self._pacer = CycleTimer(float(simulation.step))
         # 以下資料都在取得這個鎖之後才能讀寫；計算時不持有鎖，因此讀取狀態不會被計算拖住。
         self._changed = threading.Condition()
         self._thread: threading.Thread | None = None
@@ -141,6 +108,7 @@ class Execution:
         self._error: BaseException | None = None
         self._pause = False
         self._stop = False
+        self._release = False  # 即時執行暫停後，還沒停用輸出
         self._steps = 0  # 還沒計算的單步數
         self._latest: tuple[float, tuple[Any, ...]] = (0.0, ())
         # 「模組識別碼 → 已檢查的參數」：正在套用的，以及等待套用的各批（依序，每批之間至少隔一步）。
@@ -161,9 +129,10 @@ class Execution:
                 self._time,
                 pacer.speed,
                 pacer.actual_speed if running else None,
-                running and pacer.behind(perf_counter()),
+                running and pacer.behind(self._clock()),
                 self._error,
                 self._hits,
+                pacer.stats if isinstance(pacer, CycleTimer) else None,
             )
 
     @property
@@ -233,10 +202,15 @@ class Execution:
             if self._thread is not None:
                 self._thread.join()  # 狀態已是結束，執行緒不再需要鎖，很快就會離開
             self._time, self._error, self._latest = 0.0, None, (0.0, ())
-            self._pause, self._stop, self._steps = paused, False, 0
+            self._pause, self._stop, self._steps = False, False, 0
+            self._release = False
+            if paused:
+                self._request_pause()
             self._hits = ()
             for watch in self._watches.values():
                 watch.restart()
+            if isinstance(self._pacer, CycleTimer):
+                self._pacer = CycleTimer(self._pacer.period)  # 重新量測
             self._pacer.restart()
             # 計算卡住時（例如自訂程式碼的無窮迴圈）仍能關閉程式。
             thread = threading.Thread(target=self._work, name="LabControl 模擬", daemon=True)
@@ -246,8 +220,13 @@ class Execution:
     def pause(self) -> None:
         """目前這一步算完後暫停。已暫停或已結束時沒有影響。"""
         with self._changed:
-            self._pause = True
+            self._request_pause()
             self._changed.notify_all()
+
+    def _request_pause(self) -> None:
+        """須持有鎖。即時執行時一定停用輸出，即使在生效之前又繼續。"""
+        if not self._pause:
+            self._pause, self._release = True, self._realtime is not None
 
     def resume(self) -> None:
         """由暫停處繼續，並放棄還沒計算的單步。執行中或已結束時沒有影響。"""
@@ -273,7 +252,7 @@ class Execution:
 
     def set_speed(self, speed: float | None) -> None:
         """改變倍速，由目前的時刻起算；None 表示不限速。"""
-        speed = _checked_speed(speed)
+        speed = self._checked_speed(speed)
         with self._changed:
             self._pacer.speed = speed
             self._pacer.restart()
@@ -330,13 +309,19 @@ class Execution:
         error = None
         try:
             self._apply()
-            self.simulation.start()
+            self._cycle(self.simulation.start)
             while not isinstance(action := self._next(), RunState):
                 action()
             outcome = action
+            # 先送出安全值，再執行模組的 terminate，因為它可能很久或失敗。
+            self._disable_outputs(f"模擬{outcome.value}")
             self.simulation.close()
         except BaseException as caught:  # 任何例外都要交給使用者，不可只結束執行緒
             outcome, error = RunState.FAILED, caught
+            try:
+                self._disable_outputs("模擬發生錯誤")
+            except Exception as failure:
+                error.add_note(f"停用輸出時另有錯誤：{failure}")
             try:
                 self.simulation.close()  # 套用參數失敗時，模組還沒有釋放
             except Exception as failure:
@@ -372,6 +357,9 @@ class Execution:
                     return RunState.FINISHED
                 if self._stop:
                     return RunState.STOPPED
+                if self._release:
+                    self._release = False
+                    return lambda: self._disable_outputs("模擬已暫停")
                 if self._waiting and any(s[0].changes for s in self._waiting.values()):
                     return self._apply
                 if self._steps:
@@ -382,9 +370,18 @@ class Execution:
                     self._changed.notify_all()
                     self._changed.wait()
                     continue
-                delay = self._pacer.delay(perf_counter(), self._time, simulation.next_time)
+                delay = self._pacer.delay(self._clock(), self._time, simulation.next_time)
                 if delay <= 0:
                     return self._advance()
+                if self._realtime is not None:
+                    if delay <= _PRECISE_WAIT:
+                        self._changed.release()  # 等待時不可擋住其他執行緒
+                        try:
+                            self._realtime.sleep(delay)
+                        finally:
+                            self._changed.acquire()
+                        continue
+                    delay -= _PRECISE_WAIT
                 self._changed.wait(min(delay, _LONGEST_WAIT))
 
     def _check_breakpoints(self) -> None:
@@ -394,14 +391,45 @@ class Execution:
         found = [key for key, w in self._watches.items() if w.hit(values[w.breakpoint.index])]
         if found:
             self._hits = tuple(dict.fromkeys((*self._hits, *found)))
-            self._pause, self._steps = True, 0
+            self._request_pause()
+            self._steps = 0
 
     def _advance(self) -> Callable[[], None]:
         """前進一步的動作。已套用的參數在這一步都會用到，因此接著可以套用下一批；須持有鎖。"""
         if self._waiting:
             self._waiting = {b: stages[1:] for b, stages in self._waiting.items() if stages[1:]}
         self._hits = ()
-        return self.simulation.advance
+        return lambda: self._cycle(self.simulation.advance)
+
+    def _cycle(self, compute: Callable[[], None]) -> None:
+        """計算一步；即時執行時，先讀取輸入，算完再送出命令，並量測時間。"""
+        realtime, timer = self._realtime, self._pacer
+        if realtime is None:
+            compute()
+            return
+        with self._changed:
+            timed = not self._pause  # 單步沒有固定的週期，不列入量測
+            if timed:
+                timer.begin(self._clock())
+        realtime.read()
+        compute()
+        with self._changed:
+            send = not (self._pause or self._stop or self._release)
+        if send:
+            realtime.send(self.simulation.signals)
+        if timed:
+            with self._changed:
+                timer.end(self._clock())
+
+    def _disable_outputs(self, reason: str) -> None:
+        if self._realtime is not None:
+            self._realtime.disable(reason)
+
+    def _checked_speed(self, speed: float | None) -> float | None:
+        speed = _checked_speed(speed)
+        if self._realtime is not None and speed != 1:
+            raise SimulationError("即時執行不能改變倍速", fix="倍速使用 1")
+        return speed
 
 
 def _checked_speed(speed: float | None) -> float | None:

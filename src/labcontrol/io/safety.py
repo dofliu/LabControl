@@ -150,6 +150,11 @@ class SafeOutputs:
         return OutputState.STOPPED if self._stopped else self._state
 
     @property
+    def channels(self) -> Mapping[str, ChannelSpec]:
+        """設定了限制、可以使用的輸出通道。"""
+        return {name: output.channel for name, output in self._outputs.items()}
+
+    @property
     def device_state(self) -> DeviceState:
         return self._device.state
 
@@ -216,12 +221,12 @@ class SafeOutputs:
             self._reason = ""
             self._state = OutputState.ENABLED
 
-    def disable(self) -> None:
+    def disable(self, reason: str = "操作者關閉輸出") -> None:
         """送出安全值並停用輸出。無法確認裝置收到時丟出 ``UnsafeStateError``。"""
         with self._lock:
             if self._state is OutputState.CLOSED:
                 return
-            self._raise_unconfirmed(self._trip("操作者關閉輸出"))
+            self._raise_unconfirmed(self._trip(reason))
 
     def emergency_stop(self) -> bool:
         """立即擋下之後的命令並送出安全值；回傳裝置是否確認收到。

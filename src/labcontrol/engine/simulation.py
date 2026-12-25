@@ -209,6 +209,11 @@ class Simulation:
         return self._count
 
     @property
+    def fixed_step(self) -> bool:
+        """是否使用定步長求解器；此時每次 ``advance`` 都前進一個步長。"""
+        return self._solve is not None
+
+    @property
     def next_time(self) -> float:
         """下一個主要時間步的時刻。"""
         return self._time(self._count + 1)
