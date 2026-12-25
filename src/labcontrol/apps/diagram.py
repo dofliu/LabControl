@@ -130,17 +130,33 @@ def dropped(block: Block, x: float, y: float) -> Point:
 
 def free_spot(model: Model, block: Block, wanted: Point) -> Point:
     """由 ``wanted`` 往下找第一個不碰到其他模組與名稱的位置；找到範圍之外時仍用 ``wanted``。"""
-    height, y = block_height(block), wanted.y
-    near = [
-        (point.y, point.y + block_height(node.block) + GAP_Y)
+    return Point(wanted.x, wanted.y + free_shift(model, [(block, wanted)]))
+
+
+def free_shift(model: Model, placed: Iterable[tuple[Block, Point]]) -> int:
+    """一組模組最少要一起往下移多少，才不碰到 ``model`` 的模組與名稱；是格線的倍數。
+
+    會超出允許的範圍時回傳 0。
+    """
+    placed = list(placed)
+    others = [
+        (point, block_height(node.block) + GAP_Y)
         for node in model.nodes
         if (point := model.position(node.id)) is not None
-        and abs(point.x - wanted.x) < WIDTH + GAP_X
     ]
-    for top, bottom in sorted(near):
-        if top < y + height + GAP_Y and y < bottom:
-            y = math.ceil(bottom / GRID) * GRID
-    return Point(wanted.x, y) if y <= POSITION_LIMIT else wanted
+    # 每一對模組不可使用的位移範圍（不含兩端）。
+    blocked = [
+        (other.y - block_height(block) - GAP_Y - point.y, other.y + height - point.y)
+        for block, point in placed
+        for other, height in others
+        if abs(other.x - point.x) < WIDTH + GAP_X
+    ]
+    shift = 0
+    for low, high in sorted(blocked):
+        if low < shift < high:
+            shift = math.ceil(high / GRID) * GRID
+    lowest = max(point.y for _, point in placed)
+    return shift if lowest + shift <= POSITION_LIMIT else 0
 
 
 def place_missing(model: Model) -> bool:

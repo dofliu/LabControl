@@ -1,4 +1,4 @@
-"""方塊圖的畫面：模組圖形、連線與格線，以及平移、縮放、選取、移動、連接、刪除、修改與復原。
+"""方塊圖的畫面：模組圖形、連線與格線，以及平移、縮放、選取、移動、連接、刪除、複製、修改與復原。
 
 外觀完全由模組的規格產生，不為個別模組寫專用的圖形。大小與位置的計算在 ``apps/diagram.py``，
 連線的走法在 ``apps/routing.py``。
@@ -13,9 +13,10 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QContextMenuEvent,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDragMoveEvent,
@@ -40,12 +41,21 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
+from labcontrol.apps.clipboard import (
+    MIME,
+    avoid,
+    bounds,
+    center_at,
+    copy_blocks,
+    read_blocks,
+)
 from labcontrol.apps.diagram import (
     GRID,
     PORT_GAP,
@@ -86,10 +96,10 @@ _LINK_REACH = 10  # 點選連線時可接受的寬度
 _PORT_INSIDE, _PORT_OUTSIDE = 8, 12
 _PORT_PIXELS, _PORT_SIDE_PIXELS = 8, 6  # 在畫面上的最小範圍：往外與上下
 _NOTICE_MARGIN = 8
-_NOTICE_MS = 6000  # 不能連接時，放開滑鼠後說明保留的時間
+_NOTICE_MS = 6000  # 不能連接或貼上的說明保留的時間
 _HINT = (
     "由埠或連線拖曳到另一個埠可連接，拖曳方塊可移動，雙擊可修改參數，選取後按 Delete 刪除；在空白處拖曳可框選，"
-    "按住 Ctrl 點選可複選；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
+    "按住 Ctrl 點選可複選，按右鍵可複製與貼上；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
 )
 
 _UNDO_KEYS = {  # 和操作面板使用相同的按鍵
@@ -475,7 +485,25 @@ class DiagramScene(QGraphicsScene):
         self._record(f"連接「{names[0]}」到「{names[1]}」")
         self.changed.emit()
 
-    def delete_selection(self) -> bool:
+    def insert(self, part: Model) -> list[str]:
+        """加入 ``part`` 的全部內容並只選取加入的模組，回傳它們的識別碼。"""
+        self.cancel()
+        added = [*self.model.insert(part).values()]
+        self.clearSelection()
+        for block_id in added:
+            self._show_block(self.model.node(block_id)).setSelected(True)
+        self._update_links()
+        self._record(f"貼上 {len(added)} 個模組")
+        self.changed.emit()
+        return added
+
+    def cut_blocks(self) -> bool:
+        """刪除選取的模組。只選取而沒有被複製的連線不刪除。"""
+        for item in self.links:
+            item.setSelected(False)
+        return self.delete_selection("剪下")
+
+    def delete_selection(self, verb: str = "刪除") -> bool:
         """刪除選取的連線與模組，以及接在這些模組上的連線；沒有刪除時回傳 False。"""
         links = [item.link for item in self.links if item.isSelected()]
         blocks = self.selection
@@ -490,7 +518,7 @@ class DiagramScene(QGraphicsScene):
         self._update_links()
         count -= len(self.links)  # 包含隨著模組一起刪除的連線
         parts = [f"{len(blocks)} 個模組"] * bool(blocks) + [f"{count} 條連線"] * bool(count)
-        self._record(f"刪除 {'與 '.join(parts)}")
+        self._record(f"{verb} {'與 '.join(parts)}")
         self.changed.emit()
         return True
 
@@ -612,6 +640,11 @@ class DiagramScene(QGraphicsScene):
         self.model.place(positions)
         self._show_at(positions, final=True)
         self._record(_moved_label(chosen), merge=repeated)
+
+
+def _area(part: Model) -> QRectF:
+    left, top, right, bottom = bounds(part)
+    return QRectF(left, top, right - left, bottom - top)
 
 
 def _moved_label(blocks: Collection[str]) -> str:
@@ -912,6 +945,10 @@ class DiagramCanvas(QGraphicsView):
         self._place_notice()
         self.notice.show()
 
+    def _tell_briefly(self, text: str) -> None:
+        self._tell(text)
+        self._notice_timer.start(_NOTICE_MS)
+
     def _place_notice(self) -> None:
         area = self.viewport().rect().adjusted(*(_NOTICE_MARGIN * i for i in (1, 1, -1, -1)))
         width = min(self.notice.sizeHint().width(), area.width())
@@ -948,6 +985,120 @@ class DiagramCanvas(QGraphicsView):
         if self.editable:
             self._cancel_wire()  # 收起先前的說明
             self.diagram.delete_selection()
+
+    # --- 複製與貼上 ---
+
+    @property
+    def _dragging(self) -> bool:
+        """拖曳途中不處理複製與貼上。"""
+        busy = self._wire is not None or self._pan is not None or self.diagram.moving
+        return busy or not self.rubberBandRect().isNull()
+
+    def copy(self) -> bool:
+        """複製選取的模組與它們之間的連線；執行中也可以。沒有複製時，剪貼簿不變。"""
+        if self.diagram.model is None or self._dragging:
+            return False
+        self._cancel_wire()  # 收起先前的說明
+        chosen = self.diagram.selection
+        if not chosen:
+            self._tell_briefly("先選取要複製的模組；只選取連線時不能複製")
+            return False
+        try:
+            text = copy_blocks(self.diagram.model, chosen)
+        except LabControlError as error:
+            self.failed.emit("無法複製", error)
+            return False
+        data = QMimeData()
+        data.setData(MIME, text.encode())
+        QApplication.clipboard().setMimeData(data)
+        return True
+
+    def cut(self) -> None:
+        if self._changeable("剪下") and self.copy():
+            self.diagram.cut_blocks()
+
+    def paste(self, at: QPointF | None = None) -> None:
+        """貼上模組，以畫面上的 ``at`` 為中心。
+
+        省略 ``at`` 時放在原本的位置附近的空位；原本的位置不在畫面內時，放在畫面中央附近。
+        """
+        if self.diagram.model is None or self._dragging or not self._changeable("貼上"):
+            return
+        self._cancel_wire()
+        data = QApplication.clipboard().mimeData()
+        if data is None or not data.hasFormat(MIME):
+            self._tell_briefly("剪貼簿沒有模組；先在方塊圖選取模組並複製")
+            return
+        try:
+            text = bytes(data.data(MIME).data()).decode(errors="replace")
+            part = read_blocks(text, self.diagram.model)
+        except LabControlError as error:
+            self.failed.emit("無法貼上", error)
+            return
+        shown = self.mapToScene(self.viewport().rect()).boundingRect()
+        if at is not None:
+            inverse, _ = self.viewportTransform().inverted()
+            center = inverse.map(at)
+            center_at(part, center.x(), center.y())
+        else:
+            if not shown.intersects(_area(part)):
+                center_at(part, shown.center().x(), shown.center().y())
+            avoid(part, self.diagram.model)
+        area = _area(part)
+        self.diagram.insert(part)
+        self._fitted = False
+        if not shown.contains(area):
+            self.ensureVisible(area, _MARGIN, _MARGIN)
+
+    def _changeable(self, what: str) -> bool:
+        if not self.editable:
+            self._tell_briefly(f"執行中不能{what}，須先停止")
+        return self.editable
+
+    def context_menu(self, at: QPointF | None = None) -> QMenu:
+        """按右鍵的選單。``at`` 是畫面上的位置，用來決定貼到哪裡；以鍵盤開啟時省略。"""
+        diagram, chosen = self.diagram, self.diagram.selection
+        links = any(item.isSelected() for item in diagram.links)
+        clip = QApplication.clipboard().mimeData()
+        pasteable = clip is not None and clip.hasFormat(MIME)
+        menu = QMenu(self)
+        # 按鍵只寫在文字中：由 keyPressEvent 處理，另外設定快速鍵會重複。
+        for text, enabled, slot in (
+            ("修改…\tEnter", len(chosen) == 1, self.request_edit),
+            ("剪下\tCtrl+X", self.editable and bool(chosen), self.cut),
+            ("複製\tCtrl+C", bool(chosen), self.copy),
+            ("貼上\tCtrl+V", self.editable and pasteable, lambda: self.paste(at)),
+            ("刪除\tDelete", self.editable and (bool(chosen) or links), self._delete),
+        ):
+            action = menu.addAction(text)
+            action.setEnabled(enabled)
+            action.triggered.connect(lambda _=False, run=slot: run())
+        return menu
+
+    def _select_at(self, at: QPointF) -> None:
+        """按右鍵時選取指到的部分；已經選取時保留全部的選取。"""
+        where = self.mapToScene(at.toPoint())
+        block_id = self.diagram.block_at(where)
+        if block_id is not None:
+            hit = [self.diagram.blocks[block_id]]
+        else:
+            hit = self.diagram.links_at(where)
+        if not any(item.isSelected() for item in hit):
+            self.diagram.clearSelection()
+            for item in hit:
+                item.setSelected(True)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        event.accept()
+        if self.diagram.model is None or self._dragging:
+            return
+        at = None
+        if event.reason() is not QContextMenuEvent.Reason.Keyboard:
+            at = QPointF(event.pos())
+            self._select_at(at)
+        menu = self.context_menu(at)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(event.globalPos())
 
     def request_edit(self) -> None:
         """修改選取的模組；沒有選取或選取兩個以上時不處理。"""
@@ -1036,7 +1187,7 @@ class DiagramCanvas(QGraphicsView):
         if event.buttons() == event.button() and (middle or (left and self._space)):
             self._pan = event.position().toPoint()
             self._show_cursor()
-        elif self._pan is None and left:  # 其他按鍵還沒有功能，也不可清除選取
+        elif self._pan is None and left:  # 右鍵由 contextMenuEvent 處理，不可先清除選取
             self._fitted = False
             self._cancel_wire()
             if not self._press_port(event):
@@ -1087,6 +1238,14 @@ class DiagramCanvas(QGraphicsView):
             self._go(undo)
         elif event.matches(QKeySequence.StandardKey.SelectAll):
             self.diagram.select_all()
+        elif event.matches(QKeySequence.StandardKey.Copy):
+            self.copy()
+        elif event.matches(QKeySequence.StandardKey.Cut):
+            if not event.isAutoRepeat():
+                self.cut()
+        elif event.matches(QKeySequence.StandardKey.Paste):
+            if not event.isAutoRepeat():  # 按住不放時只貼上一次
+                self.paste()
         elif event.matches(QKeySequence.StandardKey.ZoomIn):
             self.zoom_by(_ZOOM_STEP)
         elif event.matches(QKeySequence.StandardKey.ZoomOut):

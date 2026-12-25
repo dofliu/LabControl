@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
@@ -260,6 +260,33 @@ class Model:
         self._spent_id += 1
         self._last_id = self._spent_id
         return block_id
+
+    def insert(self, other: Model) -> dict[str, str]:
+        """加入 ``other`` 的全部模組、連線與位置，回傳原本的識別碼 → 新的識別碼。
+
+        ``other`` 不變，兩者也不共用模組。名稱已經使用時改用其他編號。無法使用的模組與失效的連線
+        和開啟檔案時一樣保留，由 ``check`` 回報。對 ``other`` 的程式碼的同意不會帶過來。
+        """
+        ids: dict[str, str] = {}
+        nodes: dict[str, Node] = {}
+        used = {node.name for node in self.nodes}
+        for number, node in enumerate(other.nodes, self._spent_id + 1):
+            name = _unused_name(node.name, used)
+            used.add(name)
+            ids[node.id] = block_id = f"b{number}"
+            saved = SavedBlock(block_id, node.type_id, node.version, name, node.params)
+            nodes[block_id] = _restore_node(self._registry, saved, name)
+        if not nodes:
+            return ids
+        self._nodes |= nodes
+        for source, target in other.connections:
+            self._links[PortRef(ids[target.block_id], target.port)] = PortRef(
+                ids[source.block_id], source.port
+            )
+        self._positions |= {ids[i]: point for i, point in other._positions.items()}
+        self._spent_id += len(nodes)
+        self._last_id = self._spent_id
+        return ids
 
     def remove(self, block_id: str) -> None:
         """刪除模組與它的所有連線。"""
@@ -575,12 +602,7 @@ class Model:
         return Point(int(values[0]), int(values[1]))
 
     def _free_name(self, label: str) -> str:
-        used = {node.name for node in self.nodes}
-        name, number = label, 1
-        while name in used:
-            number += 1
-            name = f"{label} {number}"
-        return name
+        return _unused_name(label, {node.name for node in self.nodes})
 
     def _check_name(self, name: str, block_id: str | None = None) -> str:
         """錯誤訊息以名稱指出模組，因此同一模型中不可重複。``block_id`` 是改名的模組本身。"""
@@ -590,6 +612,18 @@ class Model:
         if any(node.name == name and node.id != block_id for node in self.nodes):
             raise ModelError(f"模組名稱「{name}」已經使用", fix="改用不同的名稱")
         return name
+
+
+def _unused_name(name: str, used: Collection[str]) -> str:
+    """沒有使用過的名稱：需要時加上編號，已有編號時由下一號開始。"""
+    if name not in used:
+        return name
+    found = re.fullmatch(r"(.*\S) ([1-9][0-9]{0,8})", name)
+    label, number = (found[1], int(found[2])) if found else (name, 1)
+    while name in used:
+        number += 1
+        name = f"{label} {number}"
+    return name
 
 
 def same_value(a: Any, b: Any) -> bool:

@@ -6,6 +6,7 @@ import contextlib
 import math
 import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from fractions import Fraction
 from numbers import Integral, Real
@@ -97,11 +98,21 @@ def save_model(
     _document().write(path, dump_model(model, settings))
 
 
-def dump_model(model: Model, settings: SimulationSettings | None = None) -> str:
-    """轉成模型檔的文字。結果只由模型的內容決定，與接線及填寫參數的先後無關。"""
+def dump_model(
+    model: Model,
+    settings: SimulationSettings | None = None,
+    *,
+    only: Collection[str] | None = None,
+) -> str:
+    """轉成模型檔的文字。結果只由模型的內容決定，與接線及填寫參數的先後無關。
+
+    ``only`` 是要包含的模組，省略時是全部；只寫出兩端都包含在內的連線。
+    """
     settings = settings or SimulationSettings()
     document = _document()
-    order = {node.id: i for i, node in enumerate(model.nodes)}
+    nodes = [node for node in model.nodes if only is None or node.id in only]
+    order = {node.id: i for i, node in enumerate(nodes)}
+    links = [link for link in model.connections if all(ref.block_id in order for ref in link)]
 
     def position(link: Connection) -> tuple[int, list[tuple[int, str]]]:
         # 數字部分依大小排列，讓 u10 排在 u2 之後。不使用模組的埠順序，因為外掛可能沒有安裝。
@@ -132,11 +143,11 @@ def dump_model(model: Model, settings: SimulationSettings | None = None) -> str:
                     for name in sorted(node.params)
                 },
             }
-            for node in model.nodes
+            for node in nodes
         ],
         "connections": [
             {"from": list(link.source), "to": list(link.target)}
-            for link in sorted(model.connections, key=position)
+            for link in sorted(links, key=position)
         ],
     }
     return render(data) + "\n"
