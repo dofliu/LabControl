@@ -123,3 +123,35 @@ def test_creating_blocks_does_not_load_pint():
         "assert 'pint' not in sys.modules\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def direct_writes(source: str, package: str) -> list[int]:
+    """使用 ``io`` 的程式中，呼叫 ``write`` 的行號。"""
+    if not any(n.startswith("labcontrol.io") for n in imported_modules(source, package)):
+        return []
+    return [
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "write"
+    ]
+
+
+def test_only_the_safety_layer_writes_to_devices():
+    # 其他檔案改為呼叫 SafeOutputs.write 時，逐一確認對象後列在這裡。
+    reviewed = {Path("io/safety.py")}
+    found = {}
+    for path in ROOT.rglob("*.py"):
+        relative = path.relative_to(ROOT)
+        package = ".".join(("labcontrol", *relative.parent.parts))
+        lines = direct_writes(path.read_text(encoding="utf-8"), package)
+        if lines:
+            found[relative] = lines
+    assert found.keys() == reviewed
+
+
+def test_direct_writes_are_detected():
+    source = "from labcontrol.io.simulated import SimulatedDevice\nSimulatedDevice().write({})\n"
+    assert direct_writes(source, "labcontrol.engine") == [2]
+    assert direct_writes("open('a', 'w').write('b')", "labcontrol.apps") == []
