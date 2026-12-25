@@ -2,7 +2,7 @@
 
 用於科學運算、模型建立、控制系統設計與計算模擬的 Python 桌面軟體。目標是用同一個模型走完：建模 → 模擬分析 → 控制設計 → 接硬體執行 → 實測比對。
 
-> **目前版本 0.2.0，仍在開發初期。** 圖形介面可以開啟並執行模型檔、即時顯示波形與方塊圖，並用滑桿、儀表、2D 機構動畫等面板元件調整參數與顯示訊號，元件可自由擺放、修改與複製，並可存成面板檔；可以由空白的方塊圖開始，由模組面板加入模組，並移動、連接、修改參數、複製與刪除，並修改模擬設定，可以復原與重做，連線會自動避開模組，完成後存成模型檔。可以用 Python 建立並執行模型，內建 7 個訊號源、6 個數學、5 個邏輯與路由、3 個連續動態、3 個離散動態、3 個非線性、3 個輸出模組、PID 控制器與自訂 Python 函數，並可存成模型檔，在命令列執行後輸出 CSV。沒有任何硬體功能。
+> **目前版本 0.2.0，仍在開發初期。** 圖形介面可以開啟並執行模型檔、即時顯示波形與方塊圖，並用滑桿、儀表、2D 機構動畫等面板元件調整參數與顯示訊號，元件可自由擺放、修改與複製，並可存成面板檔；可以由空白的方塊圖開始，由模組面板加入模組，並移動、連接、修改參數、複製與刪除，並修改模擬設定，可以復原與重做，連線會自動避開模組，完成後存成模型檔。可以用 Python 建立並執行模型，內建 7 個訊號源、6 個數學、5 個邏輯與路由、3 個連續動態、3 個離散動態、3 個非線性、3 個輸出模組、PID 控制器與自訂 Python 函數，也可以把一組模組收成子系統（還不能在方塊圖中建立或修改），並可存成模型檔，在命令列執行後輸出 CSV。沒有任何硬體功能。
 
 ## 安裝
 
@@ -43,7 +43,7 @@ labcontrol run 模型檔      # 執行模型檔，輸出 CSV
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 使用說明 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架構、規格與套件選擇 |
 | [docs/MODULES.md](docs/MODULES.md) | 模組目錄與驗證情形 |
-| [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[自訂](docs/blocks/custom.md) | 各模組的公式、參數與例子 |
+| [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[自訂](docs/blocks/custom.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
 | [docs/TESTING.md](docs/TESTING.md) | 測試方法 |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | 開發紀錄 |
 

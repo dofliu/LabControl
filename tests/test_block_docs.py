@@ -19,6 +19,7 @@ from labcontrol.blocks import (
     sources,
 )
 from labcontrol.blocks.library import BUILTIN_BLOCKS
+from labcontrol.core.hierarchy import STRUCTURE
 
 ROOT = Path(__file__).parents[1] / "docs"
 DOCS = {
@@ -32,6 +33,8 @@ DOCS = {
     "control.md": control.BLOCKS,
     "custom.md": custom.BLOCKS,
 }
+# 子系統的模組屬於模型的結構，不在模組庫中。
+PAGES = {**DOCS, "subsystem.md": tuple(STRUCTURE.values())}
 
 
 def test_every_builtin_block_is_documented_and_listed():
@@ -41,11 +44,11 @@ def test_every_builtin_block_is_documented_and_listed():
     assert listed == [(b.spec.label, name) for name, blocks in DOCS.items() for b in blocks]
 
 
-@pytest.mark.parametrize("name", DOCS)
+@pytest.mark.parametrize("name", PAGES)
 def test_documentation_lists_every_block_and_parameter(name):
     text = (ROOT / "blocks" / name).read_text("utf-8")
     sections = dict(re.findall(r"^## [^`\n]+ `(\w+)`\n(.*?)(?=^## )", text, re.M | re.S))
-    specs = {b.spec.type_id.rsplit(".", 1)[1]: b.spec for b in DOCS[name]}
+    specs = {b.spec.type_id.rsplit(".", 1)[1]: b.spec for b in PAGES[name]}
     assert set(sections) == set(specs)
     for key, spec in specs.items():
         table = sections[key].split("\n### ")[0]  # 小節中的表格不是參數
@@ -53,7 +56,7 @@ def test_documentation_lists_every_block_and_parameter(name):
         assert documented == [(p.name, p.label) for p in spec.params]
 
 
-@pytest.mark.parametrize("name", DOCS)
+@pytest.mark.parametrize("name", PAGES)
 def test_documented_example_prints_what_it_says(name):
     text = (ROOT / "blocks" / name).read_text("utf-8")
     code, expected = re.search(r"```python\n(.*?)```.*?```text\n(.*?)```", text, re.S).groups()

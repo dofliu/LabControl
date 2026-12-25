@@ -34,6 +34,7 @@ from labcontrol.apps.binding import (
 )
 from labcontrol.apps.paramtext import exact_number, parse_number
 from labcontrol.core.errors import LabControlError, visible
+from labcontrol.core.hierarchy import is_structure
 from labcontrol.core.model import Model
 from labcontrol.core.signals import SignalKind
 from labcontrol.core.spec import ParamKind, ParamSpec
@@ -262,8 +263,14 @@ class ItemDialog(QDialog):
     def _targets(self) -> dict[str, tuple[str, list[tuple[str, str]]]]:
         """目前的元件可以使用的「模組識別碼 → 模組名稱與各參數或輸出的顯示文字、名稱」。"""
         targets: dict[str, tuple[str, list[tuple[str, str]]]] = {}
-        for node in self._model.nodes:  # 依加入模型的順序；計畫的順序是計算順序，不好找
-            block = self._execution.simulation.block(node.id)
+        for (
+            path,
+            name,
+            node,
+        ) in self._model.walk():  # 依加入模型的順序；計畫的順序是計算順序，不好找
+            if is_structure(node.block):  # 展開後不存在，沒有參數與訊號可用
+                continue
+            block = self._execution.simulation.block(path)
             if self._is_control:
                 found = [(p.label, p.name) for p in block.spec.params if self._accepts(p)]
             else:
@@ -273,7 +280,7 @@ class ItemDialog(QDialog):
                     if port.kind is not SignalKind.ENUM or self._class.accepts_text
                 ]
             if found:
-                targets[node.id] = (node.name, found)
+                targets[path] = (name, found)
         return targets
 
     def _accepts(self, spec: ParamSpec) -> bool:

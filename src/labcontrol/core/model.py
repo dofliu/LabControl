@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
@@ -15,6 +15,19 @@ import numpy as np
 
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError
+from labcontrol.core.hierarchy import (
+    MAX_DEPTH,
+    SEPARATOR,
+    STRUCTURE,
+    Expanded,
+    Inport,
+    Outport,
+    Subsystem,
+    expand,
+    port_text,
+    renamed,
+    walk,
+)
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.shapes import infer_shapes
 from labcontrol.core.signals import Shape, SignalError, describe_shape
@@ -54,7 +67,9 @@ class Node:
     ``block`` 供查詢埠與檢查使用；模擬時須另建新的實例，以免執行狀態殘留在模型中。
     ``params`` 是使用者輸入的原值，保留單位；換算後的 SI 數值在 ``block.params``。
     由檔案載入但無法建立的模組，``problem`` 說明原因，``block`` 只是沒有埠的替代品，
-    ``type_id``、``version`` 與 ``params`` 保留檔案的內容，再次存檔不會遺失。
+    ``type_id``、``version``、``params`` 與 ``inner`` 保留檔案的內容，再次存檔不會遺失。
+    ``inner`` 是子系統的內層，其他模組為 None。它不會再被修改，因此復原紀錄與複本可以共用；
+    要修改時以 ``Model.inner`` 取得複本，再以 ``Model.set_inner`` 放回。
     """
 
     id: str
@@ -63,6 +78,7 @@ class Node:
     block: Block
     version: int
     problem: LabControlError | None = None
+    inner: Model | None = None
 
     @property
     def name(self) -> str:
@@ -78,6 +94,7 @@ class SavedBlock(NamedTuple):
     name: str
     params: Mapping[str, Any]
     position: tuple[int, int] | None = None
+    inner: Model | None = None
 
 
 class _Unavailable(Block):
@@ -100,7 +117,7 @@ class Severity(Enum):
 
 @dataclass(frozen=True)
 class Problem:
-    """檢查發現的一個問題。``block_id`` 供介面跳到該模組。"""
+    """檢查發現的一個問題。``block_id`` 供介面跳到該模組；在子系統內時是路徑，例如 ``b3/b2``。"""
 
     severity: Severity
     block_id: str
@@ -112,7 +129,10 @@ class Problem:
 
 @dataclass(frozen=True)
 class CheckResult:
-    """``shapes`` 是推導出的各埠維度；只有 ``ok`` 時才保證完整。"""
+    """``shapes`` 是推導出的各埠維度；只有 ``ok`` 時才保證完整。
+
+    以展開後的路徑識別，只含真正執行的模組，不含子系統的埠。
+    """
 
     problems: tuple[Problem, ...]
     shapes: Mapping[PortRef, Shape]
@@ -236,6 +256,30 @@ class Model:
                 f"模型中沒有識別碼為「{block_id}」的模組", fix="確認模組沒有被刪除"
             ) from None
 
+    def find(self, path: str) -> Node:
+        """以路徑尋找任何一層的模組，例如 ``b3/b2``。只供查詢；編輯只能用於自己這一層。"""
+        block_id, _, rest = path.partition(SEPARATOR)
+        node = self.node(block_id)
+        if not rest:
+            return node
+        if node.inner is None:
+            raise ModelError(f"模型中沒有識別碼為「{path}」的模組", fix="確認模組沒有被刪除")
+        return node.inner.find(rest)
+
+    def walk(self) -> Iterator[tuple[str, str, Node]]:
+        """包含子系統內的全部模組：（路徑，含路徑的名稱，模組）。"""
+        return walk(self)
+
+    @property
+    def depth(self) -> int:
+        """子系統的層數；沒有子系統時為 0。"""
+        return max((1 + n.inner.depth for n in self.nodes if n.inner is not None), default=0)
+
+    def port_text(self, ref: tuple[str, str]) -> str:
+        """訊息中的埠名稱；子系統的埠使用內層模組的名稱。"""
+        block_id, port = ref
+        return port_text(self.node(block_id).block, port)
+
     def position(self, block_id: str) -> Point | None:
         """方塊圖上的位置；還沒有位置時為 None，例如以 Python 建立的模型。"""
         return self._positions.get(self.node(block_id).id)
@@ -246,11 +290,21 @@ class Model:
         self, type_id: str, name: str | None = None, params: Mapping[str, Any] | None = None
     ) -> str:
         """加入模組並回傳識別碼。省略 ``name`` 時依顯示名稱自動命名。"""
-        cls = self._registry.get(type_id)
+        cls = _block_type(self._registry, type_id)
+        inner = Model(self._registry) if cls is Subsystem else None
+        return self._add(cls, name, params or {}, inner)
+
+    def add_subsystem(self, inner: Model, name: str | None = None) -> str:
+        """加入內層與 ``inner`` 相同的子系統；之後修改 ``inner`` 不影響它。"""
+        return self._add(Subsystem, name, {}, self._check_inner(inner))
+
+    def _add(
+        self, cls: type[Block], name: str | None, params: Mapping[str, Any], inner: Model | None
+    ) -> str:
         name = self._free_name(cls.spec.label) if name is None else self._check_name(name)
         block_id = f"b{self._spent_id + 1}"
         try:
-            node = _build(block_id, cls, name, params or {})
+            node = _build(block_id, cls, name, params, inner)
         except LabControlError:
             raise
         except Exception as found:
@@ -260,6 +314,44 @@ class Model:
         self._spent_id += 1
         self._last_id = self._spent_id
         return block_id
+
+    def copy(self) -> Model:
+        """內容相同、可以分別編輯的模型，包含識別碼。對程式碼的同意不會帶過去。"""
+        result = Model(self._registry)
+        result._nodes = {node.id: renamed(node, node.id, node.name) for node in self.nodes}
+        result._links = dict(self._links)
+        result._positions = dict(self._positions)
+        result._last_id, result._spent_id = self._last_id, self._spent_id
+        return result
+
+    def inner(self, block_id: str) -> Model:
+        """子系統內層的複本。修改後以 ``set_inner`` 放回才會生效。"""
+        return self._subsystem(block_id).copy()
+
+    def set_inner(self, block_id: str, inner: Model) -> None:
+        """換掉子系統的內層。
+
+        內層的輸入或輸出模組被刪除時，外側的連線會保留並由 ``check`` 回報，和修改參數的規則相同。
+        """
+        self._subsystem(block_id)
+        node = self.node(block_id)
+        self._nodes[block_id] = _build(
+            block_id, Subsystem, node.name, node.params, self._check_inner(inner)
+        )
+
+    def _subsystem(self, block_id: str) -> Model:
+        node = self.node(block_id)
+        if node.problem is not None:
+            raise node.problem
+        if node.inner is None:
+            raise ModelError("這個模組不是子系統", fix="選擇子系統", block=node.name)
+        return node.inner
+
+    def _check_inner(self, inner: Model) -> Model:
+        if inner._registry is not self._registry:
+            raise ModelError("內層使用不同的模組庫", fix="以相同的模組庫建立內層的模型")
+        check_depth(inner.depth + 1)
+        return inner.copy()
 
     def insert(self, other: Model) -> dict[str, str]:
         """加入 ``other`` 的全部模組、連線與位置，回傳原本的識別碼 → 新的識別碼。
@@ -271,10 +363,12 @@ class Model:
         nodes: dict[str, Node] = {}
         used = {node.name for node in self.nodes}
         for number, node in enumerate(other.nodes, self._spent_id + 1):
-            name = _unused_name(node.name, used)
+            name = unused_name(node.name, used)
             used.add(name)
             ids[node.id] = block_id = f"b{number}"
-            saved = SavedBlock(block_id, node.type_id, node.version, name, node.params)
+            saved = SavedBlock(
+                block_id, node.type_id, node.version, name, node.params, inner=node.inner
+            )
             nodes[block_id] = _restore_node(self._registry, saved, name)
         if not nodes:
             return ids
@@ -320,16 +414,19 @@ class Model:
         """
         node = self.node(block_id)
         cls = self.block_class(block_id)
-        self._nodes[block_id] = _build(block_id, cls, node.name, {**node.params, **changes})
+        self._nodes[block_id] = _build(
+            block_id, cls, node.name, {**node.params, **changes}, node.inner
+        )
 
     def block_class(self, block_id: str) -> type[Block]:
         """模組的類別，供產生參數的表單。沒有這種模組或版本不同，不能修改參數時丟出原因。"""
         node = self.node(block_id)
         if node.problem is None:
             return type(node.block)
-        if node.type_id not in self._registry:
-            raise node.problem
-        cls = self._registry.get(node.type_id)
+        try:
+            cls = _block_type(self._registry, node.type_id)
+        except LabControlError:
+            raise node.problem from None
         if cls.spec.version != node.version:
             raise node.problem
         return cls
@@ -348,7 +445,7 @@ class Model:
             return True
         cls = self.block_class(block_id)
         try:
-            self._nodes[block_id] = _build(block_id, cls, name, params)
+            self._nodes[block_id] = _build(block_id, cls, name, params, node.inner)
         except LabControlError:
             raise
         except Exception as found:
@@ -377,12 +474,13 @@ class Model:
         existing = self._links.get(target)
         if existing is not None:
             return ModelError(
-                f"輸入已經接到{self._describe(existing)}",
+                f"輸入已經接到{_describe(self._nodes, existing)}",
                 fix="先刪除原有的連線；要合成多個訊號時，使用加減或合併模組",
                 block=self.node(target.block_id).name,
                 port=target.port,
+                port_label=self.port_text(target),
             )
-        return self._mismatch(source, output, output.shape, target, input_)
+        return _mismatch(self._nodes, source, output, output.shape, target, input_)
 
     def disconnect(self, target: tuple[str, str]) -> None:
         """刪除接到這個輸入埠的連線。"""
@@ -390,7 +488,11 @@ class Model:
         node = self.node(target.block_id)
         if target not in self._links:
             raise ModelError(
-                "輸入沒有連線", fix="選擇已連接的輸入埠", block=node.name, port=target.port
+                "輸入沒有連線",
+                fix="選擇已連接的輸入埠",
+                block=node.name,
+                port=target.port,
+                port_label=self.port_text(target),
             )
         del self._links[target]
 
@@ -419,11 +521,11 @@ class Model:
 
     @property
     def pending_code(self) -> Mapping[str, str]:
-        """還沒有同意執行的自訂程式碼：識別碼 → 程式碼全文。"""
+        """還沒有同意執行的自訂程式碼：路徑 → 程式碼全文，包含子系統內的模組。"""
         return MappingProxyType(
             {
-                node.id: code
-                for node in self.nodes
+                path: code
+                for path, _, node in self.walk()
                 if (code := node.block.custom_code()) is not None
                 and (node.type_id, code) not in self._approved
             }
@@ -437,7 +539,7 @@ class Model:
         """
         approved = set()
         for block_id, code in codes.items():
-            node = self.node(block_id)
+            node = self.find(block_id)
             if node.block.custom_code() != code:
                 raise ModelError(
                     "程式碼與同意的內容不同",
@@ -458,132 +560,70 @@ class Model:
         ) -> None:
             problems.append(Problem(severity, block_id, error))
 
-        blocks = {node.id: node.block for node in self.nodes}
-        inferred = infer_shapes(blocks, self._links, report)
+        tree = expand(self)
+        nodes = tree.nodes
+        blocks = {path: node.block for path, node in tree.leaves.items()}
+        inferred = infer_shapes(blocks, tree.links, report)
         shapes = {PortRef(*ref): shape for ref, shape in inferred.items()}
-        for node in self.nodes:
+        for path, node in nodes.items():
             if node.problem is not None:
-                report(node.id, node.problem)
-        for block_id in self.pending_code:
+                report(path, node.problem)
+            if isinstance(node.block, (Inport, Outport)) and SEPARATOR not in path:
+                error = ModelError(
+                    f"「{node.block.spec.label}」只能放在子系統內",
+                    fix="移到子系統內；最外層改接訊號源或輸出模組",
+                    block=node.name,
+                )
+                report(path, error)
+        for path in self.pending_code:
             error = ModelError(
                 "含有自訂程式碼，尚未同意執行",
                 fix="先檢視程式碼，確認來源可信後再同意；它沒有隔離保護，擁有與本軟體相同的權限",
-                block=self.node(block_id).name,
+                block=nodes[path].name,
             )
-            report(block_id, error)
-        self._check_missing(report)
-        self._check_links(shapes, report)
+            report(path, error)
+        for ref in tree.cycles:
+            error = ModelError(
+                "連線在子系統的輸入與輸出之間繞成一圈，沒有任何模組產生訊號",
+                fix="刪除其中一條連線，或在迴路中接上產生訊號的模組",
+                block=nodes[ref.block_id].name,
+                port=ref.port,
+                port_label=port_text(nodes[ref.block_id].block, ref.port),
+            )
+            report(ref.block_id, error)
+        _check_missing(nodes, tree.wires, report)
+        _check_links(tree, shapes, report)
         order = {
-            (node.id, port.name): (i, j)
-            for i, node in enumerate(self.nodes)
+            (path, port.name): (i, j)
+            for i, (path, node) in enumerate(nodes.items())
             for j, port in enumerate((*node.block.input_ports, *node.block.output_ports))
         }
-        index = {block_id: i for i, block_id in enumerate(self._nodes)}
+        index = {path: i for i, path in enumerate(nodes)}
         # 不屬於任何現有埠的問題排在該模組最前面。
         problems.sort(key=lambda p: order.get((p.block_id, p.error.port), (index[p.block_id], -1)))
         return CheckResult(tuple(problems), MappingProxyType(shapes))
 
-    def _check_missing(self, report: Callable[..., None]) -> None:
-        used = set(self._links.values())
-        for node in self.nodes:
-            for port in node.block.input_ports:
-                if port.required and PortRef(node.id, port.name) not in self._links:
-                    error = ModelError(
-                        "輸入沒有連接", fix="接上一個訊號", block=node.name, port=port.name
-                    )
-                    report(node.id, error)
-            for port in node.block.output_ports:
-                if PortRef(node.id, port.name) not in used:
-                    error = ModelError(
-                        "輸出沒有使用",
-                        fix="接到其他模組；不需要這個訊號時可以忽略",
-                        block=node.name,
-                        port=port.name,
-                    )
-                    report(node.id, error, Severity.WARNING)
-
-    def _check_links(self, shapes: Mapping[PortRef, Shape], report: Callable[..., None]) -> None:
-        for target, source in self._links.items():
-            output = self._ports(source.block_id, output=True).get(source.port)
-            input_ = self._ports(target.block_id, output=False).get(target.port)
-            for ref, port in ((source, output), (target, input_)):
-                # 無法使用的模組已經回報原因，不再逐一列出它的連線。
-                if port is None and self.node(ref.block_id).problem is None:
-                    error = ModelError(
-                        "連線使用的埠已經不存在，可能是修改了參數，或模組的版本不同",
-                        fix="把參數改回來，或刪除"
-                        f"{self._describe(source)}到{self._describe(target)}的連線",
-                        block=self.node(ref.block_id).name,
-                        port=ref.port,
-                    )
-                    report(ref.block_id, error)
-            if output is None or input_ is None:
-                continue
-            mismatch = self._mismatch(source, output, shapes.get(source), target, input_)
-            if mismatch is not None:
-                report(target.block_id, mismatch)
-            elif input_.kind is not None and (output.unit is None) != (input_.unit is None):
-                known, blank = ("來源", "輸入") if input_.unit is None else ("輸入", "來源")
-                hint = SignalError(
-                    f"{known}的單位是「{output.unit or input_.unit}」，但{blank}沒有指定單位，"
-                    "無法檢查是否相符",
-                    fix=f"自行確認{self._describe(source)}與這個輸入的單位一致",
-                    block=self.node(target.block_id).name,
-                    port=target.port,
-                )
-                report(target.block_id, hint, Severity.HINT)
-
-    def _mismatch(
-        self,
-        source: PortRef,
-        output: PortSpec,
-        shape: Shape | None,
-        target: PortRef,
-        input_: PortSpec,
-    ) -> SignalError | None:
-        """兩個埠不能相接時回傳錯誤。``shape`` 是輸出的實際維度，還不知道時為 None。"""
-        found = _kind_or_unit_mismatch(output, input_)
-        if found is None and None not in (shape, input_.shape) and shape != input_.shape:
-            assert shape is not None and input_.shape is not None
-            found = (
-                f"需要{describe_shape(input_.shape)}，但來源是{describe_shape(shape)}",
-                "讓兩端的維度相同，或用合併、分解模組調整",
-            )
-        if found is None:
-            return None
-        return SignalError(
-            f"不能接{self._describe(source)}：{found[0]}",
-            fix=found[1],
-            block=self.node(target.block_id).name,
-            port=target.port,
-        )
-
     # --- 內部 ---
 
-    def _describe(self, ref: PortRef) -> str:
-        return f"模組「{self.node(ref.block_id).name}」的埠「{ref.port}」"
-
-    def _ports(self, block_id: str, output: bool) -> dict[str, PortSpec]:
-        block = self.node(block_id).block
-        return {p.name: p for p in (block.output_ports if output else block.input_ports)}
-
     def _find_port(self, ref: PortRef, output: bool) -> PortSpec:
-        problem = self.node(ref.block_id).problem
-        if problem is not None:
-            raise problem
-        ports = self._ports(ref.block_id, output)
+        node = self.node(ref.block_id)
+        if node.problem is not None:
+            raise node.problem
+        ports = _ports(node, output)
         if ref.port in ports:
             return ports[ref.port]
         want, other = ("輸出", "輸入") if output else ("輸入", "輸出")
-        if ref.port in self._ports(ref.block_id, not output):
+        if ref.port in _ports(node, not output):
             reason = f"這是{other}埠，不是{want}埠"
         else:
             reason = f"沒有這個{want}埠"
         raise ModelError(
             reason,
-            fix=f"連線要由輸出埠接到輸入埠；這個模組的{want}埠：{'、'.join(ports) or '（無）'}",
-            block=self.node(ref.block_id).name,
+            fix=f"連線要由輸出埠接到輸入埠；這個模組的{want}埠："
+            f"{'、'.join(port_text(node.block, p) for p in ports) or '（無）'}",
+            block=node.name,
             port=ref.port,
+            port_label=self.port_text(ref),
         )
 
     def _check_position(self, block_id: str, position: tuple[int, int] | None) -> Point | None:
@@ -602,7 +642,7 @@ class Model:
         return Point(int(values[0]), int(values[1]))
 
     def _free_name(self, label: str) -> str:
-        return _unused_name(label, {node.name for node in self.nodes})
+        return unused_name(label, {node.name for node in self.nodes})
 
     def _check_name(self, name: str, block_id: str | None = None) -> str:
         """錯誤訊息以名稱指出模組，因此同一模型中不可重複。``block_id`` 是改名的模組本身。"""
@@ -614,7 +654,145 @@ class Model:
         return name
 
 
-def _unused_name(name: str, used: Collection[str]) -> str:
+def check_depth(depth: int) -> None:
+    if depth > MAX_DEPTH:
+        raise ModelError(f"子系統超過 {MAX_DEPTH} 層", fix="減少層數，把部分子系統改放在同一層")
+
+
+def _block_type(registry: BlockRegistry, type_id: str) -> type[Block]:
+    """子系統的三種模組是模型的結構，不在模組庫中。"""
+    return STRUCTURE.get(type_id) or registry.get(type_id)
+
+
+# --- 檢查 ---
+
+
+def _describe(nodes: Mapping[str, Node], ref: PortRef) -> str:
+    node = nodes[ref.block_id]
+    return f"模組「{node.name}」的埠「{port_text(node.block, ref.port)}」"
+
+
+def _ports(node: Node, output: bool) -> dict[str, PortSpec]:
+    return {p.name: p for p in (node.block.output_ports if output else node.block.input_ports)}
+
+
+def _check_missing(
+    nodes: Mapping[str, Node], links: Mapping[PortRef, PortRef], report: Callable[..., None]
+) -> None:
+    used = set(links.values())
+    for path, node in nodes.items():
+        for port in node.block.input_ports:
+            if port.required and PortRef(path, port.name) not in links:
+                error = ModelError(
+                    "輸入沒有連接",
+                    fix="接上一個訊號",
+                    block=node.name,
+                    port=port.name,
+                    port_label=port_text(node.block, port.name),
+                )
+                report(path, error)
+        for port in node.block.output_ports:
+            if PortRef(path, port.name) not in used:
+                error = ModelError(
+                    "輸出沒有使用",
+                    fix="接到其他模組；不需要這個訊號時可以忽略",
+                    block=node.name,
+                    port=port.name,
+                    port_label=port_text(node.block, port.name),
+                )
+                report(path, error, Severity.WARNING)
+
+
+def _check_links(
+    tree: Expanded, shapes: Mapping[PortRef, Shape], report: Callable[..., None]
+) -> None:
+    """先檢查每一層畫出的連線，再檢查經過子系統的埠之後，兩端真正的模組是否相符。"""
+    nodes = tree.nodes
+    for target, source in tree.wires.items():
+        output = _ports(nodes[source.block_id], output=True).get(source.port)
+        input_ = _ports(nodes[target.block_id], output=False).get(target.port)
+        for ref, port in ((source, output), (target, input_)):
+            # 無法使用的模組已經回報原因，不再逐一列出它的連線。
+            if port is None and nodes[ref.block_id].problem is None:
+                node = nodes[ref.block_id]
+                error = ModelError(
+                    "連線使用的埠已經不存在，可能是修改了參數或子系統的內容，或模組的版本不同",
+                    fix="把內容改回來，或刪除"
+                    f"{_describe(nodes, source)}到{_describe(nodes, target)}的連線",
+                    block=node.name,
+                    port=ref.port,
+                )
+                report(ref.block_id, error)
+        if output is None or input_ is None:
+            continue
+        # 子系統的埠沒有維度與單位，這裡只會比對型別。
+        mismatch = _mismatch(nodes, source, output, shapes.get(source), target, input_)
+        if mismatch is not None:
+            report(target.block_id, mismatch)
+        elif target.block_id not in tree.leaves:
+            continue
+        elif source.block_id in tree.leaves:
+            _hint_unit(nodes, source, output, target, input_, report)
+        elif (origin := tree.links.get(target)) is not None:
+            output = _ports(nodes[origin.block_id], output=True).get(origin.port)
+            if output is None or input_.kind not in (None, output.kind):
+                continue  # 中途的連線已經回報
+            mismatch = _mismatch(nodes, origin, output, shapes.get(origin), target, input_)
+            if mismatch is not None:
+                report(target.block_id, mismatch)
+            else:
+                _hint_unit(nodes, origin, output, target, input_, report)
+
+
+def _hint_unit(
+    nodes: Mapping[str, Node],
+    source: PortRef,
+    output: PortSpec,
+    target: PortRef,
+    input_: PortSpec,
+    report: Callable[..., None],
+) -> None:
+    if input_.kind is None or (output.unit is None) == (input_.unit is None):
+        return
+    known, blank = ("來源", "輸入") if input_.unit is None else ("輸入", "來源")
+    hint = SignalError(
+        f"{known}的單位是「{output.unit or input_.unit}」，但{blank}沒有指定單位，無法檢查是否相符",
+        fix=f"自行確認{_describe(nodes, source)}與這個輸入的單位一致",
+        block=nodes[target.block_id].name,
+        port=target.port,
+    )
+    report(target.block_id, hint, Severity.HINT)
+
+
+def _mismatch(
+    nodes: Mapping[str, Node],
+    source: PortRef,
+    output: PortSpec,
+    shape: Shape | None,
+    target: PortRef,
+    input_: PortSpec,
+) -> SignalError | None:
+    """兩個埠不能相接時回傳錯誤。``shape`` 是輸出的實際維度，還不知道時為 None。"""
+    found = _kind_or_unit_mismatch(output, input_)
+    if found is None and None not in (shape, input_.shape) and shape != input_.shape:
+        assert shape is not None and input_.shape is not None
+        found = (
+            f"需要{describe_shape(input_.shape)}，但來源是{describe_shape(shape)}",
+            "讓兩端的維度相同，或用合併、分解模組調整",
+        )
+    if found is None:
+        return None
+    node = nodes[target.block_id]
+    return SignalError(
+        f"不能接{_describe(nodes, source)}：{found[0]}",
+        fix=found[1],
+        block=node.name,
+        port=target.port,
+        port_label=port_text(node.block, target.port),
+    )
+
+
+def unused_name(name: str, used: Collection[str]) -> str:
     """沒有使用過的名稱：需要時加上編號，已有編號時由下一號開始。"""
     if name not in used:
         return name
@@ -644,13 +822,19 @@ def _set_name(node: Node, name: str) -> None:
         node.problem.block = name
 
 
-def _build(block_id: str, cls: type[Block], name: str, params: Mapping[str, Any]) -> Node:
+def _build(
+    block_id: str,
+    cls: type[Block],
+    name: str,
+    params: Mapping[str, Any],
+    inner: Model | None = None,
+) -> Node:
     params = MappingProxyType(deepcopy(dict(params)))
-    block = cls(name, params)
+    block = Subsystem(name, params, inner) if cls is Subsystem else cls(name, params)
     # 固定的埠在註冊時檢查過；由參數決定的埠到這裡才知道。
     if (block.input_ports, block.output_ports) != (cls.spec.inputs, cls.spec.outputs):
         check_si_units((*block.input_ports, *block.output_ports), name)
-    return Node(block_id, cls.spec.type_id, params, block, cls.spec.version)
+    return Node(block_id, cls.spec.type_id, params, block, cls.spec.version, inner=inner)
 
 
 def _crashed(found: Exception, name: str) -> ModelError:
@@ -664,7 +848,7 @@ def _crashed(found: Exception, name: str) -> ModelError:
 
 def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node:
     try:
-        cls = registry.get(saved.type_id)
+        cls = _block_type(registry, saved.type_id)
         params, version = saved.params, cls.spec.version
         if saved.version > version:
             raise ModelError(
@@ -673,7 +857,7 @@ def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node
             )
         if saved.version < version:
             params = cls.upgrade_params(params, saved.version)
-        return _build(saved.id, cls, name, params)
+        return _build(saved.id, cls, name, params, saved.inner)
     except Exception as found:
         if isinstance(found, LabControlError):
             error = found
@@ -682,7 +866,9 @@ def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node
             error.__cause__ = found
         error.block = name
         params = MappingProxyType(deepcopy(dict(saved.params)))
-        return Node(saved.id, saved.type_id, params, _Unavailable(name), saved.version, error)
+        return Node(
+            saved.id, saved.type_id, params, _Unavailable(name), saved.version, error, saved.inner
+        )
 
 
 def _kind_or_unit_mismatch(output: PortSpec, input_: PortSpec) -> tuple[str, str] | None:

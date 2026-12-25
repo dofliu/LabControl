@@ -14,6 +14,7 @@ import numpy as np
 
 from labcontrol.core.block import Block, InitContext
 from labcontrol.core.errors import LabControlError
+from labcontrol.core.hierarchy import expand
 from labcontrol.core.model import Connection, Model, PortRef, Problem, Severity
 from labcontrol.core.signals import Shape
 from labcontrol.core.spec import PortSpec, SampleTime
@@ -84,15 +85,18 @@ class Plan:
 def compile_model(model: Model) -> Plan:
     """編譯模型；有錯誤時丟出 ``CompileError``。
 
+    子系統內的模組以路徑識別（例如 ``b3/b2``），名稱也含有路徑（例如「控制器 › 增益」）。
     計畫使用另外建立的模組實例，因此之後編輯模型不影響計畫，執行狀態也不會留在模型中。
     """
     checked = model.check()
     if not checked.ok:
         raise CompileError(checked.errors)
 
-    blocks = {node.id: type(node.block)(node.name, node.params) for node in model.nodes}
+    # 子系統只是模型的結構：展開後只剩真正執行的模組，因此不影響執行順序與速度。
+    flat = expand(model)
+    blocks = {path: type(node.block)(node.name, node.params) for path, node in flat.leaves.items()}
     _check_variables(blocks)
-    links = {link.target: link.source for link in model.connections}
+    links = flat.links
     order = _sort(blocks, links)
     times = _resolve_sample_times(blocks, links)
 

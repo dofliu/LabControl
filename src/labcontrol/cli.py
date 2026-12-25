@@ -12,7 +12,7 @@ import json
 import platform
 import sys
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -88,8 +88,13 @@ def _run_gui(model: str | None) -> int:
 
 def _fingerprint(model: Model) -> str:
     """尚未同意的自訂程式碼的指紋。內容改變時指紋也改變，因此只會同意看過的內容。"""
-    codes = {(model.node(key).type_id, code) for key, code in model.pending_code.items()}
+    codes = {(model.find(key).type_id, code) for key, code in model.pending_code.items()}
     return hashlib.sha256(json.dumps(sorted(codes)).encode("ascii")).hexdigest()[:32]
+
+
+def _names(model: Model, paths: Iterable[str]) -> str:
+    names = {path: name for path, name, _ in model.walk()}
+    return "、".join(f"「{names[path]}」" for path in paths)
 
 
 def _open(path: str) -> ModelFile:
@@ -100,12 +105,12 @@ def _open(path: str) -> ModelFile:
 
 
 def _check(args: argparse.Namespace) -> int:
-    from labcontrol.apps.checking import code_listing, examine
+    from labcontrol.apps.checking import code_listing, count_text, examine
     from labcontrol.core.model import Severity
 
     opened = _open(args.model)
     model, settings = opened.model, opened.settings
-    print(f"{len(model.nodes)} 個模組、{len(model.connections)} 條連線")
+    print(count_text(model))
     print(visible(f"求解器 {settings.solver}，步長 {settings.step} 秒，到 {settings.stop_time} 秒"))
     if args.show_code:
         print(f"\n{listing}\n" if (listing := code_listing(model)) else "")
@@ -116,7 +121,7 @@ def _check(args: argparse.Namespace) -> int:
     for notice in notices:
         print(notice)
     if pending:
-        names = "、".join(f"「{model.node(key).name}」" for key in pending)
+        names = _names(model, pending)
         print(
             visible(f"[注意] 模組{names}含有自訂程式碼，沒有隔離保護，擁有與 LabControl 相同的權限")
         )
@@ -133,7 +138,7 @@ def _approve(model: Model, fingerprint: str | None) -> None:
     if not pending:
         return
     if fingerprint is None or fingerprint.lower() != _fingerprint(model):
-        names = "、".join(f"「{model.node(key).name}」" for key in pending)
+        names = _names(model, pending)
         reason = "尚未同意執行" if fingerprint is None else "與同意的內容不同"
         raise LabControlError(
             f"模組{names}含有自訂程式碼，{reason}",

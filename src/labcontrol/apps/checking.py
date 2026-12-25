@@ -89,12 +89,20 @@ def sampling_problem(plan: Plan, settings: SimulationSettings) -> LabControlErro
     return None
 
 
+def count_text(model: Model) -> str:
+    """模組與連線的個數；有子系統時另外列出包含內層的總數。"""
+    text = f"{len(model.nodes)} 個模組、{len(model.connections)} 條連線"
+    total = sum(1 for _ in model.walk())
+    return text if total == len(model.nodes) else f"{text}（含子系統內共 {total} 個模組）"
+
+
 def code_listing(model: Model) -> str:
     """尚未同意的自訂程式碼全文。每行都有行號，程式碼無法假冒成其他內容。"""
     lines = []
-    for block_id, code in model.pending_code.items():
-        node = model.node(block_id)
-        lines.append(visible(f"模組「{node.name}」（{node.type_id}）的程式碼："))
+    names = {path: name for path, name, _ in model.walk()}
+    for path, code in model.pending_code.items():
+        type_id = model.find(path).type_id
+        lines.append(visible(f"模組「{names[path]}」（{type_id}）的程式碼："))
         # 換行的規則與 Python 相同。
         for number, line in enumerate(re.split(r"\r\n|\r|\n", code), 1):
             lines.append(f"{number:5} | {visible(line)}")

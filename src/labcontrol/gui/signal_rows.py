@@ -106,10 +106,10 @@ class SignalRows(QWidget):
         self.signals = {signal.ref: signal for signal in plan.signals}
         # 依加入模型的順序；不列出算式不能使用的列舉。
         self.options = [
-            (visible(f"{node.name} {signal.port.label}"), ref)
-            for node in model.nodes
+            (visible(f"{name} {signal.port.label}"), ref)
+            for path, name, _ in model.walk()
             for ref, signal in self.signals.items()
-            if ref[0] == node.id and signal.port.kind is not SignalKind.ENUM
+            if ref[0] == path and signal.port.kind is not SignalKind.ENUM
         ]
         self.rows: list[_Row] = []
         self._grid = QGridLayout()

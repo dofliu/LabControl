@@ -234,7 +234,7 @@ def test_block_gives_identical_results_after_reload(kind, params, solver):
 EXPECTED = """\
 {
   "format": "labcontrol-model",
-  "format_version": 2,
+  "format_version": 3,
   "app_version": "%s",
   "simulation": {
     "solver": "rk45",
@@ -761,10 +761,10 @@ def test_truncation_at_any_position_is_detected():
 
 
 def test_newer_format_is_refused_before_reading_the_content():
-    text = json.dumps({"format": "labcontrol-model", "format_version": 3, "app_version": "9.9"})
+    text = json.dumps({"format": "labcontrol-model", "format_version": 4, "app_version": "9.9"})
     with pytest.raises(ModelFileError) as caught:
         parse_model(text, LIBRARY)
-    assert "第 3 版" in caught.value.reason and "9.9" in caught.value.fix
+    assert "第 4 版" in caught.value.reason and "9.9" in caught.value.fix
 
 
 def test_signal_errors_are_reported_by_check_not_by_loading():
@@ -865,15 +865,15 @@ def test_old_formats_are_upgraded_step_by_step(monkeypatch, tmp_path):
     def restore(data):
         return {("last_id" if k == "結束" else k): v for k, v in data.items()}
 
-    monkeypatch.setattr(modelfile, "FORMAT_VERSION", 4)
-    monkeypatch.setattr(modelfile, "UPGRADES", {2: rename, 3: restore})
+    monkeypatch.setattr(modelfile, "FORMAT_VERSION", 5)
+    monkeypatch.setattr(modelfile, "UPGRADES", {3: rename, 4: restore})
     loaded = load_model(path, LIBRARY)
-    assert loaded.upgraded_from == 2
+    assert loaded.upgraded_from == 3
     assert loaded.model.last_id == 4
     assert path.read_bytes() == before
-    assert json.loads(dump_model(loaded.model))["format_version"] == 4
-    monkeypatch.setattr(modelfile, "UPGRADES", {2: rename, 3: lambda data: data["沒有"]})
-    with pytest.raises(ModelFileError, match="第 3 版格式升級"):
+    assert json.loads(dump_model(loaded.model))["format_version"] == 5
+    monkeypatch.setattr(modelfile, "UPGRADES", {3: rename, 4: lambda data: data["沒有"]})
+    with pytest.raises(ModelFileError, match="第 4 版格式升級"):
         load_model(path, LIBRARY)
 
 

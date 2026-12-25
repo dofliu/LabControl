@@ -71,7 +71,7 @@ def bound_names(
     items: Iterable[SavedItem], model: Model, known: Mapping[str, str]
 ) -> dict[str, str]:
     """綁定的模組目前的名稱；模型中沒有的模組，沿用先前知道的名稱。"""
-    names = {**known, **{node.id: node.name for node in model.nodes}}
+    names = {**known, **{path: name for path, name, _ in model.walk()}}
     return {x: names[x] for x in _bound(items) if x in names}
 
 
@@ -79,7 +79,7 @@ def renamed(
     items: Iterable[SavedItem], model: Model, known: Mapping[str, str]
 ) -> list[tuple[str, str]]:
     """名稱和先前不同的模組：先前與目前的名稱。可能只是改名，也可能已是不同的模組。"""
-    names = {node.id: node.name for node in model.nodes}
+    names = {path: name for path, name, _ in model.walk()}
     return [
         (known[x], names[x])
         for x in _bound(items)

@@ -29,21 +29,21 @@ class Adjustment:
 def adjustments(execution: Execution, model: Model) -> tuple[Adjustment, ...]:
     """``execution`` 中和 ``model`` 不同的參數，包含還沒有套用的調整。"""
     found = []
-    for node in model.nodes:
+    for path, name, node in model.walk():
         tunable = [spec for spec in node.block.spec.params if spec.tunable]
         if not tunable:
             continue
-        current = execution.params(node.id)
+        current = execution.params(path)
         for spec in tunable:
             original, value = node.block.params[spec.name], current[spec.name]
             if not _same(spec, original, value):
-                found.append(Adjustment(node.id, node.name, spec, original, value))
+                found.append(Adjustment(path, name, spec, original, value))
     return tuple(found)
 
 
 def unchanged(model: Model, item: Adjustment) -> bool:
     """模型中這個參數的值是否和調整時相同；不同時以模型的值為準，調整不再適用。"""
-    params = model.node(item.block_id).block.params
+    params = model.find(item.block_id).block.params
     return item.spec.name in params and _same(item.spec, item.original, params[item.spec.name])
 
 

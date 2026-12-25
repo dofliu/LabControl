@@ -44,6 +44,16 @@
 | 控制器 | [PID](blocks/control.md) | 完成 | `test_control.py` | 不適用 | M1-14 |
 | 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
 
+## 子系統
+
+核心已完成（M3-7，`test_subsystem.py`、`test_subsystem_gui.py`），可用 Python 建立，並可存檔、檢查與執行。方塊圖的操作要到 M3-8，因此還不列在模組面板。
+
+| 名稱 | 狀態 | 測試 | 實機驗證 | 工作項目 |
+|---|---|---|---|---|
+| [子系統](blocks/subsystem.md) | 開發中：缺方塊圖的操作 | `test_subsystem.py` | 不適用 | M3-7、M3-8 |
+| [子系統輸入](blocks/subsystem.md) | 開發中：缺方塊圖的操作 | `test_subsystem.py` | 不適用 | M3-7、M3-8 |
+| [子系統輸出](blocks/subsystem.md) | 開發中：缺方塊圖的操作 | `test_subsystem.py` | 不適用 | M3-7、M3-8 |
+
 ## 面板元件
 
 在主視窗的「操作面板」加入，可綁定模型的參數與訊號（`test_binding.py`、`test_panel.py`、`test_item_dialog.py`、`test_panel_view.py`），並可修改、複製、調整位置與大小及復原（`test_layout.py`、`test_panel_editor.py`）。面板可存成 `.lcpanel` 檔（`test_panelfile.py`、`test_panel_files.py`）。兩個範例附有面板（`test_example_panels.py`）。操作方式見[使用說明](USER_GUIDE.md#操作面板)。

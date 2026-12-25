@@ -905,7 +905,8 @@ class DiagramCanvas(QGraphicsView):
             self._tell(f"不能連接\n{error}", problem=True)
         else:
             ends = (wire.start, wire.end) if wire.output else (wire.end, wire.start)
-            names = [f"「{self.diagram.model.node(r.block_id).name}」的 {r.port}" for r in ends]
+            model = self.diagram.model
+            names = [f"「{model.node(r.block_id).name}」的 {model.port_text(r)}" for r in ends]
             self._tell(f"放開後連接：{' → '.join(names)}")
         self.viewport().update()
 

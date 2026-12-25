@@ -7,6 +7,7 @@ class LabControlError(Exception):
     """所有可預期錯誤的基底。
 
     ``reason`` 與 ``fix`` 以繁體中文撰寫，介面直接顯示，因此兩者都必填。
+    ``port_label`` 是埠在訊息中的名稱，省略時使用 ``port``。
     """
 
     def __init__(
@@ -16,6 +17,7 @@ class LabControlError(Exception):
         fix: str,
         block: str | None = None,
         port: str | None = None,
+        port_label: str | None = None,
     ) -> None:
         if not reason.strip() or not fix.strip():
             raise ValueError("錯誤必須同時說明原因與修正方式")
@@ -25,6 +27,7 @@ class LabControlError(Exception):
         self.fix = fix
         self.block = block
         self.port = port
+        self.port_label = port_label
         super().__init__(reason)
 
     def __str__(self) -> str:
@@ -32,7 +35,7 @@ class LabControlError(Exception):
         if self.block is not None:
             where = f"模組「{self.block}」"
             if self.port is not None:
-                where += f"的埠「{self.port}」"
+                where += f"的埠「{self.port_label or self.port}」"
             where += "："
         return f"{where}{self.reason}\n修正方式：{self.fix}"
 

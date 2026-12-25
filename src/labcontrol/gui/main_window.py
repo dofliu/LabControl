@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from labcontrol import __version__
 from labcontrol.apps.adjustments import Adjustment, unchanged
-from labcontrol.apps.checking import Notice, examine, prepare
+from labcontrol.apps.checking import Notice, count_text, examine, prepare
 from labcontrol.apps.panelfile import SUFFIX as PANEL_SUFFIX
 from labcontrol.apps.panelfile import (
     PanelFile,
@@ -346,7 +346,7 @@ class MainWindow(QMainWindow):
         self._execution = None
         model = self._opened.model
         dropped = []
-        for block_id in {node.id for node in model.nodes} & self._adjusted.keys():
+        for block_id in {path for path, _, _ in model.walk()} & self._adjusted.keys():
             for item in list(self._adjusted[block_id].values()):
                 if not unchanged(model, item):
                     dropped.append(self._adjusted[block_id].pop(item.spec.name))
@@ -830,7 +830,7 @@ class MainWindow(QMainWindow):
         model, settings = self._opened.model, self._opened.settings
         self.summary.setText(
             visible(
-                f"{self._name}：{len(model.nodes)} 個模組、{len(model.connections)} 條連線；"
+                f"{self._name}：{count_text(model)}；"
                 f"求解器 {settings.solver}，步長 {settings.step} 秒，到 {settings.stop_time} 秒"
             )
         )
@@ -910,7 +910,7 @@ class MainWindow(QMainWindow):
         except LabControlError as error:
             self._show_error("無法執行", error)
             return
-        present = {node.id for node in self._opened.model.nodes}
+        present = {path for path, _, _ in self._opened.model.walk()}
         for block_id in present & self._adjusted.keys():
             items = self._adjusted.pop(block_id).values()
             try:

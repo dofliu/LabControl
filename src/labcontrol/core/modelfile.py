@@ -15,11 +15,12 @@ from typing import Any
 
 from labcontrol.core.documents import DocumentFormat, Upgrades, render
 from labcontrol.core.errors import LabControlError
-from labcontrol.core.model import Connection, Model, SavedBlock
+from labcontrol.core.hierarchy import Subsystem
+from labcontrol.core.model import Connection, Model, ModelError, SavedBlock, check_depth
 from labcontrol.core.registry import BlockRegistry
 
 FORMAT = "labcontrol-model"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 SUFFIX = ".lcmodel"
 
 
@@ -29,7 +30,13 @@ def _add_positions(data: dict[str, Any]) -> dict[str, Any]:
 
 
 # 第 n 版 → 把第 n 版的內容換成第 n+1 版的函式。改變格式時提高 FORMAT_VERSION 並在此加入一項。
-UPGRADES: Upgrades = MappingProxyType({1: _add_positions})
+# 第 3 版起模組可以有內層（model），改變模組的欄位時須逐層處理。
+UPGRADES: Upgrades = MappingProxyType(
+    {
+        1: _add_positions,
+        2: lambda data: data,  # 第 3 版增加子系統的內層，原有的內容不變
+    }
+)
 
 # 不接受很大的指數，否則精確換算會耗盡記憶體。
 _SECONDS = re.compile(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,3})?|\d+/\d+", re.ASCII)
@@ -109,7 +116,22 @@ def dump_model(
     ``only`` 是要包含的模組，省略時是全部；只寫出兩端都包含在內的連線。
     """
     settings = settings or SimulationSettings()
-    document = _document()
+    data = {
+        **_document().header,
+        "simulation": {
+            "solver": settings.solver,
+            "step": settings.step,
+            "stop_time": settings.stop_time,
+            "rtol": settings.rtol,
+            "atol": settings.atol,
+        },
+        **_graph(model, only),
+    }
+    return render(data) + "\n"
+
+
+def _graph(model: Model, only: Collection[str] | None = None) -> dict[str, Any]:
+    """一層的模組與連線；子系統的內層放在該模組的 ``model``。"""
     nodes = [node for node in model.nodes if only is None or node.id in only]
     order = {node.id: i for i, node in enumerate(nodes)}
     links = [link for link in model.connections if all(ref.block_id in order for ref in link)]
@@ -121,15 +143,7 @@ def dump_model(
             (int(x), "") if x[0] in "0123456789" else (-1, x) for x in parts
         ]
 
-    data = {
-        **document.header,
-        "simulation": {
-            "solver": settings.solver,
-            "step": settings.step,
-            "stop_time": settings.stop_time,
-            "rtol": settings.rtol,
-            "atol": settings.atol,
-        },
+    return {
         "last_id": model.last_id,
         "blocks": [
             {
@@ -142,6 +156,7 @@ def dump_model(
                     name: _encode_param(node.params[name], name, node.name)
                     for name in sorted(node.params)
                 },
+                **({} if node.inner is None else {"model": _graph(node.inner)}),
             }
             for node in nodes
         ],
@@ -150,7 +165,6 @@ def dump_model(
             for link in sorted(links, key=position)
         ],
     }
-    return render(data) + "\n"
 
 
 def _encode_param(value: Any, name: str, block: str) -> Any:
@@ -189,19 +203,30 @@ def parse_model(text: str, registry: BlockRegistry) -> ModelFile:
         simulation, "simulation", solver=str, step=str, stop_time=str, rtol=number, atol=number
     )
     settings = SimulationSettings(**simulation)
-    if data["last_id"] < 0:
-        raise document.invalid("last_id", "使用大於或等於 0 的整數")
-    model = Model.restore(
-        registry,
-        [_saved_block(item, i) for i, item in enumerate(data["blocks"], 1)],
-        [_saved_link(item, i) for i, item in enumerate(data["connections"], 1)],
-        data["last_id"],
-    )
+    model = _restore(data, registry, "檔案", "", 0)
     return ModelFile(model, settings, original if original != FORMAT_VERSION else None)
 
 
-def _saved_block(item: Any, number: int) -> SavedBlock:
-    document, where = _document(), f"第 {number} 個模組"
+def _restore(
+    data: dict[str, Any], registry: BlockRegistry, where: str, prefix: str, depth: int
+) -> Model:
+    """還原一層；``prefix`` 在訊息中指出是哪一個子系統。"""
+    check_depth(depth)
+    if data["last_id"] < 0:
+        raise _document().invalid("last_id", "使用大於或等於 0 的整數", where)
+    blocks = [
+        _saved_block(item, f"{prefix}第 {i} 個模組", registry, depth)
+        for i, item in enumerate(data["blocks"], 1)
+    ]
+    links = [
+        _saved_link(item, f"{prefix}第 {i} 條連線") for i, item in enumerate(data["connections"], 1)
+    ]
+    return Model.restore(registry, blocks, links, data["last_id"])
+
+
+def _saved_block(item: Any, where: str, registry: BlockRegistry, depth: int) -> SavedBlock:
+    document = _document()
+    nested = isinstance(item, dict) and item.get("type") == Subsystem.spec.type_id
     document.fields(
         item,
         where,
@@ -211,12 +236,28 @@ def _saved_block(item: Any, number: int) -> SavedBlock:
         name=str,
         position=(list, NoneType),
         params=dict,
+        **({"model": dict} if nested else {}),
     )
     if item["type_version"] < 1:
         raise document.invalid("type_version", "使用從 1 開始的整數", where)
     params = {name: _decode_param(value, name, where) for name, value in item["params"].items()}
+    inner = None
+    if nested:
+        inside = f"子系統「{item['name']}」"
+        document.fields(item["model"], inside, last_id=int, blocks=list, connections=list)
+        try:
+            inner = _restore(item["model"], registry, inside, f"{inside}的", depth + 1)
+        except ModelError as error:  # 只有模組名稱，不知道是哪一層
+            error.reason = f"{inside}內：{error.reason}"
+            raise
     return SavedBlock(
-        item["id"], item["type"], item["type_version"], item["name"], params, item["position"]
+        item["id"],
+        item["type"],
+        item["type_version"],
+        item["name"],
+        params,
+        item["position"],
+        inner,
     )
 
 
@@ -229,8 +270,8 @@ def _decode_param(value: Any, name: str, where: str) -> Any:
     return "\n".join(lines)
 
 
-def _saved_link(item: Any, number: int) -> tuple[tuple[str, str], tuple[str, str]]:
-    document, where = _document(), f"第 {number} 條連線"
+def _saved_link(item: Any, where: str) -> tuple[tuple[str, str], tuple[str, str]]:
+    document = _document()
     document.fields(item, where, **{"from": list, "to": list})
     for name in ("from", "to"):
         ref = item[name]
