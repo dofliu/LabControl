@@ -186,6 +186,21 @@
 - 探針不存檔，開啟或新增模型後須重新加上。刪除模組後復原，探針會一起回來；收成子系統的模組則須重新加上。
 - 模組排得很近時，探針可能蓋住旁邊的模組，移開模組即可。
 
+#### 斷點：條件成立時暫停
+
+| 操作 | 作用 |
+|---|---|
+| 選取連線或模組後按「斷點…」或 B | 選擇訊號與條件，並以「設定」套用；已經有斷點時可以修改或移除 |
+| 滑鼠停在紅點上 | 顯示條件；空心的紅點沒有作用，並說明原因 |
+| 選單「模擬」的「清除所有斷點」 | 移除全部的斷點，包含各層子系統內的 |
+
+- 數值訊號可以使用大於、大於或等於、小於、小於或等於、等於、不等於、改變，以及是無限大或 NaN；布林可以使用等於與改變；列舉可以使用等於、不等於與改變。值使用訊號的單位（SI）。向量與矩陣只要有一個元素符合就算成立。
+- 停住時，紅點加上黃色外圈，左下角顯示「已暫停（斷點）」，下方的訊息列出條件與當時的數值，按一下就跳到該模組。之後可以單步、繼續或停止，也可以搭配探針檢查其他訊號。
+- 條件**由不成立變成成立**時才暫停，因此按「繼續」不會每一步都停住。執行到時刻 0 時已經成立，或在執行途中加上已經成立的斷點，也會暫停一次。「改變」則是每次改變都暫停。
+- 每一步算完後才檢查，停在條件成立後的第一步，不會停在兩步之間；只在兩步之間短暫成立的情形不會發現，需要時縮小步長。計算結果很少剛好等於某個數值，建議用大於或小於。
+- 執行中也可以加上、修改或移除。條件在最後一步才成立時，狀態是「已完成」，訊息仍會列出。
+- 斷點不存檔，開啟或新增模型後須重新設定。刪除模組後復原，斷點會一起回來；收成子系統的模組則須重新設定。斷點只用來除錯，不能當成安全保護。
+
 #### 複製與貼上
 
 先點選或框選模組，再使用快速鍵，或按右鍵由選單選擇。
@@ -492,6 +507,31 @@ with Execution(simulation, stop_time="2", speed=10) as execution:
 - 電腦算不夠快時，`status.behind` 為 True，`status.actual_speed` 是實際的倍速。結果的數值不受倍速影響。
 - 發生錯誤時狀態是「發生錯誤」，原因在 `status.error`，不會直接顯示在畫面上。
 - 停止與暫停都在目前這一步算完後生效；自訂程式碼若有無窮迴圈，無法中斷。
+
+### 斷點
+
+繼續使用同一個 `simulation`。`Breakpoint` 的第一個參數是訊號在 `simulation.plan.signals` 中的位置；這裡以識別碼找出 `plant` 的輸出：
+
+```python
+from labcontrol.engine.breakpoints import Breakpoint, Condition, Trigger
+from labcontrol.engine.execution import Execution
+
+index = [s.ref.block_id for s in simulation.plan.signals].index(plant)
+with Execution(simulation, stop_time="2", speed=None) as execution:
+    execution.set_breakpoints({"過半": Breakpoint(index, Condition(Trigger.ABOVE, 0.5))})
+    execution.start()
+    execution.wait()
+    time, values = execution.latest
+    print(f"{execution.status.state.value}，{execution.status.hits}，{time:g} s，{values[index]:.4f}")
+```
+
+輸出：
+
+```text
+已暫停，('過半',)，1.2 s，0.5034
+```
+
+`set_breakpoints` 會換掉原有的斷點，執行中也可以呼叫；鍵可以自行決定，觸發的列在 `status.hits`。
 
 ### 執行中調整參數與讀取波形
 

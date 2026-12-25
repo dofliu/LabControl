@@ -112,13 +112,17 @@ from labcontrol.core.model import (
 from labcontrol.core.modelfile import SimulationSettings
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import PortSpec
+from labcontrol.engine.breakpoints import Breakpoint, Condition
 from labcontrol.engine.compiler import Plan
 from labcontrol.gui.block_dialog import BlockDialog
+from labcontrol.gui.breakpoint_dialog import BreakpointDialog, Target
+from labcontrol.gui.breakpoint_item import BreakpointItem
 from labcontrol.gui.display_base import sized_font, themed_color
 from labcontrol.gui.labels import plain_label
 from labcontrol.gui.library_dialog import StoreDialog, UpdateDialog
 from labcontrol.gui.palette import BLOCK_MIME, BlockPalette
 from labcontrol.gui.probe_item import ProbeItem
+from labcontrol.gui.signal_table import format_value
 from labcontrol.gui.simulation_dialog import SimulationDialog
 
 MIN_ZOOM, MAX_ZOOM = 0.05, 4.0
@@ -140,7 +144,7 @@ _NOTICE_MARGIN = 8
 _NOTICE_MS = 6000  # 不能連接或貼上的說明保留的時間
 _HINT = (
     "由埠或連線拖曳到另一個埠可連接，拖曳方塊可移動，雙擊可修改參數或進入子系統，選取後按 Delete 刪除；在空白處拖曳可框選，"
-    "按住 Ctrl 點選可複選，按右鍵可複製、貼上與建立子系統；選取連線後按 P 可顯示目前數值；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
+    "按住 Ctrl 點選可複選，按右鍵可複製、貼上與建立子系統；選取連線後按 P 可顯示目前數值，按 B 可設定斷點；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
 )
 
 _UNDO_KEYS = {  # 和操作面板使用相同的按鍵
@@ -371,6 +375,7 @@ class DiagramScene(QGraphicsScene):
     changed = Signal()  # 模組、參數、連線或模擬設定改變；只移動位置時不發出
     history_changed = Signal()  # 能否復原或重做可能已改變
     level_changed = Signal()  # 換到另一層，或目前這一層的名稱可能已改變
+    breakpoints_changed = Signal()  # 使用者設定或移除了斷點
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -386,6 +391,10 @@ class DiagramScene(QGraphicsScene):
         # 探針所在的輸出，以完整的路徑表示。模組刪除後仍保留，復原時才會一起回來。
         self.probes: set[PortRef] = set()
         self._probe_items: dict[PortRef, ProbeItem] = {}  # 目前這一層的探針
+        # 斷點的條件，和探針一樣以完整的路徑表示，模組刪除後仍保留。
+        self.breakpoints: dict[PortRef, Condition] = {}
+        self._breakpoint_items: dict[PortRef, BreakpointItem] = {}  # 目前這一層的斷點
+        self._hits: frozenset[PortRef] = frozenset()  # 目前觸發的斷點
         self._plan: Plan | None = None
         self._tree: Expanded | None = None  # 展開後的模型，需要時才計算
         self._indices: dict[PortRef, int] = {}  # 各訊號在計畫中的位置
@@ -394,6 +403,7 @@ class DiagramScene(QGraphicsScene):
     def set_model(self, model: Model | None, settings: SimulationSettings | None = None) -> None:
         self.levels = self.history = None
         self.probes.clear()
+        self.breakpoints.clear()
         self.set_plan(None)
         if model is not None:
             place_missing(model)  # 自動排列不是使用者的操作，不能復原
@@ -493,6 +503,7 @@ class DiagramScene(QGraphicsScene):
         """依模型重新建立所有的圖形；依加入順序，重疊時的上下才和模型一致。"""
         self._pressed, self._starts = None, {}
         self.blocks, self.links, self._probe_items = {}, [], {}
+        self._breakpoint_items = {}
         self.clear()
         if self.model is None:
             return
@@ -634,6 +645,7 @@ class DiagramScene(QGraphicsScene):
                     path, [p for p in sorted(dots[item.link.source]) if on_path(p, path)]
                 )
         self._show_probes()
+        self._show_breakpoints(moved=True)
 
     def _show_block(self, node: Node) -> BlockItem:
         item = self.blocks[node.id] = BlockItem(node, set())
@@ -743,11 +755,12 @@ class DiagramScene(QGraphicsScene):
 
     def set_plan(self, plan: Plan | None) -> None:
         """換成另一次模擬，數值先空白；None 表示模型改變後還沒有準備好。"""
-        self._plan, self._tree, self._values = plan, None, ()
+        self._plan, self._tree, self._values, self._hits = plan, None, (), frozenset()
         signals = () if plan is None else plan.signals
         self._indices = {signal.ref: i for i, signal in enumerate(signals)}
         for item in self._probe_items.values():
             self._show_value(item)
+        self._show_breakpoints()
 
     def show_values(self, values: Sequence[Any]) -> None:
         """更新數值。``values`` 的順序與計畫相同；還沒有值時是空的。"""
@@ -759,11 +772,7 @@ class DiagramScene(QGraphicsScene):
         return PortRef(self.levels.full_id(ref.block_id), ref.port)
 
     def _show_value(self, item: ProbeItem) -> None:
-        index = None
-        if self._values:
-            if self._tree is None:
-                self._tree = expand(self.root)
-            index = self._indices.get(origin(self._tree, self._full(item.source)))
+        index = self._index(self._full(item.source)) if self._values else None
         if index is None:
             item.show_value(None, None)
         else:
@@ -786,6 +795,120 @@ class DiagramScene(QGraphicsScene):
                 self.addItem(item)
                 self._show_value(item)
             item.setPos(self.port_position(ref, output=True))
+
+    # --- 斷點 ---
+
+    def breakpoint_targets(self) -> list[Target]:
+        """選取的部分可以設定斷點的輸出；還沒有接到訊號來源的不列入。"""
+        tree, found = expand(self.root), []
+        for ref in self.probe_targets():
+            full = self._full(ref)
+            port = _source_port(tree, full)
+            if port is not None:
+                found.append(
+                    Target(full, self._output_name(full), port, self.breakpoints.get(full))
+                )
+        return found
+
+    def set_breakpoint(self, ref: PortRef, condition: Condition | None) -> None:
+        """``ref`` 是完整的路徑；``condition`` 為 None 時移除。"""
+        if condition is None:
+            self.breakpoints.pop(ref, None)
+        else:
+            self.breakpoints[ref] = condition
+        self._show_breakpoints()
+        self.breakpoints_changed.emit()
+
+    def clear_breakpoints(self) -> None:
+        self.breakpoints.clear()
+        self._show_breakpoints()
+        self.breakpoints_changed.emit()
+
+    def present_breakpoints(self) -> list[PortRef]:
+        """目前的模型中看得到的斷點；不含模組或埠已經刪除、等待復原的。"""
+        return [ref for ref in self.breakpoints if self._output_name(ref) is not None]
+
+    def active_breakpoints(self) -> dict[PortRef, Breakpoint]:
+        """在目前這次模擬中有作用的斷點。"""
+        return {
+            ref: Breakpoint(self._index(ref), self.breakpoints[ref])
+            for ref in self.present_breakpoints()
+            if self._plan is not None and not self._breakpoint_problem(ref)
+        }
+
+    def breakpoint_problems(self) -> list[tuple[PortRef, str]]:
+        """沒有作用的斷點與說明；模型還不能執行時不判斷。"""
+        found = []
+        for ref in self.present_breakpoints():
+            if problem := self._breakpoint_problem(ref):
+                found.append((ref, f"「{self._output_name(ref)}」的斷點沒有作用：{problem}"))
+        return found
+
+    def show_hits(self, hits: Iterable[PortRef]) -> None:
+        hits = frozenset(hits)
+        if hits != self._hits:
+            self._hits = hits
+            self._show_breakpoints()
+
+    def describe_hit(self, ref: PortRef) -> str:
+        """觸發的斷點、條件與數值。"""
+        port = self._plan.signals[self._index(ref)].port
+        text = f"「{self._output_name(ref)}」{self.breakpoints[ref].describe(port)}"
+        return f"{text}，當時是 {format_value(self._values[self._index(ref)], port)}"
+
+    def _index(self, ref: PortRef) -> int | None:
+        """輸出的訊號在計畫中的位置；``ref`` 是完整的路徑。"""
+        if self._tree is None:
+            self._tree = expand(self.root)
+        return self._indices.get(origin(self._tree, ref))
+
+    def _output_name(self, ref: PortRef) -> str | None:
+        """輸出的名稱，包含所在的子系統；已經不存在時是 None。"""
+        for path, name, node in self.root.walk():
+            if path == ref.block_id:
+                labels = (p.label for p in node.block.output_ports if p.name == ref.port)
+                label = next(labels, None)
+                return None if label is None else f"{name}：{label}"
+        return None
+
+    def _breakpoint_problem(self, ref: PortRef) -> str:
+        if self._plan is None:
+            return ""
+        index = self._index(ref)
+        if index is None:
+            return "這個輸出沒有接到訊號來源"
+        try:
+            self.breakpoints[ref].check(self._plan.signals[index].port)
+        except LabControlError as error:
+            return str(error)
+        return ""
+
+    def _show_breakpoints(self, *, moved: bool = False) -> None:
+        """讓畫面上的標記與 ``breakpoints`` 相同，並放在輸出埠現在的位置。
+
+        ``moved`` 表示只有位置改變：拖曳途中會反覆呼叫，原有的標記不重新整理說明。
+        """
+        shown = () if self.model is None or not self.breakpoints else self.ports(output=True)
+        wanted = [ref for ref in shown if self._full(ref) in self.breakpoints]
+        for ref in self._breakpoint_items.keys() - set(wanted):
+            self.removeItem(self._breakpoint_items.pop(ref))
+        tree = None
+        for ref in wanted:
+            item = self._breakpoint_items.get(ref)
+            known = item is not None
+            if not known:
+                item = self._breakpoint_items[ref] = BreakpointItem(ref)
+                self.addItem(item)
+            item.setPos(self.port_position(ref, output=True))
+            if known and moved:
+                continue
+            tree = expand(self.root) if tree is None else tree
+            full = self._full(ref)
+            condition = self.breakpoints[full]
+            port = _source_port(tree, full)
+            text = condition.trigger.value if port is None else condition.describe(port)
+            text = f"「{self._output_name(full)}」{text}"
+            item.show_state(text, self._breakpoint_problem(full), full in self._hits)
 
     # --- 埠 ---
 
@@ -1417,6 +1540,24 @@ class DiagramCanvas(QGraphicsView):
         if not self.diagram.toggle_probes():
             self._tell_briefly("先選取要顯示目前數值的連線，或有輸出的模組")
 
+    def edit_breakpoint(self) -> None:
+        """設定或移除選取的連線或模組的斷點；執行中也可以。"""
+        if self.diagram.model is None or self._dragging:
+            return
+        self._cancel_wire()
+        targets = self.diagram.breakpoint_targets()
+        if not targets:
+            chosen = self.diagram.probe_targets()
+            self._tell_briefly(
+                "這個輸出還沒有接到訊號來源，不能設定斷點"
+                if chosen
+                else "先選取要設定斷點的連線，或有輸出的模組"
+            )
+            return
+        dialog = BreakpointDialog(targets, self.diagram.set_breakpoint, self)
+        dialog.exec()
+        dialog.deleteLater()
+
     def can_store(self) -> bool:
         """只選取了一個可以存入模組庫的子系統。"""
         return self.library is not None and self.editable and self.can_enter()
@@ -1456,6 +1597,7 @@ class DiagramCanvas(QGraphicsView):
             ("建立子系統\tCtrl+G", self.editable and bool(chosen), self.group),
             ("存入模組庫…", self.can_store(), self.request_store),
             (f"{'移除' if remove else '加上'}探針\tP", bool(outputs), self.toggle_probes),
+            ("斷點…\tB", bool(outputs), self.edit_breakpoint),
         ):
             action = menu.addAction(text)
             action.setEnabled(enabled)
@@ -1660,6 +1802,9 @@ class DiagramCanvas(QGraphicsView):
         elif plain and event.key() == Qt.Key.Key_P:
             if not event.isAutoRepeat():  # 按住不放時不可反覆切換
                 self.toggle_probes()
+        elif plain and event.key() == Qt.Key.Key_B:
+            if not event.isAutoRepeat():
+                self.edit_breakpoint()
         elif plain and event.key() in _ARROWS:
             if self._wire is None:
                 self._nudge(*_ARROWS[event.key()], repeated=event.isAutoRepeat())
@@ -1708,6 +1853,7 @@ class DiagramView(QWidget):
     edit_requested = Signal(str)  # 要修改的模組的路徑；由主視窗呼叫 ``edit_block``
     failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
     library_changed = Signal()  # 重新讀取了使用者模組庫
+    breakpoints_changed = Signal()  # 使用者設定或移除了斷點
 
     def __init__(
         self,
@@ -1739,6 +1885,10 @@ class DiagramView(QWidget):
         self.probe_button = QPushButton("探針")
         self.probe_button.setToolTip("在選取的連線或模組的輸出旁顯示目前數值，再按一次移除（P）")
         self.probe_button.clicked.connect(self.canvas.toggle_probes)
+        self.breakpoint_button = QPushButton("斷點…")
+        self.breakpoint_button.setToolTip("選取的連線或模組的輸出符合條件時暫停（B）")
+        self.breakpoint_button.clicked.connect(self.canvas.edit_breakpoint)
+        self.canvas.diagram.breakpoints_changed.connect(self.breakpoints_changed)
         self.undo_button = QPushButton("復原")
         self.undo_button.clicked.connect(self.canvas.undo)
         self.redo_button = QPushButton("重做")
@@ -1762,6 +1912,7 @@ class DiagramView(QWidget):
         for button in (
             self.modify_button,
             self.probe_button,
+            self.breakpoint_button,
             self.undo_button,
             self.redo_button,
             self.leave_button,
@@ -1798,6 +1949,7 @@ class DiagramView(QWidget):
         levels.addWidget(self.leave_button)
         levels.addWidget(self.level_label, 1)
         levels.addWidget(self.probe_button)
+        levels.addWidget(self.breakpoint_button)
         levels.addWidget(self.enter_button)
         levels.addWidget(self.group_button)
         levels.addWidget(self.store_button)
@@ -1964,6 +2116,15 @@ class DiagramView(QWidget):
         self.zoom_label.setText(f"{self.canvas.zoom:.0%}")
         self.out_button.setEnabled(self.canvas.zoom > MIN_ZOOM)
         self.in_button.setEnabled(self.canvas.zoom < MAX_ZOOM)
+
+
+def _source_port(tree: Expanded, ref: PortRef) -> PortSpec | None:
+    """真正產生 ``ref`` 的訊號的埠，才有單位與列舉的選項；中途沒有接上時為 None。"""
+    source = origin(tree, ref)
+    if source is None:
+        return None
+    ports = tree.nodes[source.block_id].block.output_ports
+    return next((port for port in ports if port.name == source.port), None)
 
 
 def _describe(node: Node) -> str:

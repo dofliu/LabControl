@@ -119,7 +119,10 @@ class MainWindow(QMainWindow):
         self._recovered: tuple[Notice, ...] = ()  # 內容是取回的，存檔後清除
         self._recovery_problem: tuple[Notice, ...] = ()
         self._block_names: dict[str, str] = {}  # 面板綁定的模組，存檔或加入時的名稱
-        self._hold = False  # 使用者要求停在每一步；單步計算中也視為暫停，按鈕才不會閃爍
+        self._breakpoint_notices: tuple[Notice, ...] = ()  # 沒有作用的斷點
+        self._hit_notices: tuple[Notice, ...] = ()  # 目前觸發的斷點
+        self._hit_at: tuple = ()  # 上面的內容是哪些斷點、在哪一個時刻
+        self._hold = False  # 使用者要求停在每一步，或斷點觸發；單步計算中也視為暫停，按鈕才不會閃爍
         self._stopping = False
         self._decimals = 2
 
@@ -169,6 +172,9 @@ class MainWindow(QMainWindow):
         self.quit_action = action("結束", "Ctrl+Q", self.close)
         self.next_action = action("下一個問題", "F8", None)
         self.previous_action = action("上一個問題", "Shift+F8", None)
+        self.clear_breakpoints_action = action(
+            "清除所有斷點", None, self.diagram.canvas.diagram.clear_breakpoints
+        )
         self.about_action = action("關於 LabControl", None, self.show_about)
         self.settings_action = action("模擬設定…", "Ctrl+E", self.diagram.edit_simulation)
         self.settings_action.setIconText("模擬設定")
@@ -197,6 +203,8 @@ class MainWindow(QMainWindow):
         simulation.addAction(self.settings_action)
         simulation.addSeparator()
         simulation.addActions([self.next_action, self.previous_action])
+        simulation.addSeparator()
+        simulation.addAction(self.clear_breakpoints_action)
         library = self.menuBar().addMenu("模組庫")
         library.addActions([self.store_action, self.update_action])
         library.addSeparator()
@@ -242,6 +250,7 @@ class MainWindow(QMainWindow):
         self.diagram.edit_requested.connect(self._edit_block)
         self.diagram.failed.connect(self._show_error)
         self.diagram.library_changed.connect(self._compare_library)
+        self.diagram.breakpoints_changed.connect(self._apply_breakpoints)
         self.views = QTabWidget()
         self.views.addTab(self.waveform, "波形圖")
         self.views.addTab(self.diagram, "方塊圖")
@@ -908,6 +917,8 @@ class MainWindow(QMainWindow):
 
     def _show_model(self) -> None:
         self._hold = self._stopping = False
+        self._breakpoint_notices = self._hit_notices = ()
+        self._hit_at = ()
         if self._opened is not None:
             self._decimals = _decimals(self._opened.settings.step)
             self.table.set_plan(None)
@@ -934,6 +945,7 @@ class MainWindow(QMainWindow):
 
     def _show_messages(self, *extra: Notice) -> None:
         found = [
+            *self._hit_notices,
             *self._recovery_problem,
             *self._recovered,
             *self._file_notices,
@@ -941,6 +953,7 @@ class MainWindow(QMainWindow):
             *self._update_notices,
             *self._library_notices,
             *self._panel_notices,
+            *self._breakpoint_notices,
             *extra,
         ]
         if self._opened is not None and (codes := self._opened.model.pending_code):
@@ -995,7 +1008,8 @@ class MainWindow(QMainWindow):
             self._prepare()
         if self._execution is None:
             return
-        self._hold, self._stopping = paused, False
+        self._hold, self._stopping, self._hit_notices = paused, False, ()
+        self._hit_at = ()
         self._execution.set_speed(self.speed_box.currentData())
         self._show_messages()
         self._execution.start(paused=paused)
@@ -1022,6 +1036,49 @@ class MainWindow(QMainWindow):
         self.diagram.set_plan(simulation.plan)
         self.waveform.set_simulation(simulation)
         self.panel.set_execution(self._execution, self._opened.model)
+        self._apply_breakpoints()
+
+    def _apply_breakpoints(self) -> None:
+        """把方塊圖上的斷點交給模擬，並列出沒有作用的；執行中也可以。"""
+        diagram = self.diagram.canvas.diagram
+        self.clear_breakpoints_action.setEnabled(bool(diagram.breakpoints))
+        if self._execution is None:
+            return
+        self._execution.set_breakpoints(diagram.active_breakpoints())
+        found = tuple(
+            Notice(Severity.WARNING, visible(text), (ref.block_id,))
+            for ref, text in diagram.breakpoint_problems()
+        )
+        if found != self._breakpoint_notices:
+            self._breakpoint_notices = found
+            self._show_messages()
+
+    def _show_hits(self, status: RunStatus) -> None:
+        """標示並列出目前觸發的斷點。"""
+        paused = status.state is RunState.PAUSED
+        if paused and status.hits:
+            self._hold = True  # 斷點也會停住，之後可以單步或繼續
+        if status.state is RunState.RUNNING and self._hold:
+            return  # 單步計算中，算完再更新，訊息才不會閃爍
+        diagram = self.diagram.canvas.diagram
+        hits = [] if status.state is RunState.RUNNING else status.hits
+        if (at := (tuple(hits), status.time if hits else 0.0)) == self._hit_at:
+            return  # 停住後調整參數會改變目前值，訊息仍是觸發當時的
+        self._hit_at = at
+        diagram.show_hits(hits)
+        time = f"{status.time:.{self._decimals}f}"
+        found = tuple(
+            Notice(
+                Severity.HINT,
+                visible(f"斷點成立：{diagram.describe_hit(ref)}（時間 {time} 秒）"),
+                (ref.block_id,),
+            )
+            for ref in hits
+        )
+        if found != self._hit_notices:
+            self._hit_notices = found
+            if status.state.active:  # 結束時由 _show_outcome 一併列出
+                self._show_messages()
 
     def _approved(self) -> bool:
         """沒有自訂程式碼，或使用者看過全文後同意。"""
@@ -1053,12 +1110,16 @@ class MainWindow(QMainWindow):
     def _refresh(self) -> None:
         status = None if self._execution is None else self._execution.status
         active = status is not None and status.state.active
+        if status is not None:
+            self.diagram.show_values(self._execution.latest[1])
+            self._show_hits(status)
         halted = self._hold and not self._stopping
         self.new_action.setEnabled(not active)
         self.open_action.setEnabled(not active)
         self.recover_action.setEnabled(not active and self._store is not None)
         self.settings_action.setEnabled(not active and self._opened is not None)
         self.diagram.set_editable(not active)
+        self.clear_breakpoints_action.setEnabled(bool(self.diagram.canvas.diagram.breakpoints))
         self._show_library_actions()
         self.run_action.setEnabled(halted if active else self._runnable)
         self.run_action.setText("繼續" if active else "執行")
@@ -1071,7 +1132,6 @@ class MainWindow(QMainWindow):
             return
         values = self._execution.latest[1]
         self.table.show_values(values)
-        self.diagram.show_values(values)
         self.panel.refresh()
         self.waveform.refresh(force=not active)  # 結束後定時器會停止，最後一次不可略過
         if not active and self._timer.isActive():
@@ -1094,6 +1154,8 @@ class MainWindow(QMainWindow):
             texts = (RunState.IDLE.value if self._runnable else "模型有錯誤", "", "")
         else:
             state = "正在停止" if self._stopping and status.state.active else status.state.value
+            if status.state is RunState.PAUSED and status.hits:
+                state += "（斷點）"
             speed = "" if status.actual_speed is None else f"實際 {status.actual_speed:.3g} 倍"
             if status.behind:
                 speed += "，計算追不上設定的倍速"

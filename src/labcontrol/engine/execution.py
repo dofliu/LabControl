@@ -1,10 +1,10 @@
-"""執行控制：在獨立執行緒執行模擬，可開始、暫停、單步、停止、調整倍速與參數。"""
+"""執行控制：在獨立執行緒執行模擬，可開始、暫停、單步、停止、調整倍速與參數，並支援斷點。"""
 
 from __future__ import annotations
 
 import threading
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from fractions import Fraction
@@ -12,6 +12,7 @@ from math import isfinite
 from time import perf_counter
 from typing import Any, Self
 
+from labcontrol.engine.breakpoints import Breakpoint, Watch
 from labcontrol.engine.simulation import Simulation, SimulationError
 
 # 落後在這個時間（秒）以內時會趕上；超過的部分放棄，避免長時間落後之後突然快轉。
@@ -44,6 +45,7 @@ class RunStatus:
 
     ``speed`` 是要求的倍速（模擬秒數／實際秒數），None 表示不限速。``actual_speed`` 是最近約
     1 秒的實際倍速，沒有在連續執行或還量不到時為 None。``behind`` 表示計算追不上要求的倍速。
+    ``hits`` 是在這個時刻觸發的斷點，時間前進後清除。
     """
 
     state: RunState
@@ -52,6 +54,7 @@ class RunStatus:
     actual_speed: float | None
     behind: bool
     error: BaseException | None
+    hits: tuple[Hashable, ...] = ()
 
 
 class Pacer:
@@ -143,6 +146,8 @@ class Execution:
         # 「模組識別碼 → 已檢查的參數」：正在套用的，以及等待套用的各批（依序，每批之間至少隔一步）。
         self._applying: dict[str, dict[str, Any]] = {}
         self._waiting: dict[str, list[_Stage]] = {}
+        self._watches: dict[Hashable, Watch] = {}  # 斷點
+        self._hits: tuple[Hashable, ...] = ()  # 在目前時刻觸發的斷點
         # 檢查參數可能較久，因此不持有上面的鎖；另以這個鎖確保各次調整依序檢查。
         self._tuning = threading.Lock()
 
@@ -158,6 +163,7 @@ class Execution:
                 pacer.actual_speed if running else None,
                 running and pacer.behind(perf_counter()),
                 self._error,
+                self._hits,
             )
 
     @property
@@ -200,6 +206,25 @@ class Execution:
                     self._state = RunState.RUNNING
                 self._changed.notify_all()
 
+    def set_breakpoints(self, breakpoints: Mapping[Hashable, Breakpoint]) -> None:
+        """換成這些斷點，任何狀態都可以使用；鍵由呼叫者決定，觸發後列在 ``RunStatus.hits``。
+
+        每個主要時間步算完後檢查，因此停在條件成立後的第一個時刻，不會停在兩步之間；時刻 0 與
+        調整參數後也會檢查。觸發時暫停，並放棄還沒計算的單步。內容沒有改變的斷點不重新開始判斷。
+        新的斷點由下一次檢查開始，條件當時已經成立也會觸發。條件不適用於訊號時丟出錯誤，原有的斷點不變。
+        """
+        signals = self.simulation.plan.signals
+        for item in breakpoints.values():
+            item.condition.check(signals[item.index].port)
+        with self._changed:
+            old = self._watches
+            self._watches = {
+                key: old[key] if key in old and old[key].breakpoint == item else Watch(item)
+                for key, item in breakpoints.items()
+            }
+            # 已移除或條件已改變的斷點，不再算是在這個時刻觸發。
+            self._hits = tuple(k for k in self._hits if self._watches.get(k) is old[k])
+
     def start(self, *, paused: bool = False) -> None:
         """由時刻 0 開始；``paused`` 為 True 時算完時刻 0 就暫停，供單步執行。"""
         with self._changed:
@@ -209,6 +234,9 @@ class Execution:
                 self._thread.join()  # 狀態已是結束，執行緒不再需要鎖，很快就會離開
             self._time, self._error, self._latest = 0.0, None, (0.0, ())
             self._pause, self._stop, self._steps = paused, False, 0
+            self._hits = ()
+            for watch in self._watches.values():
+                watch.restart()
             self._pacer.restart()
             # 計算卡住時（例如自訂程式碼的無窮迴圈）仍能關閉程式。
             thread = threading.Thread(target=self._work, name="LabControl 模擬", daemon=True)
@@ -338,6 +366,7 @@ class Execution:
             self._applying = {}
             self._time = simulation.time
             self._latest = (self._time, simulation.signals)
+            self._check_breakpoints()
             while True:
                 if self._last is not None and simulation.step_count >= self._last:
                     return RunState.FINISHED
@@ -358,10 +387,20 @@ class Execution:
                     return self._advance()
                 self._changed.wait(min(delay, _LONGEST_WAIT))
 
+    def _check_breakpoints(self) -> None:
+        """有斷點觸發時要求暫停；須持有鎖。"""
+        values = self._latest[1]
+        # 每一個都要檢查，才能記住各自目前是否成立。
+        found = [key for key, w in self._watches.items() if w.hit(values[w.breakpoint.index])]
+        if found:
+            self._hits = tuple(dict.fromkeys((*self._hits, *found)))
+            self._pause, self._steps = True, 0
+
     def _advance(self) -> Callable[[], None]:
         """前進一步的動作。已套用的參數在這一步都會用到，因此接著可以套用下一批；須持有鎖。"""
         if self._waiting:
             self._waiting = {b: stages[1:] for b, stages in self._waiting.items() if stages[1:]}
+        self._hits = ()
         return self.simulation.advance
 
 
