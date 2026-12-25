@@ -288,6 +288,10 @@ def test_file_values_the_field_cannot_show(qtbot):
     assert dict(bad.node(a).params) == {"limit": "upper"}
 
 
+def fits(hint):
+    return not hint.isVisible() or hint.height() >= hint.heightForWidth(hint.width())
+
+
 def test_text_of_hints_is_never_cut_off(qtbot):
     model, a = build(PID)
     model.set_params(a, {"kp": 0.2, "limit": "both"})
@@ -298,9 +302,8 @@ def test_text_of_hints_is_never_cut_off(qtbot):
         dialog.resize(width, 560)
         for text in ("abc", "1", "x"):
             fill(dialog, "kp", text)
-            qtbot.wait(20)
-            for hint in dialog.form.hints.values():
-                assert hint.height() >= hint.heightForWidth(hint.width()) or not hint.isVisible()
+            # 版面在負載高時較晚才更新，因此等到正確為止；一直不正確時仍會失敗。
+            qtbot.waitUntil(lambda: all(map(fits, dialog.form.hints.values())), timeout=2000)
 
 
 # --- 方塊圖 ---

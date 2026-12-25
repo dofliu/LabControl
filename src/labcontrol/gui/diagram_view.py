@@ -88,7 +88,16 @@ from labcontrol.apps.userlibrary import (
 )
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, visible
-from labcontrol.core.hierarchy import NAME_SEPARATOR, SEPARATOR, Inport, Outport, Subsystem
+from labcontrol.core.hierarchy import (
+    NAME_SEPARATOR,
+    SEPARATOR,
+    Expanded,
+    Inport,
+    Outport,
+    Subsystem,
+    expand,
+    origin,
+)
 from labcontrol.core.model import (
     POSITION_LIMIT,
     Connection,
@@ -103,11 +112,13 @@ from labcontrol.core.model import (
 from labcontrol.core.modelfile import SimulationSettings
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import PortSpec
+from labcontrol.engine.compiler import Plan
 from labcontrol.gui.block_dialog import BlockDialog
 from labcontrol.gui.display_base import sized_font, themed_color
 from labcontrol.gui.labels import plain_label
 from labcontrol.gui.library_dialog import StoreDialog, UpdateDialog
 from labcontrol.gui.palette import BLOCK_MIME, BlockPalette
+from labcontrol.gui.probe_item import ProbeItem
 from labcontrol.gui.simulation_dialog import SimulationDialog
 
 MIN_ZOOM, MAX_ZOOM = 0.05, 4.0
@@ -129,7 +140,7 @@ _NOTICE_MARGIN = 8
 _NOTICE_MS = 6000  # 不能連接或貼上的說明保留的時間
 _HINT = (
     "由埠或連線拖曳到另一個埠可連接，拖曳方塊可移動，雙擊可修改參數或進入子系統，選取後按 Delete 刪除；在空白處拖曳可框選，"
-    "按住 Ctrl 點選可複選，按右鍵可複製、貼上與建立子系統；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
+    "按住 Ctrl 點選可複選，按右鍵可複製、貼上與建立子系統；選取連線後按 P 可顯示目前數值；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
 )
 
 _UNDO_KEYS = {  # 和操作面板使用相同的按鍵
@@ -372,9 +383,18 @@ class DiagramScene(QGraphicsScene):
         self.links: list[LinkItem] = []
         self._pressed: tuple[str, QPointF] | None = None
         self._starts: dict[str, Point] = {}  # 移動前的位置；空的表示沒有在移動
+        # 探針所在的輸出，以完整的路徑表示。模組刪除後仍保留，復原時才會一起回來。
+        self.probes: set[PortRef] = set()
+        self._probe_items: dict[PortRef, ProbeItem] = {}  # 目前這一層的探針
+        self._plan: Plan | None = None
+        self._tree: Expanded | None = None  # 展開後的模型，需要時才計算
+        self._indices: dict[PortRef, int] = {}  # 各訊號在計畫中的位置
+        self._values: Sequence[Any] = ()
 
     def set_model(self, model: Model | None, settings: SimulationSettings | None = None) -> None:
         self.levels = self.history = None
+        self.probes.clear()
+        self.set_plan(None)
         if model is not None:
             place_missing(model)  # 自動排列不是使用者的操作，不能復原
             self.levels, self.history = Levels(model), ModelHistory(model, settings)
@@ -472,7 +492,7 @@ class DiagramScene(QGraphicsScene):
     def _rebuild(self) -> None:
         """依模型重新建立所有的圖形；依加入順序，重疊時的上下才和模型一致。"""
         self._pressed, self._starts = None, {}
-        self.blocks, self.links = {}, []
+        self.blocks, self.links, self._probe_items = {}, [], {}
         self.clear()
         if self.model is None:
             return
@@ -613,6 +633,7 @@ class DiagramScene(QGraphicsScene):
                 item.set_points(
                     path, [p for p in sorted(dots[item.link.source]) if on_path(p, path)]
                 )
+        self._show_probes()
 
     def _show_block(self, node: Node) -> BlockItem:
         item = self.blocks[node.id] = BlockItem(node, set())
@@ -693,6 +714,78 @@ class DiagramScene(QGraphicsScene):
         self._commit(f"{verb} {'與 '.join(parts)}")
         self.changed.emit()
         return True
+
+    # --- 探針 ---
+
+    def probe_targets(self) -> list[PortRef]:
+        """選取的部分可以加上探針的輸出（這一層的識別碼）：連線的來源，與模組的全部輸出。"""
+        found = [i.link.source for i in self.links if i.isSelected()]
+        for block_id in self.selection:
+            ports = self.model.node(block_id).block.output_ports
+            found += [PortRef(block_id, port.name) for port in ports]
+        present = set(self.ports(output=True))  # 不含參數修改後已經不存在的埠
+        return [ref for ref in dict.fromkeys(found) if ref in present]
+
+    def probed(self, refs: Iterable[PortRef]) -> bool:
+        """``refs`` 是否都有探針。"""
+        return all(self._full(ref) in self.probes for ref in refs)
+
+    def toggle_probes(self) -> bool:
+        """選取的輸出都有探針時全部移除，否則補上；沒有可以處理的輸出時回傳 False。"""
+        refs = self.probe_targets()
+        chosen = {self._full(ref) for ref in refs}
+        if self.probed(refs):
+            self.probes -= chosen
+        else:
+            self.probes |= chosen
+        self._show_probes()
+        return bool(refs)
+
+    def set_plan(self, plan: Plan | None) -> None:
+        """換成另一次模擬，數值先空白；None 表示模型改變後還沒有準備好。"""
+        self._plan, self._tree, self._values = plan, None, ()
+        signals = () if plan is None else plan.signals
+        self._indices = {signal.ref: i for i, signal in enumerate(signals)}
+        for item in self._probe_items.values():
+            self._show_value(item)
+
+    def show_values(self, values: Sequence[Any]) -> None:
+        """更新數值。``values`` 的順序與計畫相同；還沒有值時是空的。"""
+        self._values = values
+        for item in self._probe_items.values():
+            self._show_value(item)
+
+    def _full(self, ref: PortRef) -> PortRef:
+        return PortRef(self.levels.full_id(ref.block_id), ref.port)
+
+    def _show_value(self, item: ProbeItem) -> None:
+        index = None
+        if self._values:
+            if self._tree is None:
+                self._tree = expand(self.root)
+            index = self._indices.get(origin(self._tree, self._full(item.source)))
+        if index is None:
+            item.show_value(None, None)
+        else:
+            item.show_value(self._values[index], self._plan.signals[index].port)
+
+    def _show_probes(self) -> None:
+        """讓畫面上的探針與 ``probes`` 相同，並放在輸出埠現在的位置。"""
+        wanted = [r for r in self.ports(output=True) if self._full(r) in self.probes]
+        for ref in self._probe_items.keys() - set(wanted):
+            self.removeItem(self._probe_items.pop(ref))
+        for ref in wanted:
+            item = self._probe_items.get(ref)
+            if item is None:
+                node = self.model.node(ref.block_id)
+                ports = node.block.output_ports
+                label = next(port.label for port in ports if port.name == ref.port)
+                name = visible(f"{node.name} {label}")
+                item = ProbeItem(ref, name, len(ports) > 1, _DETAIL_ZOOM)
+                self._probe_items[ref] = item
+                self.addItem(item)
+                self._show_value(item)
+            item.setPos(self.port_position(ref, output=True))
 
     # --- 埠 ---
 
@@ -1316,6 +1409,14 @@ class DiagramCanvas(QGraphicsView):
         except LabControlError as error:
             self.failed.emit("無法建立子系統", error)
 
+    def toggle_probes(self) -> None:
+        """在選取的連線或模組加上或移除探針；執行中也可以。"""
+        if self.diagram.model is None or self._dragging:
+            return
+        self._cancel_wire()
+        if not self.diagram.toggle_probes():
+            self._tell_briefly("先選取要顯示目前數值的連線，或有輸出的模組")
+
     def can_store(self) -> bool:
         """只選取了一個可以存入模組庫的子系統。"""
         return self.library is not None and self.editable and self.can_enter()
@@ -1338,6 +1439,8 @@ class DiagramCanvas(QGraphicsView):
         """按右鍵的選單。``at`` 是畫面上的位置，用來決定貼到哪裡；以鍵盤開啟時省略。"""
         diagram, chosen = self.diagram, self.diagram.selection
         links = any(item.isSelected() for item in diagram.links)
+        outputs = diagram.probe_targets()
+        remove = bool(outputs) and diagram.probed(outputs)
         clip = QApplication.clipboard().mimeData()
         pasteable = clip is not None and clip.hasFormat(MIME)
         menu = QMenu(self)
@@ -1352,6 +1455,7 @@ class DiagramCanvas(QGraphicsView):
             ("返回上一層\tAlt+↑", bool(diagram.path), self.leave),
             ("建立子系統\tCtrl+G", self.editable and bool(chosen), self.group),
             ("存入模組庫…", self.can_store(), self.request_store),
+            (f"{'移除' if remove else '加上'}探針\tP", bool(outputs), self.toggle_probes),
         ):
             action = menu.addAction(text)
             action.setEnabled(enabled)
@@ -1553,6 +1657,9 @@ class DiagramCanvas(QGraphicsView):
         elif ctrl and event.key() == Qt.Key.Key_G:
             if not event.isAutoRepeat():
                 self.group()
+        elif plain and event.key() == Qt.Key.Key_P:
+            if not event.isAutoRepeat():  # 按住不放時不可反覆切換
+                self.toggle_probes()
         elif plain and event.key() in _ARROWS:
             if self._wire is None:
                 self._nudge(*_ARROWS[event.key()], repeated=event.isAutoRepeat())
@@ -1629,6 +1736,9 @@ class DiagramView(QWidget):
         self.modify_button.setToolTip("修改選取的模組的名稱與參數（雙擊模組或按 Enter）")
         self.modify_button.clicked.connect(self.canvas.request_edit)
         self.canvas.diagram.selectionChanged.connect(self._show_selection)
+        self.probe_button = QPushButton("探針")
+        self.probe_button.setToolTip("在選取的連線或模組的輸出旁顯示目前數值，再按一次移除（P）")
+        self.probe_button.clicked.connect(self.canvas.toggle_probes)
         self.undo_button = QPushButton("復原")
         self.undo_button.clicked.connect(self.canvas.undo)
         self.redo_button = QPushButton("重做")
@@ -1651,6 +1761,7 @@ class DiagramView(QWidget):
         self.canvas.diagram.level_changed.connect(self._show_level)
         for button in (
             self.modify_button,
+            self.probe_button,
             self.undo_button,
             self.redo_button,
             self.leave_button,
@@ -1686,6 +1797,7 @@ class DiagramView(QWidget):
         levels = QHBoxLayout()
         levels.addWidget(self.leave_button)
         levels.addWidget(self.level_label, 1)
+        levels.addWidget(self.probe_button)
         levels.addWidget(self.enter_button)
         levels.addWidget(self.group_button)
         levels.addWidget(self.store_button)
@@ -1712,6 +1824,14 @@ class DiagramView(QWidget):
     def set_model(self, model: Model | None, settings: SimulationSettings | None = None) -> None:
         """顯示模型；還沒有位置的模組會自動排列。``settings`` 只用於復原，不顯示在方塊圖上。"""
         self.canvas.set_model(model, settings)
+
+    def set_plan(self, plan: Plan | None) -> None:
+        """探針改為顯示另一次模擬的訊號，數值先空白。"""
+        self.canvas.diagram.set_plan(plan)
+
+    def show_values(self, values: Sequence[Any]) -> None:
+        """更新探針。``values`` 的順序與計畫相同；還沒有值時是空的。"""
+        self.canvas.diagram.show_values(values)
 
     def set_editable(self, editable: bool) -> None:
         """執行中不可增減模組與連線；移動位置不受影響。"""

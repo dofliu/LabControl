@@ -911,6 +911,7 @@ class MainWindow(QMainWindow):
         if self._opened is not None:
             self._decimals = _decimals(self._opened.settings.step)
             self.table.set_plan(None)
+            self.diagram.set_plan(None)
             self.waveform.set_simulation(None)
             self.panel.set_execution(None, None)
             self.pages.setCurrentIndex(1)
@@ -1018,6 +1019,7 @@ class MainWindow(QMainWindow):
                 self._notices += tuple(map(_dropped, items))
                 self._show_messages()
         self.table.set_plan(simulation.plan)
+        self.diagram.set_plan(simulation.plan)
         self.waveform.set_simulation(simulation)
         self.panel.set_execution(self._execution, self._opened.model)
 
@@ -1067,7 +1069,9 @@ class MainWindow(QMainWindow):
         self.panel.show_hint(self._panel_hint(active))
         if status is None:
             return
-        self.table.show_values(self._execution.latest[1])
+        values = self._execution.latest[1]
+        self.table.show_values(values)
+        self.diagram.show_values(values)
         self.panel.refresh()
         self.waveform.refresh(force=not active)  # 結束後定時器會停止，最後一次不可略過
         if not active and self._timer.isActive():

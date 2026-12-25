@@ -237,7 +237,11 @@ def test_running_model_can_be_copied_but_not_changed(view, qtbot):
     assert "執行中不能貼上" in view.canvas.notice.text()
     assert len(model.nodes) == 1
     state = {action.text(): action.isEnabled() for action in view.canvas.context_menu().actions()}
-    assert [name for name, on in state.items() if on] == ["修改…\tEnter", "複製\tCtrl+C"]
+    assert [name for name, on in state.items() if on] == [
+        "修改…\tEnter",
+        "複製\tCtrl+C",
+        "加上探針\tP",
+    ]
     view.set_editable(True)
     key(view, qtbot, "V")
     assert len(model.nodes) == 2
@@ -317,14 +321,14 @@ def test_menu_selects_what_is_pointed_at(view, qtbot):
     choose(view, a, b)
     context(view, middle(view, a))  # 已經選取，保留全部
     assert view.canvas.diagram.selection == [a, b]
-    assert names() == ["剪下", "複製", "刪除", "建立子系統"]
+    assert names() == ["剪下", "複製", "刪除", "建立子系統", "加上探針"]
     context(view, middle(view, c))
     assert view.canvas.diagram.selection == [c]
     assert names() == ["修改…", "剪下", "複製", "刪除", "建立子系統"]
     ends = port(view, a, "y", output=True), port(view, b, "u")
     context(view, (ends[0] + ends[1]) / 2)
     assert selected(view) == ([], [first])
-    assert names() == ["刪除"]
+    assert names() == ["刪除", "加上探針"]
     context(view, middle(view, a) + QPoint(0, 150))
     assert selected(view) == ([], [])
     assert names() == []

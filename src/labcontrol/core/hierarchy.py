@@ -194,13 +194,8 @@ def expand(model: Model) -> Expanded:
                 cycles.setdefault(frozenset(cycle), cycle[0])
                 return None
             passed.append(target)
-            block = nodes[source.block_id].block
-            if isinstance(block, Subsystem):
-                target = PortRef(f"{source.block_id}{SEPARATOR}{source.port}", "u")
-            elif isinstance(block, Inport):
-                parent, _, port = source.block_id.rpartition(SEPARATOR)
-                target = PortRef(parent, port)
-            else:
+            target = _behind(nodes, source)
+            if target is None:
                 return source
         return None
 
@@ -209,6 +204,31 @@ def expand(model: Model) -> Expanded:
         if source is not None and target.block_id in leaves:
             links[target] = source
     return Expanded(nodes, wires, leaves, links, tuple(cycles.values()))
+
+
+def _behind(nodes: Mapping[str, Node], source: PortRef) -> PortRef | None:
+    """子系統的輸出，或內層的子系統輸入，它的訊號由哪一個輸入得到；真正產生訊號的輸出為 None。"""
+    from labcontrol.core.model import PortRef
+
+    block = nodes[source.block_id].block
+    if isinstance(block, Subsystem):
+        return PortRef(f"{source.block_id}{SEPARATOR}{source.port}", "u")
+    if isinstance(block, Inport):
+        parent, _, port = source.block_id.rpartition(SEPARATOR)
+        return PortRef(parent, port)
+    return None
+
+
+def origin(tree: Expanded, source: PortRef) -> PortRef | None:
+    """任何一層的輸出埠 ``source``，真正產生它的訊號的輸出；模組不存在或中途沒有接上時為 None。"""
+    passed: set[PortRef] = set()
+    while source is not None and source not in passed and source.block_id in tree.nodes:
+        target = _behind(tree.nodes, source)
+        if target is None:
+            return source
+        passed.add(source)
+        source = tree.wires.get(target)
+    return None
 
 
 def renamed(node: Node, block_id: str, name: str) -> Node:

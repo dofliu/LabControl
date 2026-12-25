@@ -16,28 +16,33 @@ from labcontrol.core.spec import PortSpec
 from labcontrol.engine.compiler import Plan
 from labcontrol.engine.recording import Series
 
-_MAX_ELEMENTS = 9
+MAX_ELEMENTS = 9
 _VALUE = 2  # 目前值的欄位
 _VALUE_WIDTH = 100
 
 
-def format_value(value: Any, port: PortSpec | Series) -> str:
-    """訊號值的顯示文字。向量寫成 ``[1, 2]``，矩陣以分號分隔列；元素太多時只顯示前面幾個。"""
+def format_value(
+    value: Any, port: PortSpec | Series, digits: int = 6, limit: int = MAX_ELEMENTS
+) -> str:
+    """訊號值的顯示文字。向量寫成 ``[1, 2]``，矩陣以分號分隔列；元素超過 ``limit`` 個時只顯示前面幾個。
+
+    ``digits`` 是有效位數。
+    """
 
     def one(x: Any) -> str:
         if port.kind is SignalKind.BOOLEAN:
             return "真" if x else "假"
         if port.enum is not None:
             return visible(port.enum.members.get(int(x), str(x)))
-        return f"{x:.6g}"
+        return f"{x:.{digits}g}"
 
     array = np.asarray(value)
     if array.ndim == 0:
         return one(array.item())
-    texts = [one(x) for x in array.flat[:_MAX_ELEMENTS].tolist()]
+    texts = [one(x) for x in array.flat[:limit].tolist()]
     width = array.shape[-1]
     rows = [", ".join(texts[i : i + width]) for i in range(0, len(texts), width)]
-    return f"[{'; '.join(rows)}{', …' if array.size > _MAX_ELEMENTS else ''}]"
+    return f"[{'; '.join(rows)}{', …' if array.size > limit else ''}]"
 
 
 class SignalTable(QTableWidget):

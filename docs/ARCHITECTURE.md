@@ -258,6 +258,8 @@
 - 開啟檔案與編輯模型後以 `examine` 列出問題。它把自訂程式碼視為已同意，才能一併檢查其他問題，但同意的是另外建立的模型，不影響真正執行的模型。
 - 檔名、模組名稱與程式碼都以純文字顯示，並以 `core.errors.visible` 換掉控制字元，檔案內容才不能改寫畫面。
 - 訊息由 `gui/message_panel.py` 的 `MessagePanel` 顯示。每一項是 `apps/checking.py` 的 `Notice`，`blocks` 是相關模組的路徑；清單不認識模型，只發出路徑，由 `DiagramCanvas.reveal` 換層、選取與捲動。執行時的錯誤只有模組的名稱，`describe_error` 以 `Model.walk` 的名稱（不重複）找出路徑。
+- 探針由 `gui/probe_item.py` 的 `ProbeItem` 顯示，和表格使用同一次的 `latest`，因此兩者一致，引擎也不需要改變。探針記的是輸出的完整路徑；子系統的埠不是執行計畫中的訊號，由 `core/hierarchy.py` 的 `origin` 找到真正產生訊號的輸出，和 `expand` 共用經過埠的規則。
+- 探針是檢視的狀態，不屬於模型，因此不存檔也不列入復原。
 - 相關的模組不在同一層時，`apps/levels.py` 的 `common_level` 找出能同時看見它們的最深一層，更深處的模組以包含它的子系統代表。
 - 可預期的錯誤直接顯示。其他例外是程式缺陷，除了顯示在視窗中，也把完整內容輸出到終端機。
 
