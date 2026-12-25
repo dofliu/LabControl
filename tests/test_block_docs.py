@@ -12,6 +12,7 @@ from labcontrol.blocks import (
     control,
     custom,
     discrete,
+    hardware,
     logic,
     math_ops,
     nonlinear,
@@ -32,6 +33,7 @@ DOCS = {
     "output.md": output.BLOCKS,
     "control.md": control.BLOCKS,
     "custom.md": custom.BLOCKS,
+    "hardware.md": hardware.BLOCKS,
 }
 # 子系統的模組屬於模型的結構，不在模組庫中。
 PAGES = {**DOCS, "subsystem.md": tuple(STRUCTURE.values())}
@@ -39,7 +41,7 @@ PAGES = {**DOCS, "subsystem.md": tuple(STRUCTURE.values())}
 
 def test_every_builtin_block_is_documented_and_listed():
     assert [b for blocks in DOCS.values() for b in blocks] == list(BUILTIN_BLOCKS)
-    listed = re.findall(r"^\| \S+ \| \[([^]]+)\]\(blocks/(\S+)\) \| 完成 \|",
+    listed = re.findall(r"^\| [^|]+ \| \[([^]]+)\]\(blocks/(\S+)\) \| 完成 \|",
                         (ROOT / "MODULES.md").read_text("utf-8"), re.M)  # fmt: skip
     assert listed == [(b.spec.label, name) for name, blocks in DOCS.items() for b in blocks]
     structure = re.findall(r"^\| \[([^]]+)\]\(blocks/subsystem\.md\) \| 完成 \|",

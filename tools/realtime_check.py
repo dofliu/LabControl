@@ -29,28 +29,29 @@ from labcontrol.io.simulated import SimulatedDevice
 PERIODS = ("0.02", "0.01", "0.002")
 
 
-def _model() -> tuple[Model, str]:
-    """PID 控制一階系統；回傳控制器的識別碼。"""
+def _model(period: float) -> Model:
+    """PID 控制一階系統，讀取與輸出各一個類比通道；受控體在電腦中模擬。"""
     model = Model(load_library())
     source = model.add("labcontrol.sources.sine", "目標")
     pid = model.add("labcontrol.control.pid", "控制器", {"kp": 2.0, "ki": 1.0})
     plant = model.add("labcontrol.continuous.transfer_function", "受控體")
+    reader = model.add("labcontrol.hardware.analog_input", "量測", {"period": period})
+    writer = model.add("labcontrol.hardware.analog_output", "致動", {"period": period})
     model.connect((source, "y"), (pid, "setpoint"))
-    model.connect((plant, "y"), (pid, "measurement"))
-    model.connect((pid, "y"), (plant, "u"))
-    return model, pid
+    model.connect((plant, "y"), (reader, "u"))
+    model.connect((reader, "y"), (pid, "measurement"))
+    model.connect((pid, "y"), (writer, "u"))
+    model.connect((writer, "y"), (plant, "u"))
+    return model
 
 
 def measure(period: str, seconds: float, latency: float = 0.0) -> CycleStats:
-    model, pid = _model()
-    plan = compile_model(model)
-    index = next(i for i, s in enumerate(plan.signals) if s.ref.block_id == pid)
-    simulation = Simulation(plan, period)
+    simulation = Simulation(compile_model(_model(float(Fraction(period)))), period)
     steps = max(1, round(seconds / float(simulation.step)))
     limits = {"AO0": OutputLimit(safe=0.0, rate=math.inf)}
     with SafeOutputs(SimulatedDevice(latency=latency), limits) as outputs:
-        outputs.connect("AI0")
-        realtime = RealTime(outputs, {"AO0": index}, on_reading=lambda reading: None)
+        realtime = RealTime(outputs)
+        outputs.connect(*realtime.inputs(simulation.plan))
         execution = Execution(simulation, steps * simulation.step, realtime=realtime)
         outputs.enable()
         with execution:

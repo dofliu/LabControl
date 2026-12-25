@@ -127,7 +127,7 @@ class SafeOutputs:
             )
         self.command_timeout = float(command_timeout)
         self._clock = clock
-        available = {channel.name: channel for channel in device.channels}
+        available = self.available
         self._outputs = {
             name: self._checked(name, available.get(name), limit) for name, limit in limits.items()
         }
@@ -153,6 +153,11 @@ class SafeOutputs:
     def channels(self) -> Mapping[str, ChannelSpec]:
         """設定了限制、可以使用的輸出通道。"""
         return {name: output.channel for name, output in self._outputs.items()}
+
+    @property
+    def available(self) -> Mapping[str, ChannelSpec]:
+        """裝置的所有通道，包含輸入與沒有設定限制的輸出。"""
+        return {channel.name: channel for channel in self._device.channels}
 
     @property
     def device_state(self) -> DeviceState:
@@ -446,9 +451,7 @@ class SafeOutputs:
         for what, value in (("下限", minimum), ("上限", maximum)):
             problem = channel.problem(value)
             if problem is not None:
-                raise self._error(
-                    ChannelError, f"的{what}不合規定：{problem[0]}", problem[1], name
-                )
+                raise self._error(ChannelError, f"的{what}不合規定：{problem[0]}", problem[1], name)
         if minimum > maximum:
             raise self._error(ChannelError, "的下限大於上限", "交換下限與上限", name)
         if not (is_number(limit.rate) and limit.rate > 0):

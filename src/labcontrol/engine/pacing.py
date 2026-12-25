@@ -66,7 +66,7 @@ class CycleStats:
     """即時執行的量測，時間單位都是秒；資料不足時為 None。
 
     週期是相鄰兩次開始的間隔，``jitter`` 是它的標準差；跨越暫停的間隔不算。``mean_work`` 與
-    ``max_work`` 是每個週期讀取、計算與送出命令所花的時間。
+    ``max_work`` 是每個週期讀取、送出命令與計算到下一個週期之前所花的時間。
 
     ``overruns`` 是逾時次數：到了下一次該開始的時刻還沒有完成。``skipped`` 是因此略過、沒有
     計算的週期數；模擬時間比實際時間慢 ``lag`` 秒。
@@ -112,7 +112,8 @@ class CycleTimer(Pacer):
     """依固定週期執行。預定的時刻是「起點 + 整數 × 週期」，等待的誤差不累積。
 
     落後時略過已經過去的時刻，不連續補算；相鄰兩次開始至少相隔半個週期，因此輸出不會突然
-    連續改變。每次執行先後呼叫 ``begin`` 與 ``end``，``restart`` 之後以新的起點重新對時。
+    連續改變。每個週期先後呼叫 ``begin`` 與 ``end``，``restart`` 之後以新的起點重新對時。
+    中途重新對時的週期不列入工作時間與逾時，因為其中可能包含暫停。
     """
 
     def __init__(self, period: float) -> None:
@@ -126,7 +127,7 @@ class CycleTimer(Pacer):
         super().restart()
         self._start: float | None = None  # 起點
         self._next = 0  # 下一次預定的時刻，以週期數表示
-        self._deadline = inf  # 進行中的這一次應完成的時刻
+        self._deadline: float | None = None  # 這一次應完成的時刻；重新對時後還沒開始時為 None
 
     def delay(self, now: float, time: float, following: float) -> float:
         self._sample(now, time)
@@ -154,6 +155,8 @@ class CycleTimer(Pacer):
         self._cycles += 1
 
     def end(self, now: float) -> None:
+        if self._deadline is None:
+            return
         self._work.add(now - self._begun)
         if now > self._deadline:
             self._overruns += 1

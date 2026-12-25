@@ -79,8 +79,8 @@ class Execution:
     執行中讀取訊號使用 ``latest``，讀取波形使用 ``simulation.reader`` 或 ``simulation.result``。
     ``simulation`` 的其他部分只有在暫停或結束時才可以從其他執行緒使用，否則會取得不一致的資料。
 
-    填入 ``realtime`` 時依實際時間執行：倍速固定為 1，每個週期讀取輸入、計算一步，再送出命令。
-    落後時略過週期，不連續補算，模擬時間因此比實際時間慢。暫停、停止、完成與發生例外時都送出
+    填入 ``realtime`` 時依實際時間執行：倍速固定為 1，每個週期讀取輸入、計算一步並送出命令，再
+    接著算完下一個週期之前的各步，因此模擬時間最多比實際時間早一個週期。落後時略過週期，不連續補算，模擬時間因此比實際時間慢。暫停、停止、完成與發生例外時都送出
     安全值並停用輸出，之後須由操作者重新啟用；暫停中的單步只讀取與計算，不送出命令。
     """
 
@@ -97,9 +97,9 @@ class Execution:
         self._realtime = realtime
         self._clock = perf_counter if realtime is None else realtime.clock
         self._pacer = Pacer(self._checked_speed(speed))
-        if realtime is not None:
-            realtime.check(simulation)
-            self._pacer = CycleTimer(float(simulation.step))
+        self._link = None if realtime is None else realtime.link(simulation)
+        if self._link is not None:
+            self._pacer = CycleTimer(self._link.period)
         # 以下資料都在取得這個鎖之後才能讀寫；計算時不持有鎖，因此讀取狀態不會被計算拖住。
         self._changed = threading.Condition()
         self._thread: threading.Thread | None = None
@@ -309,7 +309,7 @@ class Execution:
         error = None
         try:
             self._apply()
-            self._cycle(self.simulation.start)
+            self._cycle(self.simulation.start, 0)
             while not isinstance(action := self._next(), RunState):
                 action()
             outcome = action
@@ -370,6 +370,10 @@ class Execution:
                     self._changed.notify_all()
                     self._changed.wait()
                     continue
+                if self._link is not None and not self._link.begins_cycle(
+                    simulation.step_count + 1
+                ):
+                    return self._advance()  # 兩個週期之間的各步不等待
                 delay = self._pacer.delay(self._clock(), self._time, simulation.next_time)
                 if delay <= 0:
                     return self._advance()
@@ -399,31 +403,32 @@ class Execution:
         if self._waiting:
             self._waiting = {b: stages[1:] for b, stages in self._waiting.items() if stages[1:]}
         self._hits = ()
-        return lambda: self._cycle(self.simulation.advance)
+        simulation = self.simulation
+        return lambda: self._cycle(simulation.advance, simulation.step_count + 1)
 
-    def _cycle(self, compute: Callable[[], None]) -> None:
-        """計算一步；即時執行時，先讀取輸入，算完再送出命令，並量測時間。"""
-        realtime, timer = self._realtime, self._pacer
-        if realtime is None:
+    def _cycle(self, compute: Callable[[], None], count: int) -> None:
+        """計算第 ``count`` 步；即時執行時，先讀取輸入，算完再送出命令，並量測時間。"""
+        link, timer = self._link, self._pacer
+        if link is None:
             compute()
             return
         with self._changed:
             timed = not self._pause  # 單步沒有固定的週期，不列入量測
-            if timed:
+            if timed and link.begins_cycle(count):
                 timer.begin(self._clock())
-        realtime.read()
+        link.read(count)
         compute()
         with self._changed:
             send = not (self._pause or self._stop or self._release)
         if send:
-            realtime.send(self.simulation.signals)
-        if timed:
+            link.send(count, self.simulation.signals)
+        if timed and link.begins_cycle(count + 1):
             with self._changed:
                 timer.end(self._clock())
 
     def _disable_outputs(self, reason: str) -> None:
-        if self._realtime is not None:
-            self._realtime.disable(reason)
+        if self._link is not None:
+            self._link.disable(reason)
 
     def _checked_speed(self, speed: float | None) -> float | None:
         speed = _checked_speed(speed)

@@ -99,11 +99,7 @@ class _Runner:
         self.mode = time.mode
         # 離散模組的取樣週期與偏移，以主要時間步的步數表示。
         self.rate = None if time.period is None else (int(time.period / h), int(time.offset / h))
-        self.feed = feed
-        self.inputs = inputs
-        # 執行時每次試算都要用到的資料先整理好，減少迴圈內的查詢。
-        self.take_feed = _taker(feed)
-        self.take_inputs = _taker(inputs)
+        self.connect(feed, inputs)
         self.outputs = step.outputs
         self.part = slice(0, 0)  # 在整體連續狀態中的範圍
         self.xc = self.xd = np.zeros(0)
@@ -111,6 +107,13 @@ class _Runner:
         self.has_reset = type(step.block).reset is not Block.reset
         self.has_crossings = type(step.block).zero_crossings is not Block.zero_crossings
         self.has_jumps = type(step.block).next_jump is not Block.next_jump
+
+    def connect(self, feed: tuple[int, ...], inputs: tuple[int, ...]) -> None:
+        self.feed = feed
+        self.inputs = inputs
+        # 執行時每次試算都要用到的資料先整理好，減少迴圈內的查詢。
+        self.take_feed = _taker(feed)
+        self.take_inputs = _taker(inputs)
 
 
 class Simulation:
@@ -295,6 +298,27 @@ class Simulation:
     def block(self, block_id: str) -> Block:
         """執行用的模組；只供讀取規格與參數，調整請用 ``tune``。"""
         return self._step(block_id).block
+
+    def supply(self, block_id: str, port: str) -> Callable[[Any], None]:
+        """之後由外部提供這個輸入的值，不再使用原本的連線；回傳設定數值的函數。
+
+        供硬體輸入使用，須在開始之前呼叫。模組在下一次計算時才使用新的值，因此要在 ``start``
+        與 ``advance`` 之前設定。
+        """
+        block = self._step(block_id).block
+        runner = next(r for r in self._runners if r.block is block)
+        i = next(i for i, p in enumerate(block.input_ports) if p.name == port)
+        old, new = runner.inputs[i], len(self._table)
+        self._table.append(None)
+        runner.connect(
+            tuple(new if n == i and x == old else x for n, x in enumerate(runner.feed)),
+            tuple(new if n == i else x for n, x in enumerate(runner.inputs)),
+        )
+
+        def supply(value: Any) -> None:
+            self._table[new] = value
+
+        return supply
 
     def tune(self, block_id: str, changes: Mapping[str, Any]) -> None:
         """在主要時間步之間調整參數，並立即重算目前時刻的輸出。

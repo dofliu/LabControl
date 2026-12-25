@@ -30,13 +30,15 @@ _KIND = ParamSpec(
 )
 
 
+TIMING = (
+    ParamSpec("period", "取樣週期", 0.1, unit="s", minimum=1e-9),
+    ParamSpec("offset", "取樣偏移", 0.0, unit="s", minimum=0.0),
+)
+
+
 def _spec(
     name: str, label: str, description: str, u: PortSpec, y: PortSpec, *params: ParamSpec
 ) -> BlockSpec:
-    timing = (
-        ParamSpec("period", "取樣週期", 0.1, unit="s", minimum=1e-9),
-        ParamSpec("offset", "取樣偏移", 0.0, unit="s", minimum=0.0),
-    )
     return BlockSpec(
         f"labcontrol.discrete.{name}",
         label,
@@ -44,13 +46,13 @@ def _spec(
         description,
         (u,),
         (y,),
-        (*params, *timing),
+        (*params, *TIMING),
         SampleTime.discrete("0.1"),
     )
 
 
-class _Sampled(Block):
-    """以參數 ``period`` 與 ``offset`` 決定取樣時間。"""
+class Sampled(Block):
+    """規格的參數須包含 ``TIMING``，以參數 ``period`` 與 ``offset`` 決定取樣時間。"""
 
     def define_sample_time(self) -> SampleTime:
         period, offset = (exact_seconds(self.params[name]) for name in ("period", "offset"))
@@ -63,7 +65,7 @@ class _Sampled(Block):
         return SampleTime.discrete(period, offset)
 
 
-class UnitDelay(_Sampled):
+class UnitDelay(Sampled):
     """輸出前一個取樣時刻的輸入。"""
 
     spec = _spec(
@@ -118,7 +120,7 @@ class UnitDelay(_Sampled):
         return np.broadcast_to(value, self._shape).astype(np.float64).ravel()
 
 
-class ZeroOrderHold(_Sampled):
+class ZeroOrderHold(Sampled):
     """在取樣時刻取得輸入，並保持到下一個取樣時刻；沒有延遲。保持由引擎負責。"""
 
     spec = _spec(
@@ -140,7 +142,7 @@ class ZeroOrderHold(_Sampled):
         return (u[0],)
 
 
-class DiscreteTransferFunction(_Sampled, TransferFunctionBlock):
+class DiscreteTransferFunction(Sampled, TransferFunctionBlock):
     """以 z 的多項式表示的單輸入單輸出系統。"""
 
     _improper_fix = (

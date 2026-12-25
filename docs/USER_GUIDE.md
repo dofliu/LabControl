@@ -436,6 +436,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [輸出](blocks/output.md)：示波器資料、終端、記錄到工作區。
 - [控制器](blocks/control.md)：PID。
 - [自訂](blocks/custom.md)：Python 函數。
+- [硬體 I/O](blocks/hardware.md)：類比、數位與 PWM；目前只能使用模擬值或模擬裝置，尚未實機驗證。
 
 可以組成並模擬連續系統，例如[質量－彈簧－阻尼](blocks/continuous.md#例子)，也可以用離散控制器控制連續的受控體，例如[取樣控制](blocks/discrete.md#例子)，以遲滯模組做[溫度開關](blocks/nonlinear.md#例子)，或以 [PID](blocks/control.md) 控制受控體，包含輸出限制與手動自動切換。要取得模擬資料時，把訊號接到示波器資料或記錄到工作區模組，模擬後由 `simulation.result` 讀取時間、名稱、單位與數值，寫法見[取得結果](blocks/output.md#取得結果)。也可以用 `on_step` 在每一步執行自己的函式。
 
@@ -784,4 +785,4 @@ py-modules = ["my_blocks"]
 
 ## 硬體安全
 
-目前沒有任何硬體輸出功能，只有供開發與測試使用的模擬裝置與[安全管理](ARCHITECTURE.md#安全管理已實作)，還不能在介面使用，也尚未實機驗證。可以先執行 `python tools/realtime_check.py`，量測自己的電腦依實際時間執行時的週期與抖動；它不會輸出到任何硬體。日後加入時，軟體的緊急停止按鈕**不能取代實體急停開關**；會動作或通電的設備都必須另外裝設可直接切斷動力的實體急停。
+目前還不能連接任何實際的硬體。[硬體 I/O 模組](blocks/hardware.md)可以在方塊圖使用，但介面與命令列一律使用模擬值；只有 Python 可以接上供開發與測試使用的模擬裝置，並經過[安全管理](ARCHITECTURE.md#安全管理已實作)。這些功能都尚未實機驗證。可以先執行 `python tools/realtime_check.py`，量測自己的電腦依實際時間執行時的週期與抖動；它不會輸出到任何硬體。日後加入時，軟體的緊急停止按鈕**不能取代實體急停開關**；會動作或通電的設備都必須另外裝設可直接切斷動力的實體急停。

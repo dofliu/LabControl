@@ -7,6 +7,7 @@ from labcontrol.blocks import (
     control,
     custom,
     discrete,
+    hardware,
     logic,
     math_ops,
     nonlinear,
@@ -27,6 +28,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *output.BLOCKS,
     *control.BLOCKS,
     *custom.BLOCKS,
+    *hardware.BLOCKS,
 )
 
 

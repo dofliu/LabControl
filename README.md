@@ -2,7 +2,7 @@
 
 用於科學運算、模型建立、控制系統設計與計算模擬的 Python 桌面軟體。目標是用同一個模型走完：建模 → 模擬分析 → 控制設計 → 接硬體執行 → 實測比對。
 
-> **目前版本 0.3.0，仍在開發初期。沒有任何硬體功能。**
+> **目前版本 0.3.0，仍在開發初期。還不能連接任何實際的硬體。**
 
 目前可以：
 
@@ -11,7 +11,7 @@
 - **操作面板**：滑桿、儀表、2D 機構動畫等元件，執行中調整參數；可自由擺放並存檔。
 - **Python 與命令列**：用 Python 建立並執行模型，或在命令列執行模型檔並輸出 CSV。
 
-內建 7 個訊號源、6 個數學、5 個邏輯與路由、3 個連續動態、3 個離散動態、3 個非線性、3 個輸出模組、PID 控制器與自訂 Python 函數。
+內建 7 個訊號源、6 個數學、5 個邏輯與路由、3 個連續動態、3 個離散動態、3 個非線性、3 個輸出模組、PID 控制器與自訂 Python 函數，另有 5 個硬體 I/O 模組（目前只能使用模擬值或模擬裝置，尚未實機驗證）。
 
 ## 安裝
 
@@ -53,7 +53,7 @@ labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用�
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 使用說明 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架構、規格與套件選擇 |
 | [docs/MODULES.md](docs/MODULES.md) | 模組目錄與驗證情形 |
-| [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[自訂](docs/blocks/custom.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
+| [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[自訂](docs/blocks/custom.md)、[硬體 I/O](docs/blocks/hardware.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
 | [docs/TESTING.md](docs/TESTING.md) | 測試方法 |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | 開發紀錄 |
 

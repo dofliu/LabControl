@@ -1,0 +1,159 @@
+# 硬體 I/O 模組
+
+類型代號都以 `labcontrol.hardware.` 開頭。輸入埠是 `u`，輸出埠是 `y`，都是純量。
+
+> **尚未實機驗證。** 目前只有模擬裝置，還沒有可連接實際板子的驅動；在圖形介面與命令列執行時一律使用模擬值，連接裝置目前只能用 Python 操作。
+
+## 共同規則
+
+- **同一個模型可以切換**：模型不必修改。沒有連接裝置時，輸入模組輸出接到 `u` 的「模擬值」；連接裝置時改用實際的讀值，接到 `u` 的訊號不再使用。兩種情形的取樣時刻與範圍相同。
+- **建議的接法**：控制器 → 輸出模組 → 受控體的模型 → 輸入模組 → 控制器。連接裝置時，受控體的模型仍會同時計算，可以和讀值比較；但它不再受到回授修正，不穩定的受控體模型會發散而使執行停止，這時請先移除它。
+- **輸入模組的 `u` 可以不接**，此時模擬值是 0 或假。輸出模組的 `y` 沒有接時會出現「輸出沒有使用」的警告，可以忽略。
+- **取樣**：只在偏移、偏移 + 週期、偏移 + 2 × 週期……和裝置交換資料，兩次之間保持不變。週期與偏移須是模擬步長的整數倍。步長可以遠小於取樣週期，讓受控體算得夠準確，又不必每一步都通訊。
+- **範圍**：超出上下限的數值停在上下限。NaN 與無限大照原樣輸出，連接裝置時會因此停用輸出並停止執行。
+- **輸出值**：`y` 是模型要求的命令。連接裝置時，安全管理還會套用使用者設定的上下限與變化率；輸出沒有啟用時不送出。因此實際的輸出可能和 `y` 不同。
+- **通道**：預設名稱和模擬裝置相同。模型只記錄這裡的名稱，連接埠、腳位的對應、安全值與限制都屬於各台電腦的設定，不存入模型檔。同一個輸出通道不可由兩個模組使用；輸入通道可以。
+- 所有參數都不能在執行中調整。
+
+連接裝置前會檢查：裝置有這個通道、種類與單位相同，且模組的上下限在裝置的範圍以內。例如 ESP32 的腳位是 3.3 V，模組的上限就要改成 3.3 V 以下，否則模擬與實機的結果會不同。
+
+## 類比輸入 `analog_input`
+
+讀取電壓，單位 V。沒有模擬解析度與雜訊。
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `channel` | 通道 | `AI0` | 以英文字母開頭，只含英文字母、數字與底線 |
+| `minimum` | 下限 | 0 V | 必須小於上限 |
+| `maximum` | 上限 | 5 V | |
+| `period` | 取樣週期 | 0.1 s | 至少 1 ns |
+| `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
+
+## 類比輸出 `analog_output`
+
+輸出電壓，單位 V。Arduino Uno 等板子沒有真正的類比輸出，須改用 PWM 輸出。
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `channel` | 通道 | `AO0` | 同類比輸入 |
+| `minimum` | 下限 | 0 V | 必須小於上限 |
+| `maximum` | 上限 | 5 V | |
+| `period` | 取樣週期 | 0.1 s | 連接裝置時，最長是命令時限的一半（預設 0.25 s） |
+| `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
+
+## 數位輸入 `digital_input`
+
+讀取布林訊號。
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `channel` | 通道 | `DI0` | 同類比輸入 |
+| `period` | 取樣週期 | 0.1 s | 至少 1 ns；比週期短的脈波可能漏掉 |
+| `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
+
+## 數位輸出 `digital_output`
+
+輸出布林訊號。
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `channel` | 通道 | `DO0` | 同類比輸入 |
+| `period` | 取樣週期 | 0.1 s | 同類比輸出 |
+| `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
+
+## PWM 輸出 `pwm_output`
+
+命令是 0 到 1 的占空比，超出時停在 0 或 1。模擬時輸出占空比本身，不模擬高頻的切換。PWM 的頻率目前不能設定。
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `channel` | 通道 | `PWM0` | 同類比輸入 |
+| `period` | 取樣週期 | 0.1 s | 多久更新一次占空比，不是 PWM 的頻率 |
+| `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
+
+## 例子
+
+比例控制器把時間常數 1 s 的系統控制在 2 V，每 0.1 s 取樣一次，步長 0.01 s。先以模擬值執行，再把同一個模型接到模擬裝置；裝置的 `A0` 固定為 1.5 V，因此控制量固定是 `4 × (2 - 1.5) = 2` V。
+
+```python
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.execution import Execution
+from labcontrol.engine.realtime import RealTime
+from labcontrol.engine.simulation import Simulation
+from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
+from labcontrol.io.safety import OutputLimit, SafeOutputs
+from labcontrol.io.simulated import SimulatedDevice
+
+model = Model(load_library())
+target = model.add("labcontrol.sources.constant", "目標", {"value": 2})
+error = model.add("labcontrol.math.sum", "誤差", {"signs": "+-"})
+gain = model.add("labcontrol.math.gain", "比例", {"gain": 4})
+output = model.add("labcontrol.hardware.analog_output", "致動")
+plant = model.add("labcontrol.continuous.transfer_function", "受控體")
+sensor = model.add("labcontrol.hardware.analog_input", "量測")
+scope = model.add("labcontrol.output.scope", "示波器", {"inputs": 2})
+for source, port in [
+    (target, (error, "u1")),
+    (sensor, (error, "u2")),
+    (error, (gain, "u")),
+    (gain, (output, "u")),
+    (output, (plant, "u")),
+    (plant, (sensor, "u")),
+    (sensor, (scope, "u1")),
+    (output, (scope, "u2")),
+]:
+    model.connect((source, "y"), port)
+
+
+def show(title, result):
+    print(title)
+    record = result["示波器"]
+    for i in range(0, 6):
+        reading, command = (s.values[i] for s in record.series)
+        print(f"  {record.time[i]:.1f} s：讀值 {reading:.3f} V、命令 {command:.3f} V")
+
+
+with Simulation(compile_model(model), step=0.01) as simulation:
+    simulation.run(0.5)
+show("模擬值", simulation.result)
+
+channels = (
+    ChannelSpec("A0", ChannelKind.ANALOG, Direction.INPUT, 0, 5, "V"),
+    ChannelSpec("DAC", ChannelKind.ANALOG, Direction.OUTPUT, 0, 5, "V"),
+)
+device = SimulatedDevice(channels=channels)
+device.set_input("A0", 1.5)
+simulation = Simulation(compile_model(model), step=0.01)
+with SafeOutputs(device, {"DAC": OutputLimit(safe=0, rate=50)}) as outputs:
+    realtime = RealTime(outputs, {"AI0": "A0", "AO0": "DAC"})
+    execution = Execution(simulation, 0.5, realtime=realtime)
+    outputs.connect(*realtime.inputs(simulation.plan))
+    outputs.enable()  # 接上實機時，須由操作者確認安全後才啟用
+    with execution:
+        execution.start()
+        execution.wait()
+show("模擬裝置", simulation.result)
+print(f"結束後的輸出：{device.output('DAC'):.1f} V")
+```
+
+輸出：
+
+```text
+模擬值
+  0.0 s：讀值 0.000 V、命令 5.000 V
+  0.1 s：讀值 0.476 V、命令 5.000 V
+  0.2 s：讀值 0.906 V、命令 4.375 V
+  0.3 s：讀值 1.236 V、命令 3.054 V
+  0.4 s：讀值 1.409 V、命令 2.362 V
+  0.5 s：讀值 1.500 V、命令 2.000 V
+模擬裝置
+  0.0 s：讀值 1.500 V、命令 2.000 V
+  0.1 s：讀值 1.500 V、命令 2.000 V
+  0.2 s：讀值 1.500 V、命令 2.000 V
+  0.3 s：讀值 1.500 V、命令 2.000 V
+  0.4 s：讀值 1.500 V、命令 2.000 V
+  0.5 s：讀值 1.500 V、命令 2.000 V
+結束後的輸出：0.0 V
+```

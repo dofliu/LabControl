@@ -110,22 +110,20 @@ class Rig:
         self.outputs = Manual(
             self.device, {"AO0": OutputLimit(SAFE, rate=math.inf)}, clock=self.clock
         )
-        self.readings = []
         library = load_library()
         library.register([Hook], "測試")
         model = Model(library)
         ramp = model.add("labcontrol.sources.ramp", "斜坡", {"initial_value": 1.0})
         self.hook = model.add("test.hook", "介入")
         model.connect((ramp, "y"), (self.hook, "u"))
+        output = model.add("labcontrol.hardware.analog_output", "輸出", {"period": H})
+        model.connect((self.hook, "y"), (output, "u"))
+        reader = model.add("labcontrol.hardware.analog_input", "輸入", {"period": H})
+        scope = model.add("labcontrol.output.scope", "示波器")
+        model.connect((reader, "y"), (scope, "u1"))
         plan = compile_model(model)
-        self.index = next(i for i, s in enumerate(plan.signals) if s.ref.block_id == self.hook)
-        self.realtime = RealTime(
-            self.outputs,
-            {"AO0": self.index},
-            on_reading=self.readings.append,
-            clock=self.clock,
-            sleep=self.clock.sleep,
-        )
+        self.index = next(i for i, s in enumerate(plan.signals) if s.ref.block_id == output)
+        self.realtime = RealTime(self.outputs, clock=self.clock, sleep=self.clock.sleep)
         self.execution = Execution(Simulation(plan, STEP, solver), stop, realtime=self.realtime)
 
     def on(self, function):
@@ -255,8 +253,8 @@ def test_restart_during_a_cycle_is_not_an_overrun():
     timer = CycleTimer(H)
     timer.begin(0.0)
     timer.restart()
-    timer.end(H / 2)
-    assert timer.stats.overruns == 0
+    timer.end(50.0)  # 其中可能包含暫停，因此不列入
+    assert (timer.stats.overruns, timer.stats.max_work) == (0, None)
 
 
 # --- 每個週期的動作 ---
@@ -271,7 +269,7 @@ def test_reads_then_computes_then_writes_on_every_period(rig):
     begin = r.clock.now
     status = r.settle()
     assert status.state is RunState.FINISHED
-    assert len(r.readings) == 21 and all(x.values == {"AI0": 2.0} for x in r.readings)
+    assert list(r.execution.simulation.result["示波器"].values) == [2.0] * 21
     reads = [t for kind, t, _ in r.device.log if kind == "讀"]
     writes = [(t, v["AO0"]) for kind, t, v in r.device.log if kind == "寫"]
     grid = begin + np.arange(21) * H
@@ -517,18 +515,6 @@ def test_error_disables(rig, kind, at):
     assert set(r.device.sent()) == {SAFE}
 
 
-def test_error_in_the_reading_callback_disables(rig):
-    r = rig()
-
-    def broken(reading):
-        raise KeyError("x")
-
-    r.realtime._on_reading = broken
-    r.begin()
-    assert isinstance(r.settle().error, KeyError)
-    assert r.is_safe()
-
-
 @pytest.mark.parametrize("operation", [Operation.READ, Operation.WRITE])
 def test_one_timeout_ends_the_run(rig, operation):
     r = rig()
@@ -552,8 +538,10 @@ def test_unplugged_device_reports_the_unknown_output(rig):
 def test_unconfirmed_safe_value_is_an_error_when_pausing(rig):
     r = rig()
     r.on(
-        lambda t: t == 10 * H
-        and (r.device.inject(FaultKind.TIMEOUT, Operation.WRITE), r.execution.pause())
+        lambda t: (
+            t == 10 * H
+            and (r.device.inject(FaultKind.TIMEOUT, Operation.WRITE), r.execution.pause())
+        )
     )
     r.begin()
     status = r.settle()
@@ -594,7 +582,9 @@ def qtbot_window(request, monkeypatch, tmp_path):
     from labcontrol.gui import main_window
 
     model = Model(load_library())
-    model.add("labcontrol.sources.constant", "常數", {"value": 2.0})
+    source = model.add("labcontrol.sources.constant", "常數", {"value": 2.0})
+    output = model.add("labcontrol.hardware.analog_output", "輸出")
+    model.connect((source, "y"), (output, "u"))
     path = tmp_path / "a.lcmodel"
     save_model(path, model, SimulationSettings(step="0.01", stop_time="100000"))
     device = SimulatedDevice()
@@ -604,7 +594,7 @@ def qtbot_window(request, monkeypatch, tmp_path):
 
         # 介面還不能選擇裝置（M7a-8），因此由測試換成即時執行。
         def realtime(simulation, stop_time):
-            return Execution(simulation, stop_time, realtime=RealTime(outputs, {"AO0": 0}))
+            return Execution(simulation, stop_time, realtime=RealTime(outputs))
 
         monkeypatch.setattr(main_window, "Execution", realtime)
         window = main_window.MainWindow()
@@ -619,44 +609,15 @@ def qtbot_window(request, monkeypatch, tmp_path):
 # --- 設定的檢查 ---
 
 
-def simulation_with(kind, params=None, step="0.01", solver="rk4"):
+def simulation_with(kind, step="0.01", solver="rk4"):
     model = Model(load_library())
-    model.add(f"labcontrol.sources.{kind}", "來源", params or {})
+    model.add(f"labcontrol.sources.{kind}", "來源")
     return Simulation(compile_model(model), step, solver)
 
 
-LIMITS = {"AO0": OutputLimit(0.0, rate=1.0), "DO0": OutputLimit(False)}
-
-
-@pytest.mark.parametrize(
-    ("commands", "options", "message"),
-    [
-        ({}, {"solver": "rk45"}, "變步長"),
-        ({"AO0": 0}, {"step": "0.26"}, "命令的時限 0.5"),
-        ({"AO1": 0}, {}, "「AO1」沒有設定限制"),
-        ({"AO0": 1}, {}, "訊號不存在"),
-        ({"AO0": -1}, {}, "訊號不存在"),
-        ({"DO0": 0}, {}, "需要單一的布林"),
-        ({"AO0": 0}, {"params": {"value": [1.0, 2.0]}}, "需要單一的數值"),
-    ],
-)
-def test_bad_settings_are_found_before_starting(commands, options, message):
-    outputs = SafeOutputs(SimulatedDevice(), LIMITS)
-    with pytest.raises(SimulationError, match=message):
-        Execution(simulation_with("constant", **options), realtime=RealTime(outputs, commands))
-
-
-def test_longest_period_is_half_the_command_timeout():
-    outputs = SafeOutputs(SimulatedDevice(), LIMITS)
-    Execution(simulation_with("constant", step="0.25"), realtime=RealTime(outputs, {"AO0": 0}))
-    # 沒有命令時不受限制。
-    Execution(simulation_with("constant", step="1"), realtime=RealTime(outputs))
-
-
-@pytest.mark.parametrize("options", [{"commands": {"AO0": 0}}, {"on_reading": print}])
-def test_reading_and_writing_need_a_device(options):
-    with pytest.raises(SimulationError, match="沒有指定裝置"):
-        RealTime(**options)
+def test_variable_step_is_refused():
+    with pytest.raises(SimulationError, match="變步長"):
+        Execution(simulation_with("constant", solver="rk45"), realtime=RealTime())
 
 
 @pytest.mark.parametrize("speed", [2.0, None])
@@ -712,16 +673,17 @@ def test_stuck_step_is_made_safe_by_the_watchdog(monkeypatch):
     library = load_library()
     library.register([Hook], "測試")
     model = Model(library)
-    model.connect(
-        (model.add("labcontrol.sources.constant", "常數", {"value": 2.0}), "y"),
-        (model.add("test.hook", "介入"), "u"),
-    )
+    source = model.add("labcontrol.sources.constant", "常數", {"value": 2.0})
+    stuck_block = model.add("test.hook", "介入")
+    output = model.add("labcontrol.hardware.analog_output", "輸出", {"period": H})
+    model.connect((source, "y"), (stuck_block, "u"))
+    model.connect((stuck_block, "y"), (output, "u"))
     device = SimulatedDevice()
     limits = {"AO0": OutputLimit(SAFE, rate=math.inf)}
     with SafeOutputs(device, limits, command_timeout=0.2) as outputs:
         outputs.connect()
         outputs.enable()
-        realtime = RealTime(outputs, {"AO0": 0})
+        realtime = RealTime(outputs)
         execution = Execution(Simulation(compile_model(model), STEP), realtime=realtime)
         execution.start()
         try:

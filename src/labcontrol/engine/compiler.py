@@ -12,12 +12,14 @@ from typing import Any
 
 import numpy as np
 
+from labcontrol.blocks.hardware import HardwareBlock
 from labcontrol.core.block import Block, InitContext
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.hierarchy import expand
 from labcontrol.core.model import Connection, Model, PortRef, Problem, Severity
 from labcontrol.core.signals import Shape
 from labcontrol.core.spec import PortSpec, SampleTime
+from labcontrol.io.device import Direction
 
 
 class AlgebraicLoopError(LabControlError):
@@ -95,7 +97,7 @@ def compile_model(model: Model) -> Plan:
     # 子系統只是模型的結構：展開後只剩真正執行的模組，因此不影響執行順序與速度。
     flat = expand(model)
     blocks = {path: type(node.block)(node.name, node.params) for path, node in flat.leaves.items()}
-    if problems := _variable_problems(blocks):
+    if problems := _repeated_problems(blocks):
         raise CompileError(problems)
     links = flat.links
     order = _sort(blocks, links)
@@ -130,10 +132,10 @@ def compile_model(model: Model) -> Plan:
 
 
 def structure_problems(model: Model) -> list[Problem]:
-    """重複的變數名稱與代數迴路。模型有其他錯誤而不能編譯時也能檢查，才能一次列出。"""
+    """重複的變數名稱或輸出通道，以及代數迴路。模型有其他錯誤而不能編譯時也能檢查，才能一次列出。"""
     flat = expand(model)
     blocks = {path: node.block for path, node in flat.leaves.items()}
-    problems = _variable_problems(blocks)
+    problems = _repeated_problems(blocks)
     try:
         _sort(blocks, flat.links)
     except CompileError as error:
@@ -141,19 +143,23 @@ def structure_problems(model: Model) -> list[Problem]:
     return problems
 
 
-def _variable_problems(blocks: Mapping[str, Block]) -> list[Problem]:
-    """工作區的變數名稱不可重複，否則其中一份紀錄會被蓋掉。"""
-    owners: dict[str, str] = {}
+def _repeated_problems(blocks: Mapping[str, Block]) -> list[Problem]:
+    """工作區的變數名稱與硬體的輸出通道不可重複，否則其中一個會被蓋掉。"""
+    owners: dict[tuple[str, str], str] = {}
     problems = []
     for block_id, block in blocks.items():
         recording = block.define_recording()
-        if recording is None or recording.variable is None:
+        if recording is not None and recording.variable is not None:
+            what, name = "變數名稱", recording.variable
+        elif isinstance(block, HardwareBlock) and block.channel.direction is Direction.OUTPUT:
+            what, name = "輸出通道", block.channel.name
+        else:
             continue
-        owner = owners.setdefault(recording.variable, block.name)
+        owner = owners.setdefault((what, name), block.name)
         if owner != block.name:
             error = LabControlError(
-                f"變數名稱「{recording.variable}」已經由模組「{owner}」使用",
-                fix="改用不同的變數名稱",
+                f"{what}「{name}」已經由模組「{owner}」使用",
+                fix=f"改用不同的{what}",
                 block=block.name,
             )
             problems.append(Problem(Severity.ERROR, block_id, error))

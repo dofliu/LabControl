@@ -5,7 +5,7 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個與 5 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 ## 首批模組
 
@@ -43,6 +43,18 @@
 | 輸出與顯示 | [記錄到工作區](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 控制器 | [PID](blocks/control.md) | 完成 | `test_control.py` | 不適用 | M1-14 |
 | 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
+
+## 硬體 I/O 模組
+
+沒有連接裝置時使用模擬值。連接裝置目前只能用 Python 操作，且只有模擬裝置。
+
+| 類別 | 名稱 | 狀態 | 測試 | 實機驗證 | 工作項目 |
+|---|---|---|---|---|---|
+| 硬體 I/O | [類比輸入](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
+| 硬體 I/O | [類比輸出](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
+| 硬體 I/O | [數位輸入](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
+| 硬體 I/O | [數位輸出](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
+| 硬體 I/O | [PWM 輸出](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
 
 ## 子系統
 

@@ -131,6 +131,27 @@ CASES = [
             "values": [0.1, 1 / 3],
         },
     ),
+    *(
+        (
+            f"hardware.analog_{kind}",
+            {
+                "channel": "B1",
+                "minimum": Quantity(-300, "mV"),
+                "maximum": 1.1,
+                "period": 0.05,
+                "offset": 0.02,
+            },
+        )
+        for kind in ("input", "output")
+    ),
+    *(
+        (f"hardware.{kind}", {"channel": channel, "period": 0.05, "offset": 0.02})
+        for kind, channel in (
+            ("digital_input", "B2"),
+            ("digital_output", "B2"),
+            ("pwm_output", "B3"),
+        )
+    ),
 ]
 
 
