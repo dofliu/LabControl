@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import traceback
+from contextlib import closing, suppress
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -34,15 +35,17 @@ from labcontrol.apps.panelfile import (
     PanelFile,
     PanelFileError,
     bound_names,
+    dump_panel,
     load_panel,
     panel_path,
     renamed,
     save_panel,
 )
 from labcontrol.apps.paramtext import describe_param
+from labcontrol.apps.recovery import Leftover, Origin, RecoveryStore, Snapshot
 from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError, visible
-from labcontrol.core.files import keep_copy
+from labcontrol.core.files import fingerprint, fingerprint_of, keep_copy
 from labcontrol.core.model import Model, Severity
 from labcontrol.core.modelfile import (
     SUFFIX,
@@ -71,15 +74,18 @@ _UNTITLED = "未命名"
 _MODEL_FILTER = f"LabControl 模型檔 (*{SUFFIX});;所有檔案 (*)"
 _PANEL_FILTER = f"LabControl 面板檔 (*{PANEL_SUFFIX});;所有檔案 (*)"
 _MESSAGE_MS = 5000  # 狀態列暫時訊息的顯示時間
+_RECOVERY_MS = 10_000  # 內容改變後，最久多少時間內寫入復原檔
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, recovery_folder: Path | None = None) -> None:
+        """``recovery_folder`` 是自動復原檔的資料夾；沒有指定時不使用自動復原。"""
         super().__init__()
         sys.setswitchinterval(_SWITCH_INTERVAL)
         self.resize(1200, 760)
         self._registry = load_library()
         self._path: Path | None = None  # 模型存檔的位置；還沒有模型或沒有存檔時是 None
+        self._digest: str | None = None  # 模型檔在開啟或存檔時的指紋
         self._saved_text: str | None = None  # 上次存檔或開啟時的內容
         self._model_modified = False
         self._opened: ModelFile | None = None
@@ -89,7 +95,11 @@ class MainWindow(QMainWindow):
         # 編輯模型前調整的參數，準備好模擬時套用
         self._adjusted: dict[str, dict[str, Adjustment]] = {}
         self._panel_path: Path | None = None  # 面板存檔的位置；還沒存檔時是 None
+        self._panel_digest: str | None = None
         self._panel_notices: tuple[Notice, ...] = ()
+        self._store = None if recovery_folder is None else RecoveryStore(recovery_folder)
+        self._recovered: tuple[Notice, ...] = ()  # 內容是取回的，存檔後清除
+        self._recovery_problem: tuple[Notice, ...] = ()
         self._block_names: dict[str, str] = {}  # 面板綁定的模組，存檔或加入時的名稱
         self._hold = False  # 使用者要求停在每一步；單步計算中也視為暫停，按鈕才不會閃爍
         self._stopping = False
@@ -98,6 +108,10 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self._build_central()
         self._build_status_bar()
+        self._recovery_timer = QTimer(self)
+        self._recovery_timer.setInterval(_RECOVERY_MS)
+        self._recovery_timer.setSingleShot(True)
+        self._recovery_timer.timeout.connect(self._write_recovery)
         self._timer = QTimer(self)
         self._timer.setInterval(_REFRESH_MS)
         self._timer.timeout.connect(self._refresh)
@@ -121,6 +135,8 @@ class MainWindow(QMainWindow):
         self.save_action = action("儲存", "Ctrl+S", self.save)
         self.save_action.setToolTip("儲存模型與操作面板，沒有改變的檔案不會改寫（Ctrl+S）")
         self.save_as_action = action("另存模型…", "Ctrl+Shift+S", self.save_as)
+        self.recover_action = action("取回未儲存的內容…", None, self.choose_recovery)
+        self.recover_action.setToolTip("取回程式異常結束前自動保存的內容")
         self.open_panel_action = action("開啟面板檔…", None, self.choose_panel)
         self.save_panel_action = action("儲存面板", None, self.save_panel)
         self.save_panel_as_action = action("另存面板…", None, self.save_panel_as)
@@ -141,6 +157,8 @@ class MainWindow(QMainWindow):
         files.addActions([self.save_action, self.save_as_action])
         files.addSeparator()
         files.addActions(panel)
+        files.addSeparator()
+        files.addAction(self.recover_action)
         files.addSeparator()
         files.addAction(self.quit_action)
         self.menuBar().addMenu("模擬").addActions(controls)
@@ -227,6 +245,12 @@ class MainWindow(QMainWindow):
 
     # --- 新增與開啟 ---
 
+    def start(self, model: str | None = None) -> None:
+        """程式啟動時：先詢問是否取回未儲存的內容，再開啟指定的模型檔。"""
+        self.offer_recovery()
+        if model is not None and not self._is_current(model):  # 剛取回的就是這個檔案時，不必再開啟
+            self.open_file(model)
+
     def new_model(self) -> bool:
         """由空白的模型開始；第一次存檔時才決定位置。執行中不能新增。"""
         if self._active or not self._may_discard():
@@ -252,12 +276,14 @@ class MainWindow(QMainWindow):
         if self._active:
             return False
         try:
+            digest = fingerprint(path)  # 在讀取之前：讀取途中被改過時，寧可多提醒一次
             opened = load_model(path, self._registry)
             same = self._is_current(path)
             asked = self._model_modified or (self.panel.panel.modified and not same)
             if asked:
                 if not self._may_discard(panel=not same):
                     return False
+                digest = fingerprint(path)
                 opened = load_model(path, self._registry)  # 剛才可能存成同一個檔案
         except LabControlError as error:
             self._show_error("無法開啟模型檔", error)
@@ -271,12 +297,12 @@ class MainWindow(QMainWindow):
         if opened.upgraded_from is not None:
             text = f"檔案是第 {opened.upgraded_from} 版格式，已在記憶體中升級；磁碟上的檔案沒有改變"
             self._file_notices = (Notice(Severity.HINT, text),)
-        self._use(Path(path), opened)
+        self._use(Path(path), opened, digest)
         return True
 
-    def _use(self, path: Path | None, opened: ModelFile) -> None:
+    def _use(self, path: Path | None, opened: ModelFile, digest: str | None = None) -> None:
         """換成另一個模型。"""
-        self._path, self._opened = path, opened
+        self._path, self._opened, self._digest = path, opened, digest
         self._notices = examine(opened.model, opened.settings)
         self._execution, self._adjusted = None, {}
         self.panel.set_execution(None, None)  # 載入的元件不可連到先前的模型
@@ -290,7 +316,7 @@ class MainWindow(QMainWindow):
         self._prepare_early()
 
     def _is_current(self, path: str | os.PathLike[str]) -> bool:
-        return self._path is not None and self._path.resolve() == Path(path).resolve()
+        return _same_file(self._path, path)
 
     def _prepare_early(self) -> None:
         """執行前先列出訊號；含有自訂程式碼時，同意後才能準備。"""
@@ -399,6 +425,8 @@ class MainWindow(QMainWindow):
                 raise ModelFileError(
                     f"「{path.name}」是面板檔的名稱，存檔會取代面板", fix=f"改用副檔名 {SUFFIX}"
                 )
+            if self._is_current(path) and not self._may_replace(path, self._digest):
+                return False
             if old is not None and self._is_current(path) and path.exists():
                 answer = self._ask_to_keep(old)
                 if answer == QMessageBox.StandardButton.Cancel:
@@ -411,6 +439,7 @@ class MainWindow(QMainWindow):
             return False
         self._path, self._opened = path, replace(opened, upgraded_from=None)
         self._saved_text = self._model_text()
+        self._digest = fingerprint_of(self._saved_text.encode())
         self._check_modified()
         if old is not None:
             self._file_notices = ()
@@ -429,6 +458,10 @@ class MainWindow(QMainWindow):
         if model and count:
             text += f"（操作面板調整過的 {count} 個參數不會寫入模型）"
         self.statusBar().showMessage(visible(text), _MESSAGE_MS)
+
+    def _may_replace(self, path: Path, digest: str | None) -> bool:
+        """檔案在開啟或上次存檔後被其他程式改過時，先詢問；已被刪除時沒有東西可以取代。"""
+        return fingerprint(path) in (None, digest) or self._ask_to_replace(path.name)
 
     def _keep_original(self, path: Path, version: int) -> Path:
         try:
@@ -474,6 +507,15 @@ class MainWindow(QMainWindow):
         labels = {buttons.Save: "儲存", buttons.Discard: "不儲存", buttons.Cancel: "取消"}
         return self._ask("儲存", f"{what}有未儲存的改變，要先儲存嗎？", labels)
 
+    def _ask_to_replace(self, name: str) -> bool:
+        buttons = QMessageBox.StandardButton
+        text = (
+            f"「{name}」在開啟或上次存檔之後，已被其他程式改過；現在儲存會取代那些改變。\n"
+            "要保留兩份時，先取消，再以「另存」存成其他名稱。"
+        )
+        labels = {buttons.Cancel: "取消", buttons.Yes: "取代"}
+        return self._ask("檔案已被改過", visible(text), labels) == buttons.Yes
+
     def _ask_to_keep(self, version: int) -> int:
         buttons = QMessageBox.StandardButton
         text = (
@@ -486,11 +528,138 @@ class MainWindow(QMainWindow):
     def _ask(self, title: str, text: str, labels: dict[QMessageBox.StandardButton, str]) -> int:
         """顯示問題；第一個按鈕是預設，按 Esc 等於取消。"""
         box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
+        box.setTextFormat(Qt.TextFormat.PlainText)  # 檔名不可被當成 HTML
         for button, label in labels.items():
             box.addButton(button).setText(label)
         box.setDefaultButton(next(iter(labels)))
         box.setEscapeButton(QMessageBox.StandardButton.Cancel)
         return box.exec()
+
+    # --- 自動復原 ---
+
+    @property
+    def _unsaved(self) -> bool:
+        return self._opened is not None and (self._model_modified or self.panel.panel.modified)
+
+    def _keep_recovery(self) -> None:
+        """有未儲存的改變時，稍後寫入復原檔；存檔、復原或放棄後立即刪除，才不會取回過時的內容。"""
+        if self._unsaved:
+            if self._store is not None and not self._recovery_timer.isActive():
+                self._recovery_timer.start()
+            return
+        self._recovery_timer.stop()
+        problem: tuple[Notice, ...] = ()
+        if self._store is not None:
+            try:
+                self._store.clear()
+            except LabControlError as error:
+                problem = (Notice(Severity.WARNING, visible(str(error))),)
+        self._set_recovery_notices((), problem)
+
+    def _set_recovery_notices(
+        self, recovered: tuple[Notice, ...], problem: tuple[Notice, ...]
+    ) -> None:
+        if (recovered, problem) != (self._recovered, self._recovery_problem):
+            self._recovered, self._recovery_problem = recovered, problem
+            self._show_messages()
+
+    def _write_recovery(self) -> bool:
+        """寫入復原檔；失敗時列在訊息中，不打斷使用者。"""
+        if self._store is None or not self._unsaved:
+            return False
+        panel = self.panel.panel
+        problem: tuple[Notice, ...] = ()
+        try:
+            self._store.write(
+                Snapshot(
+                    self._opened,
+                    PanelFile(panel.contents, self._bound_names()),
+                    Origin(self._path, self._digest, self._model_modified),
+                    Origin(self._panel_path, self._panel_digest, panel.modified),
+                )
+            )
+        except LabControlError as error:
+            text = f"沒有寫入自動復原檔，程式異常結束時會遺失未儲存的改變：{error}"
+            problem = (Notice(Severity.WARNING, visible(text)),)
+        self._set_recovery_notices(self._recovered, problem)
+        return not problem
+
+    def choose_recovery(self) -> None:
+        if not self.offer_recovery():
+            self.statusBar().showMessage("沒有可以取回的內容", _MESSAGE_MS)
+
+    def offer_recovery(self) -> bool:
+        """由新到舊詢問如何處理異常結束時留下的內容；取回一份或稍後再決定時結束。
+
+        回傳是否有這樣的內容。執行中不能取回。
+        """
+        if self._store is None or self._active:
+            return False
+        found = False
+        buttons = QMessageBox.StandardButton
+        with closing(self._store.leftovers()) as leftovers:
+            for leftover in leftovers:
+                found = True
+                snapshot, problem = None, ""
+                try:
+                    snapshot = leftover.load(self._registry)
+                except LabControlError as error:
+                    problem = str(error)
+                answer = self._ask_to_recover(leftover, snapshot, problem)
+                try:
+                    if answer == buttons.Discard:
+                        leftover.discard()
+                        continue
+                    if answer == buttons.Yes and self._may_discard():
+                        self._recover(leftover, snapshot)
+                        # 先寫好自己的復原檔，才刪除原有的那一份。
+                        if self._write_recovery():
+                            leftover.discard()
+                except LabControlError as error:
+                    self._show_error("無法處理未儲存的內容", error)
+                break
+        return found
+
+    def _recover(self, leftover: Leftover, snapshot: Snapshot) -> None:
+        """換成取回的內容，並視為尚未存檔；面板不合規定時丟出錯誤，原有的內容不變。"""
+        model, panel = snapshot.model_origin, snapshot.panel_origin
+        self.panel.set_execution(None, None)  # 載入的元件不可連到先前的模型
+        try:
+            self.panel.panel.load(snapshot.panel.items)
+        except LabControlError:
+            if self._execution is not None:
+                self.panel.set_execution(self._execution, self._opened.model)
+            raise
+        if panel.unsaved:
+            self.panel.panel.mark_unsaved()
+        self._panel_path, self._panel_digest = panel.path, panel.digest
+        self._block_names = dict(snapshot.panel.blocks)
+        self._file_notices = ()
+        self._use(model.path, snapshot.model, model.digest)
+        if model.unsaved:
+            self._saved_text = ""  # 不等於任何內容，存檔前都是尚未儲存
+            self._check_modified()
+        text = f"已取回 {_when(leftover)} 自動保存的內容；取回時沒有改寫磁碟上的檔案，確認後請存檔"
+        self._set_recovery_notices((Notice(Severity.HINT, text),), self._recovery_problem)
+        self.views.setCurrentWidget(self.diagram)
+
+    def _ask_to_recover(self, leftover: Leftover, snapshot: Snapshot | None, problem: str) -> int:
+        buttons = QMessageBox.StandardButton
+        labels = {buttons.Discard: "刪除", buttons.Cancel: "稍後再決定"}
+        text = f"程式上次沒有正常結束，留下 {_when(leftover)} 自動保存的內容"
+        if snapshot is None:
+            text += f"，但無法讀取。\n\n{problem}\n\n檔案：{leftover.path}"
+            labels = dict(reversed(labels.items()))
+        else:
+            origins = (("模型", snapshot.model_origin), ("操作面板", snapshot.panel_origin))
+            what = "與".join(name for name, origin in origins if origin.modified)
+            path = snapshot.model_origin.path
+            text += (
+                f"。\n\n模型：{_UNTITLED if path is None else path}\n未儲存的改變：{what}\n\n"
+                "取回後仍須自行存檔。刪除後無法復原；稍後可由「檔案」選單取回。"
+            )
+            labels = {buttons.Yes: "取回"} | labels
+        return self._ask("取回未儲存的內容", visible(text), labels)
 
     # --- 面板檔 ---
 
@@ -512,13 +681,16 @@ class MainWindow(QMainWindow):
         )
 
     def _reset_panel(self) -> None:
-        self._panel_path, self._block_names, self._panel_notices = None, {}, ()
+        self._panel_path, self._panel_digest = None, None
+        self._block_names, self._panel_notices = {}, ()
         self.panel.panel.clear()
 
     def _apply_panel(self, path: Path) -> None:
         """載入面板檔；失敗時丟出錯誤，原有的面板不變。"""
+        digest = fingerprint(path)
         opened = load_panel(path)
         self.panel.panel.load(opened.items)
+        self._panel_digest = digest
         self._panel_path, self._block_names = path, dict(opened.blocks)
         self._panel_notices = self._renamed_notices()
         self._show_files()
@@ -577,17 +749,23 @@ class MainWindow(QMainWindow):
 
     def _write_panel(self, path: Path) -> bool:
         names = self._bound_names()
+        content = PanelFile(self.panel.panel.contents, names)
         try:
             if path.suffix.lower() == SUFFIX:
                 raise PanelFileError(
                     f"「{path.name}」是模型檔的名稱，存檔會取代模型",
                     fix=f"改用副檔名 {PANEL_SUFFIX}",
                 )
-            save_panel(path, PanelFile(self.panel.panel.contents, names))
+            if _same_file(self._panel_path, path) and not self._may_replace(
+                path, self._panel_digest
+            ):
+                return False
+            save_panel(path, content)
         except LabControlError as error:
             self._show_error("無法儲存面板", error)
             return False
         self._panel_path, self._block_names, self._panel_notices = path, names, ()
+        self._panel_digest = fingerprint_of(dump_panel(content).encode())
         self.panel.panel.mark_saved()
         self.statusBar().showMessage(visible(f"已儲存面板：{path.name}"), _MESSAGE_MS)
         return True
@@ -613,6 +791,7 @@ class MainWindow(QMainWindow):
         self.tabs.setTabText(index, "操作面板 *" if panel.modified else "操作面板")
         name = "還沒有存檔" if self._panel_path is None else str(self._panel_path)
         self.tabs.setTabToolTip(index, visible(name).replace("&", "&amp;").replace("<", "&lt;"))
+        self._keep_recovery()
 
     @property
     def _runnable(self) -> bool:
@@ -648,7 +827,14 @@ class MainWindow(QMainWindow):
     def _show_messages(self, *extra: Notice) -> None:
         lines = [
             str(notice)
-            for notice in (*self._file_notices, *self._notices, *self._panel_notices, *extra)
+            for notice in (
+                *self._recovery_problem,
+                *self._recovered,
+                *self._file_notices,
+                *self._notices,
+                *self._panel_notices,
+                *extra,
+            )
         ]
         if self._opened is not None and self._opened.model.pending_code:
             lines.append("[注意] 含有自訂程式碼；執行前會先顯示全文，同意後才會執行")
@@ -758,6 +944,7 @@ class MainWindow(QMainWindow):
         halted = self._hold and not self._stopping
         self.new_action.setEnabled(not active)
         self.open_action.setEnabled(not active)
+        self.recover_action.setEnabled(not active and self._store is not None)
         self.diagram.set_editable(not active)
         self.run_action.setEnabled(halted if active else self._runnable)
         self.run_action.setText("繼續" if active else "執行")
@@ -837,10 +1024,22 @@ class MainWindow(QMainWindow):
         if not self._may_discard():
             event.ignore()
             return
+        self._recovery_timer.stop()
+        if self._store is not None:
+            with suppress(LabControlError):  # 刪不掉時，下次啟動會再詢問
+                self._store.clear()
         self._timer.stop()
         if self._execution is not None:
             self._execution.stop(_CLOSE_TIMEOUT)
         super().closeEvent(event)
+
+
+def _same_file(one: Path | None, other: str | os.PathLike[str]) -> bool:
+    return one is not None and one.resolve() == Path(other).resolve()
+
+
+def _when(leftover: Leftover) -> str:
+    return f"{leftover.time:%Y-%m-%d %H:%M:%S}"
 
 
 def _dropped(item: Adjustment) -> Notice:
