@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from labcontrol import __version__
-from labcontrol.apps.adjustments import Adjustment, unchanged
+from labcontrol.apps.adjustments import Adjustment, relocated, unchanged
 from labcontrol.apps.checking import (
     Notice,
     blocks_named,
@@ -38,6 +38,7 @@ from labcontrol.apps.checking import (
     examine,
     prepare,
 )
+from labcontrol.apps.levels import Moves, reversed_moves
 from labcontrol.apps.panelfile import SUFFIX as PANEL_SUFFIX
 from labcontrol.apps.panelfile import (
     PanelFile,
@@ -46,6 +47,7 @@ from labcontrol.apps.panelfile import (
     dump_panel,
     load_panel,
     panel_path,
+    relocated_names,
     renamed,
     save_panel,
 )
@@ -118,6 +120,7 @@ class MainWindow(QMainWindow):
         self._store = None if recovery_folder is None else RecoveryStore(recovery_folder)
         self._recovered: tuple[Notice, ...] = ()  # 內容是取回的，存檔後清除
         self._recovery_problem: tuple[Notice, ...] = ()
+        self._moves: list[Moves] = []  # 模型存檔後改變的路徑；放棄改變時，面板的綁定須改回來
         self._block_names: dict[str, str] = {}  # 面板綁定的模組，存檔或加入時的名稱
         self._breakpoint_notices: tuple[Notice, ...] = ()  # 沒有作用的斷點
         self._hit_notices: tuple[Notice, ...] = ()  # 目前觸發的斷點
@@ -175,6 +178,10 @@ class MainWindow(QMainWindow):
         self.clear_breakpoints_action = action(
             "清除所有斷點", None, self.diagram.canvas.diagram.clear_breakpoints
         )
+        self.side_action = action("並排檢視", "F9", None)
+        self.side_action.setCheckable(True)
+        self.side_action.setToolTip("同時顯示方塊圖、操作面板與波形圖（F9）")
+        self.side_action.toggled.connect(self._show_side_by_side)
         self.about_action = action("關於 LabControl", None, self.show_about)
         self.settings_action = action("模擬設定…", "Ctrl+E", self.diagram.edit_simulation)
         self.settings_action.setIconText("模擬設定")
@@ -205,6 +212,7 @@ class MainWindow(QMainWindow):
         simulation.addActions([self.next_action, self.previous_action])
         simulation.addSeparator()
         simulation.addAction(self.clear_breakpoints_action)
+        self.menuBar().addMenu("檢視").addAction(self.side_action)
         library = self.menuBar().addMenu("模組庫")
         library.addActions([self.store_action, self.update_action])
         library.addSeparator()
@@ -231,6 +239,7 @@ class MainWindow(QMainWindow):
         self.endless_box.toggled.connect(self._change_stop_time)
         bar.addWidget(self.endless_box)
         bar.addAction(self.settings_action)
+        bar.addAction(self.side_action)
 
     def _build_central(self) -> None:
         welcome = QLabel(
@@ -245,9 +254,11 @@ class MainWindow(QMainWindow):
         self.summary.setWordWrap(True)
         self.waveform = Waveform()
         self.diagram.settings_changed.connect(self._change_settings)
+        self.diagram.relocated.connect(self._relocate)
         self.diagram.edited.connect(self._model_edited)
         self.diagram.touched.connect(self._check_modified)
         self.diagram.edit_requested.connect(self._edit_block)
+        self.diagram.panel_requested.connect(self._add_to_panel)
         self.diagram.failed.connect(self._show_error)
         self.diagram.library_changed.connect(self._compare_library)
         self.diagram.breakpoints_changed.connect(self._apply_breakpoints)
@@ -258,13 +269,17 @@ class MainWindow(QMainWindow):
         self.panel = PanelView()
         self.panel.failed.connect(self._show_error)
         self.panel.changed.connect(self._refresh)
+        self.panel.located.connect(self._reveal)
         self.panel.panel.history_changed.connect(self._show_files)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.table, "訊號目前值")
         self.tabs.addTab(self.panel, "操作面板")
         signals = QSplitter(Qt.Orientation.Horizontal)
         signals.addWidget(self.views)
-        signals.addWidget(self.tabs)
+        self.side = QSplitter(Qt.Orientation.Vertical)  # 並排檢視時，波形圖在操作面板下方
+        self.side.addWidget(self.tabs)
+        self.side.setChildrenCollapsible(False)
+        signals.addWidget(self.side)
         signals.setStretchFactor(0, 5)
         signals.setStretchFactor(1, 3)
         signals.setSizes([680, 500])  # 操作面板可排成兩欄
@@ -289,6 +304,18 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(welcome)
         self.pages.addWidget(page)
         self.setCentralWidget(self.pages)
+
+    def _show_side_by_side(self, together: bool) -> None:
+        """波形圖移到操作面板下方，方塊圖因此不會被它蓋住；取消時移回分頁。"""
+        if together:
+            self.views.removeTab(self.views.indexOf(self.waveform))
+            self.side.addWidget(self.waveform)
+            self.waveform.show()  # 原本可能是沒有顯示的分頁
+            half = self.side.height() // 2
+            self.side.setSizes([half, half])
+            self.tabs.setCurrentWidget(self.panel)
+        else:
+            self.views.insertTab(0, self.waveform, "波形圖")
 
     def _build_status_bar(self) -> None:
         self.state_label, self.time_label, self.speed_label = QLabel(), QLabel(), QLabel()
@@ -346,6 +373,8 @@ class MainWindow(QMainWindow):
         else:
             # 先前的名稱優先，存檔前每次重新開啟都會指出模組已改變。
             self._block_names = self._bound_names() | self._block_names
+            for moves in reversed(self._moves):
+                self._relocate_panel(opened.model, reversed_moves(moves))
         self._file_notices = ()
         if opened.upgraded_from is not None:
             text = f"檔案是第 {opened.upgraded_from} 版格式，已在記憶體中升級；磁碟上的檔案沒有改變"
@@ -356,6 +385,7 @@ class MainWindow(QMainWindow):
     def _use(self, path: Path | None, opened: ModelFile, digest: str | None = None) -> None:
         """換成另一個模型。"""
         self._path, self._opened, self._digest = path, opened, digest
+        self._moves = []
         self._notices = examine(opened.model, opened.settings)
         self._execution, self._adjusted, self._update_notices = None, {}, ()
         self._library.reload()  # 上次讀取後可能又有新版
@@ -383,6 +413,21 @@ class MainWindow(QMainWindow):
     def _change_settings(self, settings: SimulationSettings) -> None:
         self._opened = replace(self._opened, settings=settings)
 
+    def _relocate(self, moves: Moves) -> None:
+        """收成子系統，或把它復原與重做後，面板的綁定與調整改用新的路徑。"""
+        model = self._opened.model
+        self._moves.append(moves)
+        self._relocate_panel(model, moves)
+        items = [item for found in self._adjusted.values() for item in found.values()]
+        self._adjusted = {}
+        for item in items:
+            item = relocated(item, model, moves)
+            self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item
+
+    def _relocate_panel(self, model: Model, moves: Moves) -> None:
+        self._block_names = relocated_names(self._block_names, model, moves)
+        self.panel.relocate(model, moves)
+
     def _model_edited(self) -> None:
         """模型改變後重新檢查。先前的結果不再對應這個模型，因此清除；調整過的參數保留。
 
@@ -408,6 +453,14 @@ class MainWindow(QMainWindow):
         items = [*self._adjusted.get(block_id, {}).values()]
         items += [item for item in self.panel.adjusted if item.block_id == block_id]
         self.diagram.edit_block(block_id, {item.spec.name: item.current for item in items})
+
+    def _add_to_panel(self, block_id: str, port: str | None) -> None:
+        """以方塊圖中選取的模組加入面板的元件。"""
+        if self._execution is None:
+            self.diagram.canvas.tell(self._panel_hint(False))
+            return
+        self.tabs.setCurrentWidget(self.panel)
+        self.panel.add_for((block_id, port))
 
     # --- 使用者模組庫 ---
 
@@ -551,6 +604,7 @@ class MainWindow(QMainWindow):
             self._show_error("無法儲存模型檔", error)
             return False
         self._path, self._opened = path, replace(opened, upgraded_from=None)
+        self._moves = []
         self._saved_text = self._model_text()
         self._digest = fingerprint_of(self._saved_text.encode())
         self._check_modified()

@@ -40,12 +40,14 @@ from labcontrol.core.signals import SignalKind
 from labcontrol.core.spec import ParamKind, ParamSpec
 from labcontrol.core.units import Temperature
 from labcontrol.engine.execution import Execution
-from labcontrol.gui.controls import CONTROLS, Button, Control, Dropdown, Switch
-from labcontrol.gui.displays import DISPLAYS
+from labcontrol.gui.controls import CONTROLS, Button, Control, Dropdown, Slider, Switch
+from labcontrol.gui.displays import DISPLAYS, Indicator, NumberDisplay
 from labcontrol.gui.panel import BoundItem
 from labcontrol.gui.panel_item import is_dark, round_up
 from labcontrol.gui.property_form import PropertyForm
 from labcontrol.gui.signal_rows import SignalRows
+
+type Target = tuple[str, str | None]  # 模組的路徑與輸出；輸出為 None 時由元件種類決定
 
 _NUMERIC = (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)
 _TEXTUAL = (ParamKind.CHOICE, ParamKind.TEXT)
@@ -114,7 +116,8 @@ class _ValueField(QWidget):
 class ItemDialog(QDialog):
     """按「加入」或「套用」時檢查全部設定，有問題就說明並留在對話框中。
 
-    指定 ``item`` 時由它目前的設定開始修改，元件本身不變。完成後 ``chosen`` 是 ``Panel.add``
+    指定 ``item`` 時由它目前的設定開始修改，元件本身不變。指定 ``target`` 時先選好這個模組與適合
+    的元件。完成後 ``chosen`` 是 ``Panel.add``
     或 ``Panel.replace`` 所需的設定。
     """
 
@@ -124,6 +127,7 @@ class ItemDialog(QDialog):
         model: Model,
         parent: QWidget | None = None,
         item: BoundItem | None = None,
+        target: Target | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("加入元件" if item is None else "修改元件")
@@ -207,9 +211,32 @@ class ItemDialog(QDialog):
         self.unit_edit.textEdited.connect(self._suggest)
         for spin in self.indexes:
             spin.valueChanged.connect(self._suggest)
+        # 使用者要的模組。換成另一種元件而暫時沒有它時選其他模組，換回來仍會選擇它。
+        self._wanted = None if target is None else target[0]
+        self.block_box.activated.connect(self._remember_block)
+        if target is not None:
+            self.type_box.setCurrentIndex(self.type_box.findData(self._suitable_type(*target)))
         self._change_type()
+        if target is not None and target[1] is not None:
+            self.target_box.setCurrentIndex(self.target_box.findData(target[1]))
         if item is not None:
             self._load(item)
+
+    def _remember_block(self) -> None:
+        self._wanted = self.block_box.currentData()
+
+    def _suitable_type(self, block_id: str, port: str | None) -> str:
+        """指定輸出時用來顯示它；否則先看模組有沒有可以調整的參數，沒有時顯示第一個輸出。"""
+        block = self._execution.simulation.block(block_id)
+        if port is None:
+            for spec in block.spec.params:
+                if spec.tunable:
+                    if spec.kind is ParamKind.BOOLEAN:
+                        return Switch.type_id
+                    return (Slider if spec.kind in _NUMERIC else Dropdown).type_id
+        port = port or block.output_ports[0].name
+        kind = next(p.kind for p in block.output_ports if p.name == port)
+        return (Indicator if kind is SignalKind.BOOLEAN else NumberDisplay).type_id
 
     def _load(self, item: BoundItem) -> None:
         """填入元件目前的設定；模型中已經沒有的對象留白，不代為改選其他對象。"""
@@ -302,7 +329,7 @@ class ItemDialog(QDialog):
             return
         self._available = self._targets()
         names = [(visible(name), block_id) for block_id, (name, _) in self._available.items()]
-        self._refill(self.block_box, names)
+        self._refill(self.block_box, names, self._wanted)
         self.add_button.setEnabled(bool(self._available))
         self._change_block()
 
@@ -329,14 +356,16 @@ class ItemDialog(QDialog):
             label.setMinimumWidth(width)
 
     @staticmethod
-    def _refill(box: QComboBox, options: list[tuple[str, str]]) -> None:
-        """更換選項並保留原本的選擇；沒有時選第一個，原本留白時仍留白。"""
+    def _refill(box: QComboBox, options: list[tuple[str, str]], wanted: str | None = None) -> None:
+        """更換選項；依序選擇 ``wanted``、原本的選擇或第一個，原本留白時仍留白。"""
         blank, kept = box.count() > 0 and box.currentIndex() < 0, box.currentData()
         with QSignalBlocker(box):
             box.clear()
             for label, data in options:
                 box.addItem(label, data)
-            box.setCurrentIndex(-1 if blank else max(box.findData(kept), 0))
+            index = box.findData(wanted)
+            index = box.findData(kept) if index < 0 else index
+            box.setCurrentIndex(-1 if blank else max(index, 0))
 
     def _change_block(self) -> None:
         _, found = self._available.get(self.block_box.currentData(), ("", []))

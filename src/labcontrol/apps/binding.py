@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
 import numpy as np
 
+from labcontrol.apps.levels import Moves, relocate
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.expression import is_variable_name
 from labcontrol.core.signals import Shape, SignalKind, describe_shape
@@ -92,6 +93,13 @@ class SignalsBinding:
 
 
 type Binding = ParamBinding | SignalBinding | SignalsBinding
+
+
+def relocated[T: (ParamBinding, SignalBinding, SignalsBinding)](binding: T, moves: Moves) -> T:
+    """模組的路徑改變後的綁定。"""
+    if isinstance(binding, SignalsBinding):
+        return SignalsBinding(tuple((name, relocated(b, moves)) for name, b in binding.signals))
+    return replace(binding, block_id=relocate(binding.block_id, moves))
 
 
 def link_param(execution: Execution, binding: ParamBinding, given: ValueKind) -> ParamLink:

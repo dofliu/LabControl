@@ -573,6 +573,14 @@ def test_dropdown_shows_a_value_that_is_not_an_option(make):
     assert control.seen == ["a"]
 
 
+def test_dropdown_values_may_contain_equal_signs(make):
+    options = "> = 大於\n>= = 大於或等於\n== = 等於\n!= = 不等於\n<==較小或相等\na = b = c\nd"
+    control = make(Dropdown, options=options, value_type="text")
+    assert control.offered() == (">", ">=", "==", "!=", "<=", "a", "d")
+    shown = [control.box.itemText(i) for i in range(control.box.count())]
+    assert shown == ["大於", "大於或等於", "等於", "不等於", "較小或相等", "b = c", "d"]
+
+
 @pytest.mark.parametrize(
     ("options", "words"),
     [

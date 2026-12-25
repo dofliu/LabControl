@@ -19,13 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from labcontrol.apps.adjustments import Adjustment, adjustments, restore
+from labcontrol.apps.adjustments import Adjustment, adjustments, relocated, restore
 from labcontrol.apps.layout import ARRANGEMENTS, needed
+from labcontrol.apps.levels import Moves
 from labcontrol.apps.paramtext import format_number
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model
 from labcontrol.engine.execution import Execution
-from labcontrol.gui.item_dialog import ItemDialog
+from labcontrol.gui.item_dialog import ItemDialog, Target
 from labcontrol.gui.panel import Panel
 from labcontrol.gui.panel_item import Text
 
@@ -36,6 +37,7 @@ _EDIT_HINT = "拖曳移動，拉控制點縮放，雙擊修改，按住 Ctrl 點
 class PanelView(QWidget):
     failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
     changed = Signal()  # 加入、移除或更換了元件
+    located = Signal(tuple)  # 要在方塊圖顯示的模組的路徑
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -52,6 +54,9 @@ class PanelView(QWidget):
         self.modify_button.clicked.connect(self.modify_item)
         self.duplicate_button = QPushButton("複製")
         self.duplicate_button.clicked.connect(self._duplicate)
+        self.locate_button = QPushButton("找到模組")
+        self.locate_button.setToolTip("在方塊圖顯示並選取這些元件綁定的模組")
+        self.locate_button.clicked.connect(self._locate)
         self.arrange_button = QPushButton("排列")
         self.arrange_menu = QMenu(self)
         self.arrange_button.setMenu(self.arrange_menu)
@@ -72,7 +77,11 @@ class PanelView(QWidget):
         )
         # 另成一列，進入編輯時面板才不會變寬而擠壓波形圖。
         self.edit_bar = _row(
-            self.modify_button, self.duplicate_button, self.delete_button, self.arrange_button
+            self.modify_button,
+            self.duplicate_button,
+            self.delete_button,
+            self.arrange_button,
+            self.locate_button,
         )
         self.hint = Text()
         self.hint.setAlignment(Qt.AlignmentFlag.AlignLeft)
@@ -129,6 +138,11 @@ class PanelView(QWidget):
         self._show_selection()
         self._show_adjusted()
 
+    def relocate(self, model: Model, moves: Moves) -> None:
+        """``model`` 中模組的路徑已改變；之後須以 ``set_execution`` 換成新的模擬。"""
+        self.adjusted = tuple(relocated(item, model, moves) for item in self.adjusted)
+        self.panel.relocate(moves)
+
     def refresh(self) -> None:
         """更新顯示元件。"""
         self.panel.refresh()
@@ -143,7 +157,11 @@ class PanelView(QWidget):
     # --- 元件 ---
 
     def choose_item(self) -> None:
-        dialog = ItemDialog(self._execution, self._model, self)
+        self.add_for(None)
+
+    def add_for(self, target: Target | None) -> None:
+        """開啟加入元件的對話框；``target`` 是預先選擇的模組與輸出。"""
+        dialog = ItemDialog(self._execution, self._model, self, target=target)
         accepted = dialog.exec() == ItemDialog.DialogCode.Accepted
         dialog.deleteLater()
         if accepted:
@@ -163,6 +181,10 @@ class PanelView(QWidget):
         if accepted and dialog.chosen != (item.type_id, item.given, item.binding):
             self.panel.replace(item, *dialog.chosen)
             self._show_position()
+
+    def _locate(self) -> None:
+        paths = [path for item in self.panel.editor.selection for path in item.binding.block_ids]
+        self.located.emit(tuple(dict.fromkeys(paths)))
 
     def _duplicate(self) -> None:
         copies = self.panel.duplicate(self.panel.editor.selection, self._room())
@@ -200,6 +222,7 @@ class PanelView(QWidget):
         self.modify_button.setEnabled(count == 1 and self._execution is not None)
         self.duplicate_button.setEnabled(count > 0)
         self.delete_button.setEnabled(count > 0)
+        self.locate_button.setEnabled(count > 0)
         self.arrange_button.setEnabled(count > 1)
         for action in self.arrange_menu.actions():
             if not action.isSeparator():

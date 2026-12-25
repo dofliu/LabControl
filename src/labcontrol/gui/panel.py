@@ -27,9 +27,11 @@ from labcontrol.apps.binding import (
     link_param,
     link_signal,
     link_signals,
+    relocated,
     unit_problem,
 )
 from labcontrol.apps.layout import CELL, Rect, find_space, round_up
+from labcontrol.apps.levels import Moves
 from labcontrol.apps.panelfile import SavedItem
 from labcontrol.apps.paramtext import format_number
 from labcontrol.core.errors import LabControlError
@@ -388,6 +390,23 @@ class Panel(QWidget):
             return
         self._history = [*self._history[: self._now + 1], states][-_HISTORY - 1 :]
         self._now = len(self._history) - 1
+        self.history_changed.emit()
+
+    def relocate(self, moves: Moves) -> None:
+        """模型中模組的路徑改變，綁定跟著改用新的路徑；由模型復原，因此不算面板的一步。
+
+        復原紀錄也一起改，面板復原到任何一步時都對應目前的模型。面板檔的內容則不同了，須再存檔。
+        元件要到下次 ``set_execution`` 才重新連結。
+        """
+
+        def move(state: ItemState) -> ItemState:
+            binding = relocated(state.saved.binding, moves)
+            return replace(state, saved=replace(state.saved, binding=binding))
+
+        self.editor.cancel()
+        self._history = [tuple(map(move, states)) for states in self._history]
+        for item in self.items:
+            item.binding = relocated(item.binding, moves)
         self.history_changed.emit()
 
     @property

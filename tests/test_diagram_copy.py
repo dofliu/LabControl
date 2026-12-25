@@ -242,6 +242,7 @@ def test_running_model_can_be_copied_but_not_changed(view, qtbot):
         "複製\tCtrl+C",
         "加上探針\tP",
         "斷點…\tB",
+        "加到面板…\tM",
     ]
     view.set_editable(True)
     key(view, qtbot, "V")
@@ -325,11 +326,11 @@ def test_menu_selects_what_is_pointed_at(view, qtbot):
     assert names() == ["剪下", "複製", "刪除", "建立子系統", "加上探針", "斷點…"]
     context(view, middle(view, c))
     assert view.canvas.diagram.selection == [c]
-    assert names() == ["修改…", "剪下", "複製", "刪除", "建立子系統"]
+    assert names() == ["修改…", "剪下", "複製", "刪除", "建立子系統", "加到面板…"]
     ends = port(view, a, "y", output=True), port(view, b, "u")
     context(view, (ends[0] + ends[1]) / 2)
     assert selected(view) == ([], [first])
-    assert names() == ["刪除", "加上探針", "斷點…"]
+    assert names() == ["刪除", "加上探針", "斷點…", "加到面板…"]
     context(view, middle(view, a) + QPoint(0, 150))
     assert selected(view) == ([], [])
     assert names() == []

@@ -15,8 +15,10 @@ from typing import Any
 
 from labcontrol.apps.binding import Binding, ParamBinding, SignalBinding, SignalsBinding
 from labcontrol.apps.layout import Rect
+from labcontrol.apps.levels import Moves, relocate
 from labcontrol.core.documents import DocumentFormat, Upgrades, render
 from labcontrol.core.errors import LabControlError
+from labcontrol.core.hierarchy import NAME_SEPARATOR
 from labcontrol.core.model import Model
 
 FORMAT = "labcontrol-panel"
@@ -85,6 +87,23 @@ def renamed(
         for x in _bound(items)
         if x in known and x in names and known[x] != names[x]
     ]
+
+
+def relocated_names(known: Mapping[str, str], model: Model, moves: Moves) -> dict[str, str]:
+    """模組的路徑改變後，先前知道的名稱；``model`` 是改變之後的模型。
+
+    名稱含有所在的子系統，因此一起更新。模組本身的名稱已經和先前不同時保留，才會繼續提醒。
+    """
+    now = {path: (name, node.name) for path, name, node in model.walk()}
+    result = {}
+    for old, name in known.items():
+        new = relocate(old, moves)
+        if new != old and new in now:
+            full, own = now[new]
+            if name == own or name.endswith(NAME_SEPARATOR + own):
+                name = full
+        result[new] = name
+    return result
 
 
 def _bound(items: Iterable[SavedItem]) -> list[str]:

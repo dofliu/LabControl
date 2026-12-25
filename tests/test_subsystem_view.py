@@ -374,9 +374,7 @@ def test_panel_adjustment_of_an_inner_block(window, tmp_path, qtbot, monkeypatch
     assert "不再使用操作面板" in window.messages.text
 
 
-def test_panel_items_lose_their_block_when_grouped_and_recover_with_undo(
-    window, tmp_path, qtbot, monkeypatch
-):
+def test_panel_items_keep_their_block_when_grouped(window, tmp_path, qtbot, monkeypatch):
     path = tmp_path / "a.lcmodel"
     save_model(path, cascade(), SimulationSettings("rk4", "0.01", "4"))
     window.open_file(path)
@@ -384,7 +382,8 @@ def test_panel_items_lose_their_block_when_grouped_and_recover_with_undo(
     item = add(window.panel, monkeypatch, "number", "b1", "value")
     choose(window.diagram, "b1", "b2")
     window.diagram.canvas.group()
-    assert window._runnable and "b1" in item.note.full
+    (system,) = window.diagram.canvas.diagram.selection
+    assert window._runnable and item.linked and item.binding.block_id == f"{system}/b1"
     undo(window.diagram, qtbot)
     assert item.note.full == "" and item.item.value == 3.0
 

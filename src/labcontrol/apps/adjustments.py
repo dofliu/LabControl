@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
 
+from labcontrol.apps.levels import Moves, relocate
 from labcontrol.core.model import Model
 from labcontrol.core.spec import ParamKind, ParamSpec
 from labcontrol.engine.execution import Execution
@@ -45,6 +46,15 @@ def unchanged(model: Model, item: Adjustment) -> bool:
     """模型中這個參數的值是否和調整時相同；不同時以模型的值為準，調整不再適用。"""
     params = model.find(item.block_id).block.params
     return item.spec.name in params and _same(item.spec, item.original, params[item.spec.name])
+
+
+def relocated(item: Adjustment, model: Model, moves: Moves) -> Adjustment:
+    """模組的路徑改變後的調整；``model`` 是改變之後的模型。"""
+    path = relocate(item.block_id, moves)
+    if path == item.block_id:
+        return item
+    names = {path: name for path, name, _ in model.walk()}
+    return replace(item, block_id=path, block_name=names.get(path, item.block_name))
 
 
 def restore(execution: Execution, items: Iterable[Adjustment]) -> None:

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 
 from labcontrol.apps.diagram import (
     GAP_X,
@@ -25,6 +25,7 @@ from labcontrol.core.model import Model, ModelError, PortRef, unused_name
 from labcontrol.core.signals import SignalKind
 
 Path = tuple[str, ...]  # 由最上層開始，每一層子系統的識別碼；最上層是空的
+type Moves = Mapping[str, str]  # 收成子系統等操作前後，模組的完整路徑
 
 
 class Levels:
@@ -81,6 +82,28 @@ def common_level(paths: Collection[str]) -> tuple[Path, list[str]]:
         while path[:-1][: len(level)] != level:
             level = level[:-1]
     return level, list(dict.fromkeys(path[len(level)] for path in split))
+
+
+def moves_into(level: Path, block_ids: Collection[str], system: str) -> dict[str, str]:
+    """``level`` 這一層的 ``block_ids`` 收進子系統 ``system`` 前後的路徑。"""
+    return {
+        SEPARATOR.join((*level, block_id)): SEPARATOR.join((*level, system, block_id))
+        for block_id in block_ids
+    }
+
+
+def reversed_moves(moves: Moves) -> dict[str, str]:
+    return {new: old for old, new in moves.items()}
+
+
+def relocate(path: str, moves: Moves) -> str:
+    """``path`` 在 ``moves`` 之後的路徑；移動的是包含它的子系統時，內層的部分不變。"""
+    parts = path.split(SEPARATOR)
+    for end in range(len(parts), 0, -1):
+        new = moves.get(SEPARATOR.join(parts[:end]))
+        if new is not None:
+            return SEPARATOR.join((new, *parts[end:]))
+    return path
 
 
 def can_enter(model: Model, block_id: str) -> bool:

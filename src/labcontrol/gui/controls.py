@@ -750,7 +750,10 @@ def _same(a: float | str, b: float | str) -> bool:
 def _parse_options(text: str, numeric: bool) -> list[tuple[float | str, str]]:
     options: list[tuple[float | str, str]] = []
     for line in filter(None, map(str.strip, text.splitlines())):
-        key, _, shown = (part.strip() for part in line.partition("="))
+        end = line.find("=") if "=" in line else len(line)
+        while line[end + 1 :].lstrip().startswith("="):  # 值本身含有等號，例如「>= = 大於或等於」
+            end = line.index("=", end + 1)
+        key, shown = line[:end].strip(), line[end + 1 :].strip()
         value: float | str = key
         if numeric:
             try:

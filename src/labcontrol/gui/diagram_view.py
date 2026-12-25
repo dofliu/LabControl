@@ -73,7 +73,15 @@ from labcontrol.apps.diagram import (
     port_offset,
 )
 from labcontrol.apps.history import ModelHistory
-from labcontrol.apps.levels import Levels, can_enter, common_level, group
+from labcontrol.apps.levels import (
+    Levels,
+    Moves,
+    can_enter,
+    common_level,
+    group,
+    moves_into,
+    relocate,
+)
 from labcontrol.apps.routing import junctions, on_path, route_links
 from labcontrol.apps.userlibrary import (
     Use,
@@ -96,12 +104,14 @@ from labcontrol.core.hierarchy import (
     Outport,
     Subsystem,
     expand,
+    is_structure,
     origin,
 )
 from labcontrol.core.model import (
     POSITION_LIMIT,
     Connection,
     Model,
+    ModelError,
     Node,
     Point,
     PortRef,
@@ -141,10 +151,11 @@ _LINK_REACH = 10  # 點選連線時可接受的寬度
 _PORT_INSIDE, _PORT_OUTSIDE = 8, 12
 _PORT_PIXELS, _PORT_SIDE_PIXELS = 8, 6  # 在畫面上的最小範圍：往外與上下
 _NOTICE_MARGIN = 8
+_BUTTON_PAD = 26  # 短的按鈕在文字以外的寬度
 _NOTICE_MS = 6000  # 不能連接或貼上的說明保留的時間
 _HINT = (
     "由埠或連線拖曳到另一個埠可連接，拖曳方塊可移動，雙擊可修改參數或進入子系統，選取後按 Delete 刪除；在空白處拖曳可框選，"
-    "按住 Ctrl 點選可複選，按右鍵可複製、貼上與建立子系統；選取連線後按 P 可顯示目前數值，按 B 可設定斷點；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
+    "按住 Ctrl 點選可複選，按右鍵可複製、貼上與建立子系統；選取連線後按 P 可顯示目前數值，按 B 可設定斷點，按 M 可加到操作面板；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
 )
 
 _UNDO_KEYS = {  # 和操作面板使用相同的按鍵
@@ -371,7 +382,8 @@ class DiagramScene(QGraphicsScene):
     ``root`` 是整個模型，``model`` 是目前顯示的一層；在子系統內時是複本，編輯後放回 ``root``。
     """
 
-    settings_changed = Signal(object)  # 新的模擬設定；在下面兩個訊號之前發出
+    settings_changed = Signal(object)  # 新的模擬設定；在下面三個訊號之前發出
+    relocated = Signal(object)  # 模組的路徑改變（``Moves``）；模型已經改變，在下面兩個訊號之前發出
     changed = Signal()  # 模組、參數、連線或模擬設定改變；只移動位置時不發出
     history_changed = Signal()  # 能否復原或重做可能已改變
     level_changed = Signal()  # 換到另一層，或目前這一層的名稱可能已改變
@@ -443,12 +455,26 @@ class DiagramScene(QGraphicsScene):
     def group_selection(self) -> None:
         """把選取的模組收成子系統並選取它；不能收成子系統時丟出錯誤，模型不變。"""
         self.cancel()
-        count = len(self.selection)
-        system = group(self.model, self.selection)
-        self._commit(f"把 {count} 個模組收成子系統")
+        chosen = self.selection
+        system = group(self.model, chosen)
+        moves = moves_into(self.path, chosen, system)
+        self._commit(f"把 {len(chosen)} 個模組收成子系統", moves=moves)
+        self._relocate(moves)
         self._rebuild()
         self.blocks[system].setSelected(True)
         self.changed.emit()
+
+    def _relocate(self, moves: Moves) -> None:
+        """模組的路徑改變後，探針與斷點跟著改用新的路徑。"""
+        if not moves:
+            return
+
+        def new(ref: PortRef) -> PortRef:
+            return PortRef(relocate(ref.block_id, moves), ref.port)
+
+        self.probes = {new(ref) for ref in self.probes}
+        self.breakpoints = {new(ref): one for ref, one in self.breakpoints.items()}
+        self.relocated.emit(moves)
 
     # --- 使用者模組庫 ---
 
@@ -513,7 +539,7 @@ class DiagramScene(QGraphicsScene):
 
     # --- 復原 ---
 
-    def _commit(self, label: str, *, merge: bool = False) -> None:
+    def _commit(self, label: str, *, merge: bool = False, moves: Moves | None = None) -> None:
         """把目前這一層放回整個模型並記為一步；超過層數的上限時放棄這次編輯並丟出錯誤。"""
         try:
             self.levels.commit()
@@ -521,12 +547,17 @@ class DiagramScene(QGraphicsScene):
             self.levels.open(self.path)
             self._rebuild()
             raise
-        self._record(label, merge=merge, level=self.path)
+        self._record(label, merge=merge, level=self.path, moves=moves)
 
     def _record(
-        self, label: str, *, merge: bool = False, level: tuple[str, ...] | None = None
+        self,
+        label: str,
+        *,
+        merge: bool = False,
+        level: tuple[str, ...] | None = None,
+        moves: Moves | None = None,
     ) -> None:
-        if self.history.record(label, merge=merge, level=level):
+        if self.history.record(label, merge=merge, level=level, moves=moves or {}):
             self.history_changed.emit()
 
     def go(self, offset: int) -> list[str] | None:
@@ -544,9 +575,11 @@ class DiagramScene(QGraphicsScene):
         before = {node.id: self._look(node) for node in old.nodes}
         links = {item.link for item in self.links}
         rewired, settings = self.history.rewires(offset), self.history.settings
+        moves = self.history.moves(offset)
         if not self.history.go(offset):
             return None
         self.levels.open(self.path)
+        self._relocate(moves)
         chosen = [n.id for n in self.model.nodes if before.get(n.id) != self._look(n)]
         if rewired:
             self._rebuild()
@@ -726,6 +759,42 @@ class DiagramScene(QGraphicsScene):
         self._commit(f"{verb} {'與 '.join(parts)}")
         self.changed.emit()
         return True
+
+    # --- 加到操作面板 ---
+
+    def panel_target(self) -> tuple[str, str | None]:
+        """選取的部分可以加到操作面板的模組，以及連線所指的輸出；不能使用時丟出錯誤。
+
+        子系統的埠與它們之間的連線，改用真正產生訊號的輸出。
+        """
+        chosen = self.selection
+        if len(chosen) == 1:
+            node, source = self.model.node(chosen[0]), None
+            if node.problem is not None:
+                raise ModelError("模組無法使用", fix="先依訊息修正", block=node.name)
+            if isinstance(node.block, Inport):
+                source = PortRef(node.id, "y")
+            elif is_structure(node.block):
+                raise ModelError(
+                    f"{node.block.spec.label}沒有可以調整的參數",
+                    fix="進入子系統選取內層的模組，或選取它輸出的連線",
+                    block=node.name,
+                )
+            elif not node.block.output_ports and not any(
+                spec.tunable for spec in node.block.spec.params
+            ):
+                raise ModelError("沒有可調整的參數或輸出", fix="改選其他模組", block=node.name)
+        else:
+            sources = {item.link.source for item in self.links if item.isSelected()}
+            if chosen or len(sources) != 1:
+                raise ModelError("還沒有決定對象", fix="只選取一個模組，或一條連線")
+            (source,) = sources
+        if source is None:
+            return self.levels.full_id(chosen[0]), None
+        real = origin(expand(self.root), self._full(source))
+        if real is None:
+            raise ModelError("還沒有接到訊號來源", fix="先接上訊號來源")
+        return real.block_id, real.port
 
     # --- 探針 ---
 
@@ -1063,6 +1132,7 @@ class DiagramCanvas(QGraphicsView):
     zoom_changed = Signal()
     edit_requested = Signal(str)  # 要修改的模組的路徑
     store_requested = Signal()  # 把選取的子系統存入模組庫
+    panel_requested = Signal(str, object)  # 加到操作面板的模組的路徑，與輸出或 None
     failed = Signal(str, object)  # 標題與錯誤
 
     def __init__(self) -> None:
@@ -1540,6 +1610,18 @@ class DiagramCanvas(QGraphicsView):
         if not self.diagram.toggle_probes():
             self._tell_briefly("先選取要顯示目前數值的連線，或有輸出的模組")
 
+    def request_panel(self) -> None:
+        """把選取的模組或連線加到操作面板；執行中也可以。"""
+        if self.diagram.model is None or self._dragging:
+            return
+        self._cancel_wire()
+        try:
+            target = self.diagram.panel_target()
+        except LabControlError as error:
+            self._tell_briefly(f"不能加到面板：{error.reason}；{error.fix}")
+            return
+        self.panel_requested.emit(*target)
+
     def edit_breakpoint(self) -> None:
         """設定或移除選取的連線或模組的斷點；執行中也可以。"""
         if self.diagram.model is None or self._dragging:
@@ -1598,6 +1680,7 @@ class DiagramCanvas(QGraphicsView):
             ("存入模組庫…", self.can_store(), self.request_store),
             (f"{'移除' if remove else '加上'}探針\tP", bool(outputs), self.toggle_probes),
             ("斷點…\tB", bool(outputs), self.edit_breakpoint),
+            ("加到面板…\tM", len(chosen) == 1 or links and not chosen, self.request_panel),
         ):
             action = menu.addAction(text)
             action.setEnabled(enabled)
@@ -1805,6 +1888,9 @@ class DiagramCanvas(QGraphicsView):
         elif plain and event.key() == Qt.Key.Key_B:
             if not event.isAutoRepeat():
                 self.edit_breakpoint()
+        elif plain and event.key() == Qt.Key.Key_M:
+            if not event.isAutoRepeat():
+                self.request_panel()
         elif plain and event.key() in _ARROWS:
             if self._wire is None:
                 self._nudge(*_ARROWS[event.key()], repeated=event.isAutoRepeat())
@@ -1854,6 +1940,8 @@ class DiagramView(QWidget):
     failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
     library_changed = Signal()  # 重新讀取了使用者模組庫
     breakpoints_changed = Signal()  # 使用者設定或移除了斷點
+    relocated = Signal(object)  # 模組的路徑改變（``Moves``）；在 ``edited`` 與 ``touched`` 之前發出
+    panel_requested = Signal(str, object)  # 加到操作面板的模組的路徑，與輸出或 None
 
     def __init__(
         self,
@@ -1870,7 +1958,9 @@ class DiagramView(QWidget):
         self.canvas.diagram.settings_changed.connect(self.settings_changed)
         self.canvas.diagram.changed.connect(self.edited)
         self.canvas.diagram.history_changed.connect(self.touched)
+        self.canvas.diagram.relocated.connect(self.relocated)
         self.canvas.edit_requested.connect(self.edit_requested)
+        self.canvas.panel_requested.connect(self.panel_requested)
         self.palette_view = BlockPalette(registry, library)
         self.palette_view.chosen.connect(self.canvas.add_block)
         self.palette_button = QPushButton("模組面板")
@@ -1889,6 +1979,11 @@ class DiagramView(QWidget):
         self.breakpoint_button.setToolTip("選取的連線或模組的輸出符合條件時暫停（B）")
         self.breakpoint_button.clicked.connect(self.canvas.edit_breakpoint)
         self.canvas.diagram.breakpoints_changed.connect(self.breakpoints_changed)
+        self.panel_button = QPushButton("加到面板…")
+        self.panel_button.setToolTip(
+            "以選取的模組或連線加入操作面板的元件，用來調整參數或顯示輸出（M）"
+        )
+        self.panel_button.clicked.connect(self.canvas.request_panel)
         self.undo_button = QPushButton("復原")
         self.undo_button.clicked.connect(self.canvas.undo)
         self.redo_button = QPushButton("重做")
@@ -1913,6 +2008,7 @@ class DiagramView(QWidget):
             self.modify_button,
             self.probe_button,
             self.breakpoint_button,
+            self.panel_button,
             self.undo_button,
             self.redo_button,
             self.leave_button,
@@ -1932,10 +2028,16 @@ class DiagramView(QWidget):
         self.in_button.setToolTip("放大（Ctrl++）")
         self.in_button.clicked.connect(lambda: self.canvas.zoom_by(_ZOOM_STEP))
         self.zoom_label = QLabel()
+        for button in (self.undo_button, self.redo_button, self.out_button, self.in_button):
+            # 預設的最小寬度比文字大得多；整列太寬時，操作面板就排不下兩欄。
+            button.setFixedWidth(
+                button.fontMetrics().horizontalAdvance(button.text()) + _BUTTON_PAD
+            )
         bar = QHBoxLayout()
         for widget in (
             self.palette_button,
             self.modify_button,
+            self.panel_button,
             self.undo_button,
             self.redo_button,
             self.fit_button,
