@@ -38,6 +38,55 @@ class DivergenceError(SimulationError):
     """狀態變成無限大或 NaN。"""
 
 
+def check_options(step: str | float | Fraction, solver: str, rtol: float, atol: float) -> Fraction:
+    """檢查和模型無關的模擬設定，回傳精確的步長。"""
+    if solver not in FIXED_STEP_SOLVERS and solver not in VARIABLE_STEP_SOLVERS:
+        names = "、".join([*FIXED_STEP_SOLVERS, *VARIABLE_STEP_SOLVERS])
+        raise SimulationError(f"沒有求解器「{solver}」", fix=f"可用的求解器：{names}")
+    if not (1e-13 <= rtol < 1 and 0 < atol and isfinite(atol)):
+        raise SimulationError(
+            f"容許誤差不合規定（相對 {rtol:g}、絕對 {atol:g}）",
+            fix="相對誤差輸入 1e-13 以上、小於 1 的值，絕對誤差輸入大於 0 的值",
+        )
+    step = _seconds(step, "步長")
+    if step <= 0:
+        raise SimulationError("步長必須大於 0", fix="輸入大於 0 的秒數，例如 0.001")
+    if float(step) == 0:
+        raise SimulationError("步長太小，無法計算", fix="加大步長")
+    return step
+
+
+def count_steps(stop_time: str | float | Fraction, step: Fraction) -> int:
+    """由時刻 0 到 ``stop_time`` 的步數；不是步長的整數倍時丟出錯誤。"""
+    stop = _seconds(stop_time, "結束時間")
+    count = stop / step
+    if count.denominator != 1:
+        raise SimulationError(
+            f"結束時間 {float(stop):g} 秒不是步長 {float(step):g} 秒的整數倍",
+            fix="調整結束時間或步長，使兩者可以整除",
+        )
+    return count.numerator
+
+
+def check_periods(plan: Plan, step: Fraction) -> None:
+    """離散模組的取樣週期與偏移都須是步長的整數倍。"""
+    times = [(s, s.sample_time) for s in plan.steps if s.sample_time.period is not None]
+    for item, time in times:
+        wrong = [
+            f"{what} {_text(value)} 秒"
+            for what, value in (("取樣週期", time.period), ("取樣偏移", time.offset))
+            if (value / step).denominator != 1
+        ]
+        if wrong:
+            # 不大於目前步長、又能整除所有取樣時間的最大步長。
+            base = common_divisor(*(x for _, t in times for x in (t.period, t.offset)))
+            raise SimulationError(
+                f"{'與'.join(wrong)}不是步長 {_text(step)} 秒的整數倍",
+                fix=f"步長改為 {_text(base / ceil(base / step))} 秒，或調整取樣時間",
+                block=item.block.name,
+            )
+
+
 class _Runner:
     """一個模組的執行資料。``feed`` 與 ``inputs`` 是輸入在訊號表中的位置。"""
 
@@ -87,22 +136,10 @@ class Simulation:
         rtol: float = 1e-6,
         atol: float = 1e-9,
     ) -> None:
-        if solver not in FIXED_STEP_SOLVERS and solver not in VARIABLE_STEP_SOLVERS:
-            names = "、".join([*FIXED_STEP_SOLVERS, *VARIABLE_STEP_SOLVERS])
-            raise SimulationError(f"沒有求解器「{solver}」", fix=f"可用的求解器：{names}")
-        if not (1e-13 <= rtol < 1 and 0 < atol and isfinite(atol)):
-            raise SimulationError(
-                f"容許誤差不合規定（相對 {rtol:g}、絕對 {atol:g}）",
-                fix="相對誤差輸入 1e-13 以上、小於 1 的值，絕對誤差輸入大於 0 的值",
-            )
         self.plan = plan
-        self.step = _seconds(step, "步長")
-        if self.step <= 0:
-            raise SimulationError("步長必須大於 0", fix="輸入大於 0 的秒數，例如 0.001")
+        self.step = check_options(step, solver, rtol, atol)
         self._h = float(self.step)
-        if self._h == 0:
-            raise SimulationError("步長太小，無法計算", fix="加大步長")
-        self._check_periods()
+        check_periods(plan, self.step)
         self._solve = FIXED_STEP_SOLVERS.get(solver)
         self._adaptive = VARIABLE_STEP_SOLVERS.get(solver)
         self._tolerances = {"rtol": float(rtol), "atol": float(atol)}
@@ -223,14 +260,7 @@ class Simulation:
 
     def steps_until(self, stop_time: str | float | Fraction) -> int:
         """由時刻 0 到 ``stop_time`` 的主要時間步數；不是步長的整數倍時丟出錯誤。"""
-        stop = _seconds(stop_time, "結束時間")
-        count = stop / self.step
-        if count.denominator != 1:
-            raise SimulationError(
-                f"結束時間 {float(stop):g} 秒不是步長 {self._h:g} 秒的整數倍",
-                fix="調整結束時間或步長，使兩者可以整除",
-            )
-        return count.numerator
+        return count_steps(stop_time, self.step)
 
     def run(
         self,
@@ -319,23 +349,6 @@ class Simulation:
     def _time(self, count: int) -> float:
         # 整數相除只捨入一次，因此時刻不累積誤差。
         return count * self.step.numerator / self.step.denominator
-
-    def _check_periods(self) -> None:
-        times = [(s, s.sample_time) for s in self.plan.steps if s.sample_time.period is not None]
-        for item, time in times:
-            wrong = [
-                f"{what} {_text(value)} 秒"
-                for what, value in (("取樣週期", time.period), ("取樣偏移", time.offset))
-                if (value / self.step).denominator != 1
-            ]
-            if wrong:
-                # 不大於目前步長、又能整除所有取樣時間的最大步長。
-                base = common_divisor(*(x for _, t in times for x in (t.period, t.offset)))
-                raise SimulationError(
-                    f"{'與'.join(wrong)}不是步長 {_text(self.step)} 秒的整數倍",
-                    fix=f"步長改為 {_text(base / ceil(base / self.step))} 秒，或調整取樣時間",
-                    block=item.block.name,
-                )
 
     def _record(self) -> None:
         if not self._recorders:

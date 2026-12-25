@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from labcontrol.apps.checking import plan_to_check
 from labcontrol.apps.clipboard import (
     MIME,
     avoid,
@@ -74,11 +75,13 @@ from labcontrol.apps.routing import junctions, on_path, route_links
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import POSITION_LIMIT, Connection, Model, Node, Point, PortRef
+from labcontrol.core.modelfile import SimulationSettings
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import PortSpec
 from labcontrol.gui.block_dialog import BlockDialog
 from labcontrol.gui.display_base import sized_font, themed_color
 from labcontrol.gui.palette import BLOCK_MIME, BlockPalette
+from labcontrol.gui.simulation_dialog import SimulationDialog
 
 MIN_ZOOM, MAX_ZOOM = 0.05, 4.0
 _ZOOM_STEP = 1.25
@@ -315,7 +318,8 @@ class LinkItem(QGraphicsItem):
 class DiagramScene(QGraphicsScene):
     """方塊圖的內容。移動完成時才寫入模型，拖曳途中可以取消。"""
 
-    changed = Signal()  # 模組、參數或連線改變；只移動位置時不發出
+    settings_changed = Signal(object)  # 新的模擬設定；在下面兩個訊號之前發出
+    changed = Signal()  # 模組、參數、連線或模擬設定改變；只移動位置時不發出
     history_changed = Signal()  # 能否復原或重做可能已改變
 
     def __init__(self, parent: QWidget) -> None:
@@ -330,11 +334,11 @@ class DiagramScene(QGraphicsScene):
         self._pressed: tuple[str, QPointF] | None = None
         self._starts: dict[str, Point] = {}  # 移動前的位置；空的表示沒有在移動
 
-    def set_model(self, model: Model | None) -> None:
+    def set_model(self, model: Model | None, settings: SimulationSettings | None = None) -> None:
         self.model, self.history = model, None
         if model is not None:
             place_missing(model)  # 自動排列不是使用者的操作，不能復原
-            self.history = ModelHistory(model)
+            self.history = ModelHistory(model, settings)
         self._rebuild()
         self.history_changed.emit()
 
@@ -364,7 +368,7 @@ class DiagramScene(QGraphicsScene):
             return None
         before = {node.id: self._look(node) for node in self.model.nodes}
         links = {item.link for item in self.links}
-        rewired = self.history.rewires(offset)
+        rewired, settings = self.history.rewires(offset), self.history.settings
         if not self.history.go(offset):
             return None
         chosen = [n.id for n in self.model.nodes if before.get(n.id) != self._look(n)]
@@ -380,10 +384,22 @@ class DiagramScene(QGraphicsScene):
             if item.link not in links:
                 item.setSelected(True)
                 chosen += [ref.block_id for ref in item.link if ref.block_id not in chosen]
+        if self.history.settings != settings:
+            self.settings_changed.emit(self.history.settings)
         if rewired:
             self.changed.emit()
         self.history_changed.emit()
         return chosen
+
+    def configure_simulation(self, settings: SimulationSettings) -> None:
+        """修改模擬設定，和模型的編輯依序復原；沒有改變時不記。"""
+        self.cancel()
+        if settings == self.history.settings:
+            return
+        self.history.settings = settings
+        self.settings_changed.emit(settings)
+        self._record("修改模擬設定")
+        self.changed.emit()
 
     def _look(self, node: Node) -> tuple[int, str, Point | None]:
         """用來判斷模組是否改變；修改參數時模型會換成新的 ``Node``。"""
@@ -724,10 +740,10 @@ class DiagramCanvas(QGraphicsView):
     def zoom(self) -> float:
         return self.transform().m11()
 
-    def set_model(self, model: Model | None) -> None:
+    def set_model(self, model: Model | None, settings: SimulationSettings | None = None) -> None:
         self._stop_pan()
         self._cancel_wire()
-        self.diagram.set_model(model)
+        self.diagram.set_model(model, settings)
         self.fit()
 
     def fit(self) -> None:
@@ -1297,7 +1313,8 @@ class DiagramCanvas(QGraphicsView):
 class DiagramView(QWidget):
     """主視窗中的方塊圖：模組面板、畫布與縮放按鈕。"""
 
-    edited = Signal()  # 模型的內容改變；只移動位置時不發出
+    settings_changed = Signal(object)  # 新的模擬設定；在 ``edited`` 與 ``touched`` 之前發出
+    edited = Signal()  # 模型的內容或模擬設定改變；只移動位置時不發出
     touched = Signal()  # 內容或位置改變，是否需要存檔可能不同
     edit_requested = Signal(str)  # 要修改的模組；由主視窗呼叫 ``edit_block``
     failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
@@ -1306,6 +1323,7 @@ class DiagramView(QWidget):
         super().__init__(parent)
         self.canvas = DiagramCanvas()
         self.canvas.failed.connect(self.failed)
+        self.canvas.diagram.settings_changed.connect(self.settings_changed)
         self.canvas.diagram.changed.connect(self.edited)
         self.canvas.diagram.history_changed.connect(self.touched)
         self.canvas.edit_requested.connect(self.edit_requested)
@@ -1368,9 +1386,9 @@ class DiagramView(QWidget):
         self._show_history()
         self._show_selection()
 
-    def set_model(self, model: Model | None) -> None:
-        """顯示模型；還沒有位置的模組會自動排列。"""
-        self.canvas.set_model(model)
+    def set_model(self, model: Model | None, settings: SimulationSettings | None = None) -> None:
+        """顯示模型；還沒有位置的模組會自動排列。``settings`` 只用於復原，不顯示在方塊圖上。"""
+        self.canvas.set_model(model, settings)
 
     def set_editable(self, editable: bool) -> None:
         """執行中不可增減模組與連線；移動位置不受影響。"""
@@ -1378,6 +1396,20 @@ class DiagramView(QWidget):
             self.canvas.editable = editable
             self._show_hint()
             self._show_history()
+
+    def edit_simulation(self) -> None:
+        """開啟模擬設定；執行中不可修改。"""
+        diagram = self.canvas.diagram
+        if diagram.history is None or not self.canvas.editable:
+            return
+        dialog = SimulationDialog(
+            diagram.history.settings,
+            plan_to_check(diagram.model),
+            diagram.configure_simulation,
+            self,
+        )
+        dialog.exec()
+        dialog.deleteLater()
 
     def edit_block(self, block_id: str, adjusted: Mapping[str, Any]) -> None:
         """開啟模組的屬性；執行中只能檢視。``adjusted`` 是操作面板目前調整成的值。"""

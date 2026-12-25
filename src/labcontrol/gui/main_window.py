@@ -105,6 +105,7 @@ class MainWindow(QMainWindow):
         self._stopping = False
         self._decimals = 2
 
+        self.diagram = DiagramView(self._registry)
         self._build_actions()
         self._build_central()
         self._build_status_bar()
@@ -148,6 +149,9 @@ class MainWindow(QMainWindow):
         self.stop_action = action("停止", "Shift+F5", self.stop_model)
         self.quit_action = action("結束", "Ctrl+Q", self.close)
         self.about_action = action("關於 LabControl", None, self.show_about)
+        self.settings_action = action("模擬設定…", "Ctrl+E", self.diagram.edit_simulation)
+        self.settings_action.setIconText("模擬設定")
+        self.settings_action.setToolTip("修改求解器、步長、結束時間與容許誤差（Ctrl+E）")
         controls = [self.run_action, self.pause_action, self.step_action, self.stop_action]
 
         panel = [self.open_panel_action, self.save_panel_action, self.save_panel_as_action]
@@ -161,7 +165,10 @@ class MainWindow(QMainWindow):
         files.addAction(self.recover_action)
         files.addSeparator()
         files.addAction(self.quit_action)
-        self.menuBar().addMenu("模擬").addActions(controls)
+        simulation = self.menuBar().addMenu("模擬")
+        simulation.addActions(controls)
+        simulation.addSeparator()
+        simulation.addAction(self.settings_action)
         self.menuBar().addMenu("說明").addAction(self.about_action)
 
         bar = self.addToolBar("執行控制")
@@ -183,6 +190,7 @@ class MainWindow(QMainWindow):
         self.endless_box.setToolTip("到達結束時間後不停止，直到按「停止」；不會寫回模型檔")
         self.endless_box.toggled.connect(self._change_stop_time)
         bar.addWidget(self.endless_box)
+        bar.addAction(self.settings_action)
 
     def _build_central(self) -> None:
         welcome = QLabel(
@@ -196,7 +204,7 @@ class MainWindow(QMainWindow):
         self.summary.setTextFormat(Qt.TextFormat.PlainText)  # 檔名不可被當成 HTML
         self.summary.setWordWrap(True)
         self.waveform = Waveform()
-        self.diagram = DiagramView(self._registry)
+        self.diagram.settings_changed.connect(self._change_settings)
         self.diagram.edited.connect(self._model_edited)
         self.diagram.touched.connect(self._check_modified)
         self.diagram.edit_requested.connect(self._edit_block)
@@ -309,7 +317,7 @@ class MainWindow(QMainWindow):
         self._panel_notices = self._renamed_notices()
         if path is not None and self._panel_path is None and not self.panel.panel.modified:
             self._load_panel_beside_model()
-        self.diagram.set_model(opened.model)
+        self.diagram.set_model(opened.model, opened.settings)
         self._saved_text = self._model_text()  # 包含自動排列的位置：不是使用者的改變
         self._check_modified()
         self._show_model()
@@ -323,6 +331,9 @@ class MainWindow(QMainWindow):
         if self._runnable and not self._opened.model.pending_code:
             self._prepare()
             self._refresh()
+
+    def _change_settings(self, settings: SimulationSettings) -> None:
+        self._opened = replace(self._opened, settings=settings)
 
     def _model_edited(self) -> None:
         """模型改變後重新檢查。先前的結果不再對應這個模型，因此清除；調整過的參數保留。
@@ -945,6 +956,7 @@ class MainWindow(QMainWindow):
         self.new_action.setEnabled(not active)
         self.open_action.setEnabled(not active)
         self.recover_action.setEnabled(not active and self._store is not None)
+        self.settings_action.setEnabled(not active and self._opened is not None)
         self.diagram.set_editable(not active)
         self.run_action.setEnabled(halted if active else self._runnable)
         self.run_action.setText("繼續" if active else "執行")

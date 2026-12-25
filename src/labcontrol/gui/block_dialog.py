@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontDatabase, QPalette
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -15,7 +14,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QScrollArea,
@@ -28,41 +26,10 @@ from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
 from labcontrol.core.units import Quantity
-from labcontrol.gui.display_base import themed_color
+from labcontrol.gui.labels import Hint, plain_label, set_color
 from labcontrol.gui.property_form import PropertyForm
 
 _READ_ONLY = "執行中不能修改模型，須先停止。"
-
-
-def _plain(text: str = "") -> QLabel:
-    """會換行的純文字；內容可能來自別人的檔案，不可被當成 HTML。"""
-    label = QLabel(visible(text))
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setWordWrap(True)
-    return label
-
-
-def _set_color(label: QLabel, *, problem: bool) -> None:
-    palette = label.parentWidget().palette() if label.parentWidget() else label.palette()
-    text = palette.color(QPalette.ColorRole.WindowText)
-    palette.setColor(
-        QPalette.ColorRole.WindowText, themed_color("red", palette) if problem else text
-    )
-    label.setPalette(palette)
-
-
-class _Hint(QLabel):
-    """欄位下方的說明或錯誤；沒有內容時不占空間。"""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setWordWrap(True)
-
-    def show_text(self, text: str, *, problem: bool = False) -> None:
-        self.setText(visible(text))
-        _set_color(self, problem=problem)
-        self.setVisible(bool(text))
 
 
 class ParamForm(PropertyForm):
@@ -79,7 +46,7 @@ class ParamForm(PropertyForm):
         adjusted: Mapping[str, Any],
     ) -> None:
         self.units: dict[str, QLineEdit] = {}
-        self.hints: dict[str, _Hint] = {}
+        self.hints: dict[str, Hint] = {}
         self._given = {spec.name: given[spec.name] for spec in specs if spec.name in given}
         self._adjusted = adjusted
         # QFormLayout 在說明變成兩行時會沿用先前的高度而截掉文字，因此改用格線排列。
@@ -114,8 +81,8 @@ class ParamForm(PropertyForm):
             unit.setFixedWidth(80)
             unit.textEdited.connect(lambda _: self.edited.emit(spec.name))
             line.addWidget(unit)
-        hint = self.hints[spec.name] = _Hint()
-        label = _plain(spec.label)
+        hint = self.hints[spec.name] = Hint()
+        label = plain_label(spec.label)
         label.setWordWrap(False)
         label.setBuddy(field)
         self._grid.addWidget(label, row, 0)
@@ -233,8 +200,8 @@ class BlockDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setWidget(self.form)
-        self.message = _plain("\n".join(problems))
-        _set_color(self.message, problem=True)
+        self.message = plain_label("\n".join(problems))
+        set_color(self.message, problem=True)
 
         buttons = QDialogButtonBox()
         self.apply_button = None
@@ -247,7 +214,7 @@ class BlockDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
-        layout.addWidget(_plain(title))
+        layout.addWidget(plain_label(title))
         layout.addLayout(names)
         layout.addWidget(scroll, 1)
         layout.addWidget(self.message)

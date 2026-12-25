@@ -36,3 +36,14 @@ FIXED_STEP_SOLVERS: Mapping[str, FixedStepSolver] = MappingProxyType({"euler": e
 VARIABLE_STEP_SOLVERS: Mapping[str, type[OdeSolver]] = MappingProxyType(
     {"rk45": RK45, "dop853": DOP853, "radau": Radau}
 )
+
+# 供介面選擇求解器時顯示。
+SOLVER_LABELS: Mapping[str, str] = MappingProxyType(
+    {
+        "euler": "euler：定步長，一階",
+        "rk4": "rk4：定步長，四階",
+        "rk45": "rk45：變步長，五階",
+        "dop853": "dop853：變步長，八階，適合很小的容許誤差",
+        "radau": "radau：變步長，隱式五階，適合剛性系統",
+    }
+)

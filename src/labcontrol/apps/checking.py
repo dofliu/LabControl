@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model, Severity
 from labcontrol.core.modelfile import SimulationSettings, dump_model, parse_model
-from labcontrol.engine.compiler import CompileError, compile_model
-from labcontrol.engine.simulation import Simulation
+from labcontrol.core.spec import exact_seconds
+from labcontrol.engine.compiler import CompileError, Plan, compile_model
+from labcontrol.engine.simulation import Simulation, check_options, check_periods, count_steps
 
 
 @dataclass(frozen=True)
@@ -42,9 +43,7 @@ def examine(model: Model, settings: SimulationSettings) -> tuple[Notice, ...]:
     自訂程式碼視為已經同意，才能繼續檢查其他問題；是否需要同意由 ``Model.pending_code`` 判斷。
     同意只發生在另外建立的模型，檢查與編譯都不會執行程式碼，``model`` 的同意狀態不變。
     """
-    if model.pending_code:
-        model = parse_model(dump_model(model, settings), model.registry).model
-        model.approve_code(model.pending_code)
+    model = _with_consent(model)
     result = model.check()
     notices = [Notice(p.severity, visible(str(p.error))) for p in result.problems]
     if result.ok:
@@ -57,6 +56,37 @@ def examine(model: Model, settings: SimulationSettings) -> tuple[Notice, ...]:
         except LabControlError as error:
             notices.append(Notice(Severity.ERROR, visible(str(error))))
     return tuple(notices)
+
+
+def _with_consent(model: Model) -> Model:
+    """有自訂程式碼時，回傳另外建立且已經同意的模型；只能用來檢查，不可執行。"""
+    if model.pending_code:
+        model = parse_model(dump_model(model), model.registry).model
+        model.approve_code(model.pending_code)
+    return model
+
+
+def plan_to_check(model: Model) -> Plan | None:
+    """供 ``check_settings`` 使用的計畫；模型有錯誤時為 None。不可用來執行。"""
+    try:
+        return compile_model(_with_consent(model))
+    except LabControlError:
+        return None
+
+
+def check_settings(settings: SimulationSettings) -> int:
+    """檢查和模型無關的模擬設定，回傳步數；不合規定時丟出錯誤。"""
+    step = check_options(settings.step, settings.solver, settings.rtol, settings.atol)
+    return count_steps(settings.stop_time, step)
+
+
+def sampling_problem(plan: Plan, settings: SimulationSettings) -> LabControlError | None:
+    """已通過 ``check_settings`` 的步長不能整除模組的取樣時間時，回傳原因。"""
+    try:
+        check_periods(plan, exact_seconds(settings.step))
+    except LabControlError as error:
+        return error
+    return None
 
 
 def code_listing(model: Model) -> str:

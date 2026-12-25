@@ -39,7 +39,7 @@ def value_text(value: Any) -> str:
 def parse_number(text: str, label: str) -> float:
     """使用者輸入的數值；接受全形數字。"""
     try:
-        return float(_normal(text))
+        return float(normalized(text))
     except ValueError:
         raise ParameterError(
             f"「{label}」的值「{text}」不是數值", fix="輸入數值，例如 1.5 或 2e-3"
@@ -55,7 +55,7 @@ def parse_array(text: str, label: str, ndim: tuple[int, ...] = (0, 1, 2)) -> Any
     def wrong(reason: str) -> ParameterError:
         return ParameterError(f"「{label}」的值{reason}", fix=_ARRAY_FIX)
 
-    source = _normal(text).replace("、", ",")
+    source = normalized(text).replace("、", ",")
     if not source:
         raise wrong("是空白的")
     bracketed = source.startswith("[")
@@ -91,7 +91,8 @@ def _element(text: str, label: str) -> int | float:
     return int(text) if _INTEGER.fullmatch(text) else value
 
 
-def _normal(text: str) -> str:
+def normalized(text: str) -> str:
+    """全形字元換成半形，並去除前後的空白。"""
     return unicodedata.normalize("NFKC", text).strip().replace("−", "-")
 
 
@@ -103,7 +104,7 @@ def parse_param(spec: ParamSpec, text: str, unit: str = "") -> Any:
         value = parse_number(text, spec.label)
         # 整數參數只接受整數型別；數值參數保留使用者寫的整數，存檔才不會多出小數點。
         whole = value.is_integer() and spec.kind is ParamKind.INTEGER
-        if whole or _INTEGER.fullmatch(_normal(text)):
+        if whole or _INTEGER.fullmatch(normalized(text)):
             value = int(value)
     else:
         return text
