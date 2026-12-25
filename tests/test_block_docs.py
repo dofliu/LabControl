@@ -42,6 +42,9 @@ def test_every_builtin_block_is_documented_and_listed():
     listed = re.findall(r"^\| \S+ \| \[([^]]+)\]\(blocks/(\S+)\) \| 完成 \|",
                         (ROOT / "MODULES.md").read_text("utf-8"), re.M)  # fmt: skip
     assert listed == [(b.spec.label, name) for name, blocks in DOCS.items() for b in blocks]
+    structure = re.findall(r"^\| \[([^]]+)\]\(blocks/subsystem\.md\) \| 完成 \|",
+                           (ROOT / "MODULES.md").read_text("utf-8"), re.M)  # fmt: skip
+    assert structure == [b.spec.label for b in STRUCTURE.values()]
 
 
 @pytest.mark.parametrize("name", PAGES)

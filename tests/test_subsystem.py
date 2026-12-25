@@ -14,6 +14,7 @@ from labcontrol.apps.adjustments import adjustments, restore, unchanged
 from labcontrol.apps.binding import ParamBinding
 from labcontrol.apps.checking import code_listing, examine
 from labcontrol.apps.clipboard import copy_blocks, read_blocks
+from labcontrol.apps.diagram import place_missing
 from labcontrol.apps.history import ModelHistory
 from labcontrol.apps.layout import Rect
 from labcontrol.apps.panelfile import SavedItem, bound_names, renamed
@@ -378,6 +379,7 @@ def test_copy_and_paste_keep_the_inner_model():
     text = copy_blocks(model, ["b2", "b3"])
     part = read_blocks(text, model)
     ids = model.insert(part)
+    place_missing(model)  # 貼上的內層已經自動排列
     for old, new in ids.items():
         a, b = model.node(old), model.node(new)
         assert dump_model(a.inner) == dump_model(b.inner)

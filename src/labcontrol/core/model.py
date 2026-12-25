@@ -151,6 +151,7 @@ class ModelState:
     """某一時刻的模型內容，供復原使用。只能交還給產生它的 ``Model``。
 
     ``Node`` 建立後只有名稱會改變，因此引用原本的物件並另外記下名稱，不必複製。
+    子系統的內層放回時會換成新的 ``Node``，因此比較它的內容，才分得出內層只是移動位置。
     """
 
     nodes: tuple[Node, ...]
@@ -160,15 +161,34 @@ class ModelState:
     last_id: int
 
     def same_content(self, other: ModelState) -> bool:
-        """位置以外的內容是否相同。順序也算，因為會影響存檔的文字。"""
-        return (
-            [id(node) for node in self.nodes] == [id(node) for node in other.nodes]
-            and self.names == other.names
-            and self.links == other.links
-        )
+        """位置以外的內容是否相同，包含各層子系統。順序也算，因為會影響存檔的文字。"""
+        return self._same(other, placed=False)
 
     def same_as(self, other: ModelState) -> bool:
-        return self.same_content(other) and self.positions == other.positions
+        return self._same(other, placed=True)
+
+    def _same(self, other: ModelState, *, placed: bool) -> bool:
+        return (
+            len(self.nodes) == len(other.nodes)
+            and self.names == other.names
+            and self.links == other.links
+            and (not placed or self.positions == other.positions)
+            and all(
+                _same_node(a, b, placed=placed)
+                for a, b in zip(self.nodes, other.nodes, strict=True)
+            )
+        )
+
+
+def _same_node(a: Node, b: Node, *, placed: bool) -> bool:
+    """名稱以外的內容是否相同；子系統逐層比較，其他模組只看是不是同一次建立的。"""
+    if a is b:
+        return True
+    if a.id != b.id or a.type_id != b.type_id:
+        return False
+    if a.inner is None or b.inner is None:
+        return a.params is b.params  # 複本共用同一份參數；修改參數時一定會換成新的
+    return a.inner is b.inner or a.inner.state()._same(b.inner.state(), placed=placed)
 
 
 class Model:
@@ -239,6 +259,18 @@ class Model:
         return self._last_id
 
     @property
+    def spent_id(self) -> int:
+        """曾經使用過的最大編號，包含已復原的加入；新的模組由下一號開始。"""
+        return self._spent_id
+
+    def reserve_ids(self, number: int) -> None:
+        """不再使用 ``number`` 以前的編號。
+
+        由復原紀錄取回的內層不知道後來用過哪些編號；重複使用會使面板的綁定改指新的模組。
+        """
+        self._spent_id = max(self._spent_id, number)
+
+    @property
     def nodes(self) -> tuple[Node, ...]:
         """依加入順序列出。"""
         return tuple(self._nodes.values())
@@ -290,7 +322,7 @@ class Model:
         self, type_id: str, name: str | None = None, params: Mapping[str, Any] | None = None
     ) -> str:
         """加入模組並回傳識別碼。省略 ``name`` 時依顯示名稱自動命名。"""
-        cls = _block_type(self._registry, type_id)
+        cls = block_type(self._registry, type_id)
         inner = Model(self._registry) if cls is Subsystem else None
         return self._add(cls, name, params or {}, inner)
 
@@ -424,7 +456,7 @@ class Model:
         if node.problem is None:
             return type(node.block)
         try:
-            cls = _block_type(self._registry, node.type_id)
+            cls = block_type(self._registry, node.type_id)
         except LabControlError:
             raise node.problem from None
         if cls.spec.version != node.version:
@@ -569,12 +601,7 @@ class Model:
             if node.problem is not None:
                 report(path, node.problem)
             if isinstance(node.block, (Inport, Outport)) and SEPARATOR not in path:
-                error = ModelError(
-                    f"「{node.block.spec.label}」只能放在子系統內",
-                    fix="移到子系統內；最外層改接訊號源或輸出模組",
-                    block=node.name,
-                )
-                report(path, error)
+                report(path, misplaced_port(node.block.spec.label, node.name))
         for path in self.pending_code:
             error = ModelError(
                 "含有自訂程式碼，尚未同意執行",
@@ -654,12 +681,24 @@ class Model:
         return name
 
 
+def misplaced_port(label: str, name: str | None = None) -> ModelError:
+    return ModelError(
+        f"「{label}」只能放在子系統內",
+        fix="移到子系統內；最外層改接訊號源或輸出模組",
+        block=name,
+    )
+
+
 def check_depth(depth: int) -> None:
     if depth > MAX_DEPTH:
         raise ModelError(f"子系統超過 {MAX_DEPTH} 層", fix="減少層數，把部分子系統改放在同一層")
 
 
-def _block_type(registry: BlockRegistry, type_id: str) -> type[Block]:
+def has_block_type(registry: BlockRegistry, type_id: str) -> bool:
+    return type_id in STRUCTURE or type_id in registry
+
+
+def block_type(registry: BlockRegistry, type_id: str) -> type[Block]:
     """子系統的三種模組是模型的結構，不在模組庫中。"""
     return STRUCTURE.get(type_id) or registry.get(type_id)
 
@@ -848,7 +887,7 @@ def _crashed(found: Exception, name: str) -> ModelError:
 
 def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node:
     try:
-        cls = _block_type(registry, saved.type_id)
+        cls = block_type(registry, saved.type_id)
         params, version = saved.params, cls.spec.version
         if saved.version > version:
             raise ModelError(

@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -71,15 +72,28 @@ from labcontrol.apps.diagram import (
     port_offset,
 )
 from labcontrol.apps.history import ModelHistory
+from labcontrol.apps.levels import Levels, can_enter, group
 from labcontrol.apps.routing import junctions, on_path, route_links
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, visible
-from labcontrol.core.model import POSITION_LIMIT, Connection, Model, Node, Point, PortRef
+from labcontrol.core.hierarchy import NAME_SEPARATOR, SEPARATOR, Inport, Outport, Subsystem
+from labcontrol.core.model import (
+    POSITION_LIMIT,
+    Connection,
+    Model,
+    Node,
+    Point,
+    PortRef,
+    block_type,
+    has_block_type,
+    misplaced_port,
+)
 from labcontrol.core.modelfile import SimulationSettings
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import PortSpec
 from labcontrol.gui.block_dialog import BlockDialog
 from labcontrol.gui.display_base import sized_font, themed_color
+from labcontrol.gui.labels import plain_label
 from labcontrol.gui.palette import BLOCK_MIME, BlockPalette
 from labcontrol.gui.simulation_dialog import SimulationDialog
 
@@ -101,8 +115,8 @@ _PORT_PIXELS, _PORT_SIDE_PIXELS = 8, 6  # 在畫面上的最小範圍：往外�
 _NOTICE_MARGIN = 8
 _NOTICE_MS = 6000  # 不能連接或貼上的說明保留的時間
 _HINT = (
-    "由埠或連線拖曳到另一個埠可連接，拖曳方塊可移動，雙擊可修改參數，選取後按 Delete 刪除；在空白處拖曳可框選，"
-    "按住 Ctrl 點選可複選，按右鍵可複製與貼上；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
+    "由埠或連線拖曳到另一個埠可連接，拖曳方塊可移動，雙擊可修改參數或進入子系統，選取後按 Delete 刪除；在空白處拖曳可框選，"
+    "按住 Ctrl 點選可複選，按右鍵可複製、貼上與建立子系統；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
 )
 
 _UNDO_KEYS = {  # 和操作面板使用相同的按鍵
@@ -180,11 +194,19 @@ class BlockItem(QGraphicsItem):
         detailed = zoom >= _DETAIL_ZOOM
         left = self._draw_ports(painter, palette, self._block.input_ports, False, detailed)
         right = self._draw_ports(painter, palette, self._block.output_ports, True, detailed)
+        if isinstance(self._block, Subsystem):  # 雙框表示可以進入
+            painter.setPen(QPen(_blend(palette, 0.4), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(self.body.adjusted(3, 3, -3, -3), 2, 2)
         painter.setPen(text)
         if detailed:
             painter.setFont(sized_font(QApplication.font(), _LABEL_SIZE))
-            flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWrapAnywhere
-            painter.drawText(self.body.adjusted(left + 4, 2, -right - 4, -2), flags, self._title)
+            area = self.body.adjusted(left + 4, 2, -right - 4, -2)
+            needed = painter.fontMetrics().horizontalAdvance(self._title)
+            # 子系統的埠名稱比「子系統」三個字重要；放不下時省略，由雙框與下方的名稱辨識。
+            if area.width() >= needed or not isinstance(self._block, Subsystem):
+                flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWrapAnywhere
+                painter.drawText(area, flags, self._title)
         if zoom >= _NAME_ZOOM:
             size = min(max(_LABEL_SIZE, _NAME_PIXELS / zoom), _MAX_NAME_SIZE)
             painter.setFont(sized_font(QApplication.font(), size))
@@ -316,18 +338,22 @@ class LinkItem(QGraphicsItem):
 
 
 class DiagramScene(QGraphicsScene):
-    """方塊圖的內容。移動完成時才寫入模型，拖曳途中可以取消。"""
+    """方塊圖的內容。移動完成時才寫入模型，拖曳途中可以取消。
+
+    ``root`` 是整個模型，``model`` 是目前顯示的一層；在子系統內時是複本，編輯後放回 ``root``。
+    """
 
     settings_changed = Signal(object)  # 新的模擬設定；在下面兩個訊號之前發出
     changed = Signal()  # 模組、參數、連線或模擬設定改變；只移動位置時不發出
     history_changed = Signal()  # 能否復原或重做可能已改變
+    level_changed = Signal()  # 換到另一層，或目前這一層的名稱可能已改變
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         # 固定且夠大的範圍：由內容決定時，拖曳模組會讓畫面跟著跳動。
         limit = POSITION_LIMIT + 100_000
         self.setSceneRect(-limit, -limit, 2 * limit, 2 * limit)
-        self.model: Model | None = None
+        self.levels: Levels | None = None
         self.history: ModelHistory | None = None
         self.blocks: dict[str, BlockItem] = {}
         self.links: list[LinkItem] = []
@@ -335,12 +361,51 @@ class DiagramScene(QGraphicsScene):
         self._starts: dict[str, Point] = {}  # 移動前的位置；空的表示沒有在移動
 
     def set_model(self, model: Model | None, settings: SimulationSettings | None = None) -> None:
-        self.model, self.history = model, None
+        self.levels = self.history = None
         if model is not None:
             place_missing(model)  # 自動排列不是使用者的操作，不能復原
-            self.history = ModelHistory(model, settings)
+            self.levels, self.history = Levels(model), ModelHistory(model, settings)
         self._rebuild()
+        self.level_changed.emit()
         self.history_changed.emit()
+
+    @property
+    def model(self) -> Model | None:
+        """目前顯示的一層；最上層時是整個模型。"""
+        return None if self.levels is None else self.levels.model
+
+    @property
+    def root(self) -> Model | None:
+        return None if self.levels is None else self.levels.root
+
+    @property
+    def path(self) -> tuple[str, ...]:
+        """目前這一層的路徑，最上層是空的。"""
+        return () if self.levels is None else self.levels.path
+
+    # --- 各層子系統 ---
+
+    def open_level(self, path: tuple[str, ...]) -> None:
+        """換到 ``path`` 這一層；返回外層時，選取剛才離開的子系統。"""
+        self.cancel()
+        old = self.path
+        if path == old:
+            return
+        self.levels.open(path)
+        self._rebuild()
+        if old[: len(path)] == path and old[len(path)] in self.blocks:
+            self.blocks[old[len(path)]].setSelected(True)
+        self.level_changed.emit()
+
+    def group_selection(self) -> None:
+        """把選取的模組收成子系統並選取它；不能收成子系統時丟出錯誤，模型不變。"""
+        self.cancel()
+        count = len(self.selection)
+        system = group(self.model, self.selection)
+        self._commit(f"把 {count} 個模組收成子系統")
+        self._rebuild()
+        self.blocks[system].setSelected(True)
+        self.changed.emit()
 
     def _rebuild(self) -> None:
         """依模型重新建立所有的圖形；依加入順序，重疊時的上下才和模型一致。"""
@@ -355,22 +420,40 @@ class DiagramScene(QGraphicsScene):
 
     # --- 復原 ---
 
-    def _record(self, label: str, *, merge: bool = False) -> None:
-        if self.history.record(label, merge=merge):
+    def _commit(self, label: str, *, merge: bool = False) -> None:
+        """把目前這一層放回整個模型並記為一步；超過層數的上限時放棄這次編輯並丟出錯誤。"""
+        try:
+            self.levels.commit()
+        except LabControlError:
+            self.levels.open(self.path)
+            self._rebuild()
+            raise
+        self._record(label, merge=merge, level=self.path)
+
+    def _record(
+        self, label: str, *, merge: bool = False, level: tuple[str, ...] | None = None
+    ) -> None:
+        if self.history.record(label, merge=merge, level=level):
             self.history_changed.emit()
 
     def go(self, offset: int) -> list[str] | None:
         """復原（-1）或重做（1）一步，並選取因此出現、改變、移動或重新連接的部分。
 
+        先換到進行這項操作的那一層，才看得到改變。
         回傳這些部分所在的模組；拖曳途中或沒有可以進行的步驟時回傳 None。
         """
         if self.history is None or self._starts:
             return None
-        before = {node.id: self._look(node) for node in self.model.nodes}
+        level = self.history.level(offset)
+        if level is not None:
+            self.open_level(level)
+        old = self.model  # 保留到比較完，物件的識別碼才不會被重複使用
+        before = {node.id: self._look(node) for node in old.nodes}
         links = {item.link for item in self.links}
         rewired, settings = self.history.rewires(offset), self.history.settings
         if not self.history.go(offset):
             return None
+        self.levels.open(self.path)
         chosen = [n.id for n in self.model.nodes if before.get(n.id) != self._look(n)]
         if rewired:
             self._rebuild()
@@ -386,6 +469,7 @@ class DiagramScene(QGraphicsScene):
                 chosen += [ref.block_id for ref in item.link if ref.block_id not in chosen]
         if self.history.settings != settings:
             self.settings_changed.emit(self.history.settings)
+        self.level_changed.emit()
         if rewired:
             self.changed.emit()
         self.history_changed.emit()
@@ -402,8 +486,8 @@ class DiagramScene(QGraphicsScene):
         self.changed.emit()
 
     def _look(self, node: Node) -> tuple[int, str, Point | None]:
-        """用來判斷模組是否改變；修改參數時模型會換成新的 ``Node``。"""
-        return id(node), node.name, self.model.position(node.id)
+        """用來判斷模組是否改變。各層的 ``Node`` 是複本，每次不同；參數沒有改變時共用同一份。"""
+        return id(node.params), node.name, self.model.position(node.id)
 
     def configure(self, block_id: str, name: str, params: Mapping[str, Any]) -> None:
         """修改名稱與參數；不合規格時丟出錯誤，模型與畫面都不變。"""
@@ -415,7 +499,7 @@ class DiagramScene(QGraphicsScene):
         now = self.model.node(block_id)
         self._rebuild()  # 埠的數量、方塊的高度與連線是否有效都可能改變
         self.blocks[block_id].setSelected(True)
-        self._record(f"改名「{old}」為「{now.name}」" if now is node else f"修改「{now.name}」")
+        self._commit(f"改名「{old}」為「{now.name}」" if now is node else f"修改「{now.name}」")
         self.changed.emit()
 
     def _update_links(self) -> None:
@@ -480,6 +564,9 @@ class DiagramScene(QGraphicsScene):
         無法建立時丟出錯誤，模型與畫面都不變。
         """
         self.cancel()
+        cls = block_type(self.model.registry, type_id)
+        if not self.path and cls in (Inport, Outport):
+            raise misplaced_port(cls.spec.label)
         block_id = self.model.add(type_id)
         node = self.model.node(block_id)
         point = dropped(node.block, center.x(), center.y())
@@ -489,7 +576,7 @@ class DiagramScene(QGraphicsScene):
         item = self._show_block(node)
         self.clearSelection()
         item.setSelected(True)
-        self._record(f"加入「{node.name}」")
+        self._commit(f"加入「{node.name}」")
         self.changed.emit()
         return item
 
@@ -498,7 +585,7 @@ class DiagramScene(QGraphicsScene):
         self.model.connect(source, target)
         self._update_links()
         names = [self.model.node(ref.block_id).name for ref in (source, target)]
-        self._record(f"連接「{names[0]}」到「{names[1]}」")
+        self._commit(f"連接「{names[0]}」到「{names[1]}」")
         self.changed.emit()
 
     def insert(self, part: Model) -> list[str]:
@@ -509,7 +596,7 @@ class DiagramScene(QGraphicsScene):
         for block_id in added:
             self._show_block(self.model.node(block_id)).setSelected(True)
         self._update_links()
-        self._record(f"貼上 {len(added)} 個模組")
+        self._commit(f"貼上 {len(added)} 個模組")
         self.changed.emit()
         return added
 
@@ -534,7 +621,7 @@ class DiagramScene(QGraphicsScene):
         self._update_links()
         count -= len(self.links)  # 包含隨著模組一起刪除的連線
         parts = [f"{len(blocks)} 個模組"] * bool(blocks) + [f"{count} 條連線"] * bool(count)
-        self._record(f"{verb} {'與 '.join(parts)}")
+        self._commit(f"{verb} {'與 '.join(parts)}")
         self.changed.emit()
         return True
 
@@ -634,7 +721,7 @@ class DiagramScene(QGraphicsScene):
             shown = {i: self.blocks[i].pos() for i in self._starts}
             self.model.place({i: (int(p.x()), int(p.y())) for i, p in shown.items()})
             self._route()
-            self._record(_moved_label(self._starts))
+            self._commit(_moved_label(self._starts))
         self._pressed, self._starts = None, {}
         return used
 
@@ -655,7 +742,7 @@ class DiagramScene(QGraphicsScene):
         positions = moved(starts, chosen[0], dx, dy)
         self.model.place(positions)
         self._show_at(positions, final=True)
-        self._record(_moved_label(chosen), merge=repeated)
+        self._commit(_moved_label(chosen), merge=repeated)
 
 
 def _area(part: Model) -> QRectF:
@@ -689,7 +776,7 @@ class DiagramCanvas(QGraphicsView):
     """可以平移與縮放的畫布。"""
 
     zoom_changed = Signal()
-    edit_requested = Signal(str)  # 要修改的模組
+    edit_requested = Signal(str)  # 要修改的模組的路徑
     failed = Signal(str, object)  # 標題與錯誤
 
     def __init__(self) -> None:
@@ -698,6 +785,8 @@ class DiagramCanvas(QGraphicsView):
         self._ghost: tuple[QPointF, Block] | None = None  # 拖曳中的模組與它的中心
         self.diagram = DiagramScene(self)
         self.setScene(self.diagram)
+        self.diagram.level_changed.connect(self._show_level)
+        self._level: tuple[str, ...] = ()
         self.setAccessibleName("方塊圖")
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
@@ -799,7 +888,7 @@ class DiagramCanvas(QGraphicsView):
         if not self.editable or model is None or not event.mimeData().hasFormat(BLOCK_MIME):
             return None
         type_id = bytes(event.mimeData().data(BLOCK_MIME).data()).decode(errors="replace")
-        return type_id if type_id in model.registry else None
+        return type_id if has_block_type(model.registry, type_id) else None
 
     def _set_ghost(self, ghost: tuple[QPointF, Block] | None) -> None:
         self._ghost = ghost
@@ -810,7 +899,7 @@ class DiagramCanvas(QGraphicsView):
         if type_id is None:
             event.ignore()
             return
-        cls = self.diagram.model.registry.get(type_id)
+        cls = block_type(self.diagram.model.registry, type_id)
         try:
             self._set_ghost((self.mapToScene(event.position().toPoint()), cls(cls.spec.label)))
         except Exception:  # 外掛的模組無法建立；放下時才說明原因
@@ -1062,10 +1151,55 @@ class DiagramCanvas(QGraphicsView):
                 center_at(part, shown.center().x(), shown.center().y())
             avoid(part, self.diagram.model)
         area = _area(part)
-        self.diagram.insert(part)
+        try:
+            self.diagram.insert(part)
+        except LabControlError as error:  # 子系統超過層數的上限
+            self.failed.emit("無法貼上", error)
+            return
         self._fitted = False
         if not shown.contains(area):
             self.ensureVisible(area, _MARGIN, _MARGIN)
+
+    # --- 子系統 ---
+
+    def _show_level(self) -> None:
+        """換到另一層時顯示全部的模組；同一層的畫面不變。"""
+        if self.diagram.path != self._level:
+            self._level = self.diagram.path
+            self.fit()
+
+    def _open_level(self, path: tuple[str, ...]) -> None:
+        if not self._dragging:
+            self._cancel_wire()
+            self.diagram.open_level(path)
+
+    def can_enter(self) -> bool:
+        """只選取了一個可以進入的子系統。"""
+        chosen = self.diagram.selection
+        return len(chosen) == 1 and can_enter(self.diagram.model, chosen[0])
+
+    def enter(self) -> None:
+        """進入選取的子系統；執行中也可以。"""
+        if self.can_enter():
+            self._open_level((*self.diagram.path, *self.diagram.selection))
+
+    def leave(self) -> None:
+        """返回外面一層。"""
+        if self.diagram.path:
+            self._open_level(self.diagram.path[:-1])
+
+    def group(self) -> None:
+        """把選取的模組收成子系統。"""
+        if self.diagram.model is None or self._dragging or not self._changeable("建立子系統"):
+            return
+        self._cancel_wire()
+        if not self.diagram.selection:
+            self._tell_briefly("先選取要收成子系統的模組")
+            return
+        try:
+            self.diagram.group_selection()
+        except LabControlError as error:
+            self.failed.emit("無法建立子系統", error)
 
     def _changeable(self, what: str) -> bool:
         if not self.editable:
@@ -1086,6 +1220,9 @@ class DiagramCanvas(QGraphicsView):
             ("複製\tCtrl+C", bool(chosen), self.copy),
             ("貼上\tCtrl+V", self.editable and pasteable, lambda: self.paste(at)),
             ("刪除\tDelete", self.editable and (bool(chosen) or links), self._delete),
+            ("進入子系統\tCtrl+Enter", self.can_enter(), self.enter),
+            ("返回上一層\tAlt+↑", bool(diagram.path), self.leave),
+            ("建立子系統\tCtrl+G", self.editable and bool(chosen), self.group),
         ):
             action = menu.addAction(text)
             action.setEnabled(enabled)
@@ -1122,7 +1259,7 @@ class DiagramCanvas(QGraphicsView):
         chosen = self.diagram.selection
         if len(chosen) == 1 and self._wire is None and not self.diagram.moving:
             self._cancel_wire()  # 收起先前的說明
-            self.edit_requested.emit(chosen[0])
+            self.edit_requested.emit(self.diagram.levels.full_id(chosen[0]))
 
     def can_go(self, offset: int) -> bool:
         """能否復原（-1）或重做（1）。執行中只能復原與重做移動。"""
@@ -1219,7 +1356,10 @@ class DiagramCanvas(QGraphicsView):
             return
         self.diagram.clearSelection()
         self.diagram.blocks[block_id].setSelected(True)
-        self.request_edit()
+        if self.can_enter():
+            self.enter()
+        else:
+            self.request_edit()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._pan is None:
@@ -1249,7 +1389,10 @@ class DiagramCanvas(QGraphicsView):
             self._stop_pan()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        plain = not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        plain = not modifiers
+        ctrl = modifiers == Qt.KeyboardModifier.ControlModifier
+        enter = event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
         undo = _UNDO_KEYS.get((event.key(), event.modifiers()))
         if undo is not None:
             self._go(undo)
@@ -1270,8 +1413,17 @@ class DiagramCanvas(QGraphicsView):
         elif plain and event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             if self._wire is None:  # 拖曳途中不處理，和方向鍵相同
                 self._delete()
-        elif plain and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        elif plain and enter:
             self.request_edit()
+        elif ctrl and enter:
+            if not event.isAutoRepeat():
+                self.enter()
+        elif modifiers == Qt.KeyboardModifier.AltModifier and event.key() == Qt.Key.Key_Up:
+            if not event.isAutoRepeat():  # 按住不放時只返回一層
+                self.leave()
+        elif ctrl and event.key() == Qt.Key.Key_G:
+            if not event.isAutoRepeat():
+                self.group()
         elif plain and event.key() in _ARROWS:
             if self._wire is None:
                 self._nudge(*_ARROWS[event.key()], repeated=event.isAutoRepeat())
@@ -1317,7 +1469,7 @@ class DiagramView(QWidget):
     settings_changed = Signal(object)  # 新的模擬設定；在 ``edited`` 與 ``touched`` 之前發出
     edited = Signal()  # 模型的內容或模擬設定改變；只移動位置時不發出
     touched = Signal()  # 內容或位置改變，是否需要存檔可能不同
-    edit_requested = Signal(str)  # 要修改的模組；由主視窗呼叫 ``edit_block``
+    edit_requested = Signal(str)  # 要修改的模組的路徑；由主視窗呼叫 ``edit_block``
     failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
 
     def __init__(self, registry: BlockRegistry, parent: QWidget | None = None) -> None:
@@ -1343,7 +1495,27 @@ class DiagramView(QWidget):
         self.undo_button.clicked.connect(self.canvas.undo)
         self.redo_button = QPushButton("重做")
         self.redo_button.clicked.connect(self.canvas.redo)
-        for button in (self.modify_button, self.undo_button, self.redo_button):
+        self.leave_button = QPushButton("返回上一層")
+        self.leave_button.setToolTip("回到外面一層（Alt+↑）")
+        self.leave_button.clicked.connect(self.canvas.leave)
+        self.enter_button = QPushButton("進入子系統")
+        self.enter_button.setToolTip("顯示選取的子系統的內容（雙擊或按 Ctrl+Enter）")
+        self.enter_button.clicked.connect(self.canvas.enter)
+        self.group_button = QPushButton("建立子系統")
+        self.group_button.setToolTip("把選取的模組收成一個子系統（Ctrl+G）")
+        self.group_button.clicked.connect(self.canvas.group)
+        self.level_label = plain_label()
+        # 名稱再長也不撐大視窗；完整的內容在提示中。
+        self.level_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.canvas.diagram.level_changed.connect(self._show_level)
+        for button in (
+            self.modify_button,
+            self.undo_button,
+            self.redo_button,
+            self.leave_button,
+            self.enter_button,
+            self.group_button,
+        ):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # 按下後仍可在畫布上用鍵盤操作
         self.canvas.diagram.history_changed.connect(self._show_history)
         self.fit_button = QPushButton("全部顯示")
@@ -1369,6 +1541,11 @@ class DiagramView(QWidget):
         ):
             bar.addWidget(widget)
         bar.addStretch(1)
+        levels = QHBoxLayout()
+        levels.addWidget(self.leave_button)
+        levels.addWidget(self.level_label, 1)
+        levels.addWidget(self.enter_button)
+        levels.addWidget(self.group_button)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.palette_view)
         self.splitter.addWidget(self.canvas)
@@ -1379,6 +1556,7 @@ class DiagramView(QWidget):
         self.hint.setWordWrap(True)
         layout = QVBoxLayout(self)
         layout.addLayout(bar)
+        layout.addLayout(levels)
         layout.addWidget(self.splitter, 1)
         layout.addWidget(self.hint)
         self._show_hint()
@@ -1386,6 +1564,7 @@ class DiagramView(QWidget):
         self._show_zoom()
         self._show_history()
         self._show_selection()
+        self._show_level()
 
     def set_model(self, model: Model | None, settings: SimulationSettings | None = None) -> None:
         """顯示模型；還沒有位置的模組會自動排列。``settings`` 只用於復原，不顯示在方塊圖上。"""
@@ -1397,6 +1576,7 @@ class DiagramView(QWidget):
             self.canvas.editable = editable
             self._show_hint()
             self._show_history()
+            self._show_selection()
 
     def edit_simulation(self) -> None:
         """開啟模擬設定；執行中不可修改。"""
@@ -1405,16 +1585,18 @@ class DiagramView(QWidget):
             return
         dialog = SimulationDialog(
             diagram.history.settings,
-            plan_to_check(diagram.model),
+            plan_to_check(diagram.root),
             diagram.configure_simulation,
             self,
         )
         dialog.exec()
         dialog.deleteLater()
 
-    def edit_block(self, block_id: str, adjusted: Mapping[str, Any]) -> None:
+    def edit_block(self, path: str, adjusted: Mapping[str, Any]) -> None:
         """開啟模組的屬性；執行中只能檢視。``adjusted`` 是操作面板目前調整成的值。"""
         diagram = self.canvas.diagram
+        *level, block_id = path.split(SEPARATOR)
+        diagram.open_level(tuple(level))
 
         def apply(name: str, params: Mapping[str, Any]) -> None:
             diagram.configure(block_id, name, params)
@@ -1430,7 +1612,18 @@ class DiagramView(QWidget):
         dialog.deleteLater()
 
     def _show_selection(self) -> None:
-        self.modify_button.setEnabled(len(self.canvas.diagram.selection) == 1)
+        count = len(self.canvas.diagram.selection)
+        self.modify_button.setEnabled(count == 1)
+        self.enter_button.setEnabled(self.canvas.can_enter())
+        self.group_button.setEnabled(self.canvas.editable and count > 0)
+
+    def _show_level(self) -> None:
+        levels = self.canvas.diagram.levels
+        names = [] if levels is None else levels.names
+        text = visible(NAME_SEPARATOR.join(["最上層", *names]))
+        self.level_label.setText(f"位置：{text}")
+        self.level_label.setToolTip(f"<span>{html.escape(text)}</span>")
+        self.leave_button.setEnabled(bool(names))
 
     def _show_history(self) -> None:
         history = self.canvas.diagram.history

@@ -8,11 +8,13 @@ from labcontrol.apps.catalog import Entry, catalog, matches, search
 from labcontrol.apps.diagram import GAP_X, GAP_Y, GRID, WIDTH, block_height, dropped, free_spot
 from labcontrol.blocks.library import BUILTIN_BLOCKS, load_library
 from labcontrol.core.block import Block
+from labcontrol.core.hierarchy import STRUCTURE
 from labcontrol.core.model import POSITION_LIMIT, Model, ModelError, Point
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import BlockSpec
 
 LIBRARY = load_library()
+LISTED = (*BUILTIN_BLOCKS, *STRUCTURE.values())  # 子系統的模組不在模組庫中，另外列在最後
 ENTRIES = [entry for entries in catalog(LIBRARY).values() for entry in entries]
 
 
@@ -22,11 +24,11 @@ def labels(query):
 
 def test_catalog_lists_every_block_once_in_library_order():
     groups = catalog(LIBRARY)
-    assert list(groups) == list(dict.fromkeys(b.spec.category for b in BUILTIN_BLOCKS))
-    assert {e.type_id for e in ENTRIES} == {b.spec.type_id for b in BUILTIN_BLOCKS}
-    assert len(ENTRIES) == len(BUILTIN_BLOCKS)
+    assert list(groups) == list(dict.fromkeys(b.spec.category for b in LISTED))
+    assert {e.type_id for e in ENTRIES} == {b.spec.type_id for b in LISTED}
+    assert len(ENTRIES) == len(LISTED)
     for category, entries in groups.items():
-        expected = [b.spec.type_id for b in BUILTIN_BLOCKS if b.spec.category == category]
+        expected = [b.spec.type_id for b in LISTED if b.spec.category == category]
         assert [e.type_id for e in entries] == expected
 
 
@@ -59,7 +61,7 @@ def test_every_word_must_match():
     assert set(labels("離散 轉移")) < set(labels("轉移"))
 
 
-@pytest.mark.parametrize("block", BUILTIN_BLOCKS, ids=lambda b: b.spec.type_id)
+@pytest.mark.parametrize("block", LISTED, ids=lambda b: b.spec.type_id)
 def test_every_listed_block_can_be_added_with_defaults(block):
     model = Model(LIBRARY)
     node = model.node(model.add(block.spec.type_id))

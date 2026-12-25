@@ -160,10 +160,18 @@ def free_shift(model: Model, placed: Iterable[tuple[Block, Point]]) -> int:
 
 
 def place_missing(model: Model) -> bool:
-    """替還沒有位置的模組排列位置；全部都有位置時不改變並回傳 False。"""
+    """替各層還沒有位置的模組排列位置；全部都有位置時不改變並回傳 False。"""
+    changed = False
+    for node in model.nodes:
+        if node.inner is None or node.problem is not None:
+            continue
+        inner = model.inner(node.id)
+        if place_missing(inner):
+            model.set_inner(node.id, inner)
+            changed = True
     missing = [node.id for node in model.nodes if model.position(node.id) is None]
     model.place(arrange(model, missing))
-    return bool(missing)
+    return changed or bool(missing)
 
 
 def _groups(nodes: Sequence[str], edges: Sequence[_Edge]) -> list[list[str]]:

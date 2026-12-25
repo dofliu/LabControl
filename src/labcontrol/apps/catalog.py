@@ -6,6 +6,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from labcontrol.core.hierarchy import STRUCTURE
 from labcontrol.core.registry import BUILTIN, BlockRegistry
 
 
@@ -26,11 +27,11 @@ class Entry:
 
 
 def catalog(registry: BlockRegistry) -> dict[str, list[Entry]]:
-    """類別 → 模組，都依註冊順序。模組庫只註冊已完成的模組，因此全部列出。"""
+    """類別 → 模組，都依註冊順序，最後是子系統。模組庫只註冊已完成的模組，因此全部列出。"""
     groups: dict[str, list[Entry]] = {}
-    for cls in registry:
+    for cls in (*registry, *STRUCTURE.values()):
         spec = cls.spec
-        source = registry.source(spec.type_id)
+        source = BUILTIN if spec.type_id in STRUCTURE else registry.source(spec.type_id)
         entry = Entry(spec.type_id, spec.label, spec.category, spec.description, source)
         groups.setdefault(spec.category, []).append(entry)
     return groups

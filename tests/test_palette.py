@@ -15,6 +15,7 @@ from labcontrol.apps.binding import ParamBinding
 from labcontrol.blocks.library import load_library
 from labcontrol.core.block import Block
 from labcontrol.core.errors import MissingDependencyError
+from labcontrol.core.hierarchy import STRUCTURE
 from labcontrol.core.model import Model
 from labcontrol.core.modelfile import SimulationSettings, save_model
 from labcontrol.core.registry import PluginProblem
@@ -93,7 +94,7 @@ def item_of(palette, type_id):
 
 
 def test_palette_lists_every_block_and_describes_the_selected_one(palette):
-    assert palette.shown == [cls.spec.type_id for cls in LIBRARY]
+    assert palette.shown == [*(cls.spec.type_id for cls in LIBRARY), *STRUCTURE]
     assert "拖曳" in palette.details.toPlainText()
     palette.tree.setCurrentItem(item_of(palette, GAIN))
     spec = LIBRARY.get(GAIN).spec
@@ -117,7 +118,7 @@ def test_search_filters_selects_the_best_match_and_enter_adds_it(palette, qtbot)
     qtbot.keyClick(palette.search_box, Qt.Key.Key_Return)
     assert added == [GAIN]
     palette.search_box.clear()
-    assert len(palette.shown) == len(LIBRARY)
+    assert len(palette.shown) == len(LIBRARY) + len(STRUCTURE)
     assert not math.isExpanded()  # 恢復搜尋前收起的類別
     assert item_of(palette, CLOCK).parent().isExpanded()
     math.setExpanded(True)

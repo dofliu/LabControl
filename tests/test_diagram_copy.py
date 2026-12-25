@@ -317,10 +317,10 @@ def test_menu_selects_what_is_pointed_at(view, qtbot):
     choose(view, a, b)
     context(view, middle(view, a))  # 已經選取，保留全部
     assert view.canvas.diagram.selection == [a, b]
-    assert names() == ["剪下", "複製", "刪除"]
+    assert names() == ["剪下", "複製", "刪除", "建立子系統"]
     context(view, middle(view, c))
     assert view.canvas.diagram.selection == [c]
-    assert names() == ["修改…", "剪下", "複製", "刪除"]
+    assert names() == ["修改…", "剪下", "複製", "刪除", "建立子系統"]
     ends = port(view, a, "y", output=True), port(view, b, "u")
     context(view, (ends[0] + ends[1]) / 2)
     assert selected(view) == ([], [first])

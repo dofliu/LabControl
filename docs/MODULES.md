@@ -46,13 +46,13 @@
 
 ## 子系統
 
-核心已完成（M3-7，`test_subsystem.py`、`test_subsystem_gui.py`），可用 Python 建立，並可存檔、檢查與執行。方塊圖的操作要到 M3-8，因此還不列在模組面板。
+屬於模型的結構，不在模組庫中註冊，另外列在模組面板的最後。
 
 | 名稱 | 狀態 | 測試 | 實機驗證 | 工作項目 |
 |---|---|---|---|---|
-| [子系統](blocks/subsystem.md) | 開發中：缺方塊圖的操作 | `test_subsystem.py` | 不適用 | M3-7、M3-8 |
-| [子系統輸入](blocks/subsystem.md) | 開發中：缺方塊圖的操作 | `test_subsystem.py` | 不適用 | M3-7、M3-8 |
-| [子系統輸出](blocks/subsystem.md) | 開發中：缺方塊圖的操作 | `test_subsystem.py` | 不適用 | M3-7、M3-8 |
+| [子系統](blocks/subsystem.md) | 完成 | `test_subsystem.py`、`test_levels.py`、`test_subsystem_view.py` | 不適用 | M3-7、M3-8 |
+| [子系統輸入](blocks/subsystem.md) | 完成 | `test_subsystem.py`、`test_levels.py`、`test_subsystem_view.py` | 不適用 | M3-7、M3-8 |
+| [子系統輸出](blocks/subsystem.md) | 完成 | `test_subsystem.py`、`test_levels.py`、`test_subsystem_view.py` | 不適用 | M3-7、M3-8 |
 
 ## 面板元件
 

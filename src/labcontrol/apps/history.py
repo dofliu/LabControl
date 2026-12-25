@@ -14,6 +14,7 @@ class _Step(NamedTuple):
     label: str  # 這一步做了什麼；最早的內容沒有上一步，是空白
     state: ModelState
     settings: SimulationSettings
+    level: tuple[str, ...] | None = None  # 在哪一層編輯；和模型的內容無關時是 None
 
     def same_content(self, other: _Step) -> bool:
         """位置以外的內容是否相同。"""
@@ -34,16 +35,19 @@ class ModelHistory:
         self._now = 0
         self._open = False  # 最後一步可以和下一次相同的操作合併
 
-    def record(self, label: str, *, merge: bool = False) -> bool:
+    def record(
+        self, label: str, *, merge: bool = False, level: tuple[str, ...] | None = None
+    ) -> bool:
         """把目前的內容記為一步；沒有改變時不記，回傳 False。
 
         ``merge`` 表示延續上一次相同的操作，例如按住方向鍵，合併成一步。
+        ``level`` 是編輯的子系統的路徑，最上層是空的；復原時才能回到那一層。
         """
-        step, now = _Step(label, self._model.state(), self.settings), self._steps[self._now]
+        step, now = _Step(label, self._model.state(), self.settings, level), self._steps[self._now]
         if step.state.same_as(now.state) and step.settings == now.settings:
             return False
         keep = self._now + 1
-        if merge and self._open and self._steps[self._now].label == label:
+        if merge and self._open and (now.label, now.level) == (label, level):
             keep -= 1
         self._steps = [*self._steps[:keep], step][-LIMIT - 1 :]
         self._now = len(self._steps) - 1
@@ -59,6 +63,11 @@ class ModelHistory:
     def redo_label(self) -> str | None:
         step = self._peek(1)
         return None if step is None else step.label
+
+    def level(self, offset: int) -> tuple[str, ...] | None:
+        """下一次復原（-1）或重做（1）的操作是在哪一層進行的；不屬於任何一層時為 None。"""
+        step = self._steps[self._now] if offset < 0 else self._peek(1)
+        return None if step is None else step.level
 
     def rewires(self, offset: int) -> bool:
         """復原（-1）或重做（1）是否會改變位置以外的內容，包含模擬設定。不能進行時為 False。"""
