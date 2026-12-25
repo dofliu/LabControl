@@ -222,7 +222,13 @@ class Model:
         cls = self._registry.get(type_id)
         name = self._free_name(cls.spec.label) if name is None else self._check_name(name)
         block_id = f"b{self._last_id + 1}"
-        self._nodes[block_id] = _build(block_id, cls, name, params or {})
+        try:
+            node = _build(block_id, cls, name, params or {})
+        except LabControlError:
+            raise
+        except Exception as found:
+            raise _crashed(found, name) from found
+        self._nodes[block_id] = node
         self._last_id += 1  # 刪除後也不重複使用識別碼
         return block_id
 
@@ -509,6 +515,15 @@ def _build(block_id: str, cls: type[Block], name: str, params: Mapping[str, Any]
     return Node(block_id, cls.spec.type_id, params, block, cls.spec.version)
 
 
+def _crashed(found: Exception, name: str) -> ModelError:
+    """外掛的程式有誤，建立模組時丟出預期之外的例外。"""
+    return ModelError(
+        f"建立模組時發生例外（{type(found).__name__}：{found}）",
+        fix="更新提供這個模組的外掛；仍無法解決時，把這段訊息提供給外掛作者",
+        block=name,
+    )
+
+
 def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node:
     try:
         cls = registry.get(saved.type_id)
@@ -525,10 +540,7 @@ def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node
         if isinstance(found, LabControlError):
             error = found
         else:  # 外掛的程式有誤時，仍要能開啟檔案
-            error = ModelError(
-                f"建立模組時發生例外（{type(found).__name__}：{found}）",
-                fix="更新提供這個模組的外掛；仍無法解決時，把這段訊息提供給外掛作者",
-            )
+            error = _crashed(found, name)
             error.__cause__ = found
         error.block = name
         params = MappingProxyType(deepcopy(dict(saved.params)))

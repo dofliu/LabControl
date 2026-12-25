@@ -138,6 +138,31 @@ def arrange(model: Model, block_ids: Iterable[str] | None = None) -> dict[str, P
     return {block_id: result[block_id] for block_id in nodes}
 
 
+def dropped(block: Block, x: float, y: float) -> Point:
+    """以（x, y）為中心放置模組時的左上角，對齊格線並限制在允許的範圍內。"""
+
+    def corner(center: float, size: int) -> int:
+        value = math.floor((center - size / 2) / GRID + 0.5) * GRID
+        return min(max(value, -POSITION_LIMIT), POSITION_LIMIT)
+
+    return Point(corner(x, WIDTH), corner(y, block_height(block)))
+
+
+def free_spot(model: Model, block: Block, wanted: Point) -> Point:
+    """由 ``wanted`` 往下找第一個不碰到其他模組與名稱的位置；找到範圍之外時仍用 ``wanted``。"""
+    height, y = block_height(block), wanted.y
+    near = [
+        (point.y, point.y + block_height(node.block) + GAP_Y)
+        for node in model.nodes
+        if (point := model.position(node.id)) is not None
+        and abs(point.x - wanted.x) < WIDTH + GAP_X
+    ]
+    for top, bottom in sorted(near):
+        if top < y + height + GAP_Y and y < bottom:
+            y = math.ceil(bottom / GRID) * GRID
+    return Point(wanted.x, y) if y <= POSITION_LIMIT else wanted
+
+
 def place_missing(model: Model) -> bool:
     """替還沒有位置的模組排列位置；全部都有位置時不改變並回傳 False。"""
     missing = [node.id for node in model.nodes if model.position(node.id) is None]

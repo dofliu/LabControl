@@ -7,6 +7,7 @@ import sys
 import traceback
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
@@ -69,6 +70,8 @@ class MainWindow(QMainWindow):
         self._opened: ModelFile | None = None
         self._execution: Execution | None = None
         self._notices: tuple[Notice, ...] = ()
+        self._file_notices: tuple[Notice, ...] = ()  # 開啟檔案時的說明，編輯模型後仍保留
+        self._adjusted: dict[str, dict[str, Any]] = {}  # 編輯模型前調整的參數，準備好模擬時套用
         self._panel_path: Path | None = None  # 面板存檔的位置；還沒存檔時是 None
         self._panel_notices: tuple[Notice, ...] = ()
         self._block_names: dict[str, str] = {}  # 面板綁定的模組，存檔或加入時的名稱
@@ -143,7 +146,7 @@ class MainWindow(QMainWindow):
     def _build_central(self) -> None:
         welcome = QLabel(
             "還沒有開啟模型\n\n按「開啟」選擇模型檔，例如專案 examples 資料夾中的範例。\n"
-            "建立與編輯模型目前使用 Python，做法見 docs/USER_GUIDE.md。"
+            "目前可以加入模組，但還不能連線與存檔；建立模型請使用 Python，做法見 docs/USER_GUIDE.md。"
         )
         welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
         welcome.setWordWrap(True)
@@ -152,7 +155,9 @@ class MainWindow(QMainWindow):
         self.summary.setTextFormat(Qt.TextFormat.PlainText)  # 檔名不可被當成 HTML
         self.summary.setWordWrap(True)
         self.waveform = Waveform()
-        self.diagram = DiagramView()
+        self.diagram = DiagramView(self._registry)
+        self.diagram.edited.connect(self._model_edited)
+        self.diagram.failed.connect(self._show_error)
         self.views = QTabWidget()
         self.views.addTab(self.waveform, "波形圖")
         self.views.addTab(self.diagram, "方塊圖")
@@ -227,20 +232,35 @@ class MainWindow(QMainWindow):
         else:
             # 先前的名稱優先，存檔前每次重新開啟都會指出模組已改變。
             self._block_names = self._bound_names() | self._block_names
+        self._file_notices = ()
         if opened.upgraded_from is not None:
             text = f"檔案是第 {opened.upgraded_from} 版格式，已在記憶體中升級；磁碟上的檔案沒有改變"
-            notices = (Notice(Severity.HINT, text), *notices)
+            self._file_notices = (Notice(Severity.HINT, text),)
         self._path, self._opened, self._notices = Path(path), opened, notices
-        self._execution = None
+        self._execution, self._adjusted = None, {}
         self.panel.set_execution(None, None)  # 載入的元件不可連到先前的模型
         self._panel_notices = self._renamed_notices()
         if self._panel_path is None and not self.panel.panel.modified:
             self._load_panel_beside_model()
+        self.diagram.set_model(opened.model)
         self._show_model()
-        if self._runnable and not opened.model.pending_code:
-            self._prepare()  # 先列出訊號；含有自訂程式碼時，同意後才能準備
-            self._refresh()
+        self._prepare_early()
         return True
+
+    def _prepare_early(self) -> None:
+        """執行前先列出訊號；含有自訂程式碼時，同意後才能準備。"""
+        if self._runnable and not self._opened.model.pending_code:
+            self._prepare()
+            self._refresh()
+
+    def _model_edited(self) -> None:
+        """模型改變後重新檢查。先前的結果不再對應這個模型，因此清除；調整過的參數保留。"""
+        for item in self.panel.adjusted:
+            self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item.current
+        self._execution = None
+        self._notices = examine(self._opened.model, self._opened.settings)
+        self._show_model()
+        self._prepare_early()
 
     # --- 面板檔 ---
 
@@ -404,7 +424,6 @@ class MainWindow(QMainWindow):
             self._decimals = _decimals(settings.step)
             self.table.set_plan(None)
             self.waveform.set_simulation(None)
-            self.diagram.set_model(model)
             self.panel.set_execution(None, None)
             self.pages.setCurrentIndex(1)
         self.setWindowTitle(title)
@@ -413,7 +432,10 @@ class MainWindow(QMainWindow):
         self._refresh()
 
     def _show_messages(self, *extra: Notice) -> None:
-        lines = [str(notice) for notice in (*self._notices, *self._panel_notices, *extra)]
+        lines = [
+            str(notice)
+            for notice in (*self._file_notices, *self._notices, *self._panel_notices, *extra)
+        ]
         if self._opened is not None and self._opened.model.pending_code:
             lines.append("[注意] 含有自訂程式碼；執行前會先顯示全文，同意後才會執行")
         if not self._runnable:
@@ -477,6 +499,9 @@ class MainWindow(QMainWindow):
         except LabControlError as error:
             self._show_error("無法執行", error)
             return
+        for block_id, values in self._adjusted.items():
+            self._execution.tune(block_id, values)  # 先前已檢查過，編輯時沒有改變這些模組
+        self._adjusted = {}
         self.table.set_plan(simulation.plan)
         self.waveform.set_simulation(simulation)
         self.panel.set_execution(self._execution, self._opened.model)
@@ -513,6 +538,7 @@ class MainWindow(QMainWindow):
         active = status is not None and status.state.active
         halted = self._hold and not self._stopping
         self.open_action.setEnabled(not active)
+        self.diagram.set_editable(not active)
         self.run_action.setEnabled(halted if active else self._runnable)
         self.run_action.setText("繼續" if active else "執行")
         self.pause_action.setEnabled(active and not self._hold and not self._stopping)

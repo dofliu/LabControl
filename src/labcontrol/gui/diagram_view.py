@@ -9,9 +9,13 @@ import html
 import math
 from collections.abc import Sequence
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDragMoveEvent,
+    QDropEvent,
     QFontMetricsF,
     QKeyEvent,
     QKeySequence,
@@ -32,6 +36,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -40,16 +45,21 @@ from labcontrol.apps.diagram import (
     GRID,
     WIDTH,
     block_height,
+    dropped,
+    free_spot,
     link_path,
     moved,
     place_missing,
     port_captions,
     port_offset,
 )
-from labcontrol.core.errors import visible
+from labcontrol.core.block import Block
+from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import POSITION_LIMIT, Connection, Model, Node, Point
+from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import PortSpec
 from labcontrol.gui.display_base import sized_font, themed_color
+from labcontrol.gui.palette import BLOCK_MIME, BlockPalette
 
 MIN_ZOOM, MAX_ZOOM = 0.05, 4.0
 _ZOOM_STEP = 1.25
@@ -61,6 +71,7 @@ _NAME_PIXELS, _MAX_NAME_SIZE = 10, 30  # 縮小時放大名稱，在畫面上維
 _DETAIL_ZOOM, _NAME_ZOOM = 0.55, 0.25
 _ARROW = 8
 _MIN_DOTS = 8  # 格點在畫面上的最小間隔；太密時改畫較疏的格點
+_PALETTE_WIDTH = 150
 _HINT = (
     "拖曳移動模組，在空白處拖曳可框選，按住 Ctrl 點選可複選；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
 )
@@ -228,6 +239,8 @@ class LinkItem(QGraphicsItem):
 class DiagramScene(QGraphicsScene):
     """方塊圖的內容。移動完成時才寫入模型，拖曳途中可以取消。"""
 
+    added = Signal()  # 模型增加了模組
+
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         # 固定且夠大的範圍：由內容決定時，拖曳模組會讓畫面跟著跳動。
@@ -252,9 +265,7 @@ class DiagramScene(QGraphicsScene):
             for ref in link:
                 connected[ref.block_id].add(ref.port)
         for node in model.nodes:
-            item = self.blocks[node.id] = BlockItem(node, connected[node.id])
-            item.setPos(*model.position(node.id))
-            self.addItem(item)
+            self._show_block(node, connected[node.id])
         for link in model.connections:
             source, target = (model.node(ref.block_id).block for ref in link)
             broken = link.source.port not in [p.name for p in source.output_ports] or (
@@ -264,6 +275,30 @@ class DiagramScene(QGraphicsScene):
             item.set_points(link_path(model, self._shown(link), link))
             self.links.append(item)
             self.addItem(item)
+
+    def _show_block(self, node: Node, connected: set[str]) -> BlockItem:
+        item = self.blocks[node.id] = BlockItem(node, connected)
+        item.setPos(*self.model.position(node.id))
+        self.addItem(item)
+        return item
+
+    def add_block(self, type_id: str, center: QPointF, *, avoid: bool = False) -> BlockItem:
+        """在 ``center`` 加入一個模組並只選取它；``avoid`` 表示避開已有的模組。
+
+        無法建立時丟出錯誤，模型與畫面都不變。
+        """
+        self.cancel()
+        block_id = self.model.add(type_id)
+        node = self.model.node(block_id)
+        point = dropped(node.block, center.x(), center.y())
+        if avoid:
+            point = free_spot(self.model, node.block, point)
+        self.model.place({block_id: point})
+        item = self._show_block(node, set())
+        self.clearSelection()
+        item.setSelected(True)
+        self.added.emit()
+        return item
 
     @property
     def selection(self) -> list[str]:
@@ -339,9 +374,12 @@ class DiagramCanvas(QGraphicsView):
     """可以平移與縮放的畫布。"""
 
     zoom_changed = Signal()
+    failed = Signal(str, object)  # 標題與錯誤
 
     def __init__(self) -> None:
         super().__init__()
+        self.editable = True  # 執行中不可增加模組
+        self._ghost: tuple[QPointF, Block] | None = None  # 拖曳中的模組與它的中心
         self.diagram = DiagramScene(self)
         self.setScene(self.diagram)
         self.setAccessibleName("方塊圖")
@@ -391,6 +429,86 @@ class DiagramCanvas(QGraphicsView):
         self._scroll(round(shift.x()), round(shift.y()))
         self._fitted = False
         self.zoom_changed.emit()
+
+    # --- 加入模組 ---
+
+    def add_block(self, type_id: str, at: QPointF | None = None) -> None:
+        """在畫面上的 ``at`` 加入模組；省略時放在畫面中央附近的空位。"""
+        if not self.editable or self.diagram.model is None:
+            return
+        where = QPointF(self.viewport().rect().center()) if at is None else at
+        inverse, _ = self.viewportTransform().inverted()
+        try:
+            item = self.diagram.add_block(type_id, inverse.map(where), avoid=at is None)
+        except LabControlError as found:
+            # 拖放結束後才顯示對話框，否則拖放的處理會停在中途。
+            error = found
+            QTimer.singleShot(0, self, lambda: self.failed.emit("無法加入模組", error))
+            return
+        self._fitted = False
+        if at is None:
+            self.ensureVisible(item, _MARGIN, _MARGIN)
+
+    def _dragged(self, event: QDropEvent) -> str | None:
+        """拖曳的內容是可以加入的模組時，回傳類型代號。"""
+        model = self.diagram.model
+        if not self.editable or model is None or not event.mimeData().hasFormat(BLOCK_MIME):
+            return None
+        type_id = bytes(event.mimeData().data(BLOCK_MIME).data()).decode(errors="replace")
+        return type_id if type_id in model.registry else None
+
+    def _set_ghost(self, ghost: tuple[QPointF, Block] | None) -> None:
+        self._ghost = ghost
+        self.viewport().update()
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        type_id = self._dragged(event)
+        if type_id is None:
+            event.ignore()
+            return
+        cls = self.diagram.model.registry.get(type_id)
+        try:
+            self._set_ghost((self.mapToScene(event.position().toPoint()), cls(cls.spec.label)))
+        except Exception:  # 外掛的模組無法建立；放下時才說明原因
+            self._set_ghost(None)
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if self._dragged(event) is None:
+            self._set_ghost(None)
+            event.ignore()
+            return
+        if self._ghost is not None:
+            self._set_ghost((self.mapToScene(event.position().toPoint()), self._ghost[1]))
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._set_ghost(None)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._set_ghost(None)
+        type_id = self._dragged(event)
+        if type_id is None:
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self.setFocus()  # 接著可以用方向鍵調整位置
+        self.add_block(type_id, event.position())
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        """拖曳中的模組會放在哪裡。"""
+        if self._ghost is None:
+            return
+        center, block = self._ghost
+        corner = dropped(block, center.x(), center.y())
+        painter.setPen(
+            QPen(self.palette().color(QPalette.ColorRole.Highlight), 1.6, Qt.PenStyle.DashLine)
+        )
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(*corner, WIDTH, block_height(block)), 4, 4)
 
     def _scroll(self, dx: int, dy: int) -> None:
         for bar, distance in ((self.horizontalScrollBar(), dx), (self.verticalScrollBar(), dy)):
@@ -506,11 +624,23 @@ class DiagramCanvas(QGraphicsView):
 
 
 class DiagramView(QWidget):
-    """主視窗中的方塊圖：畫布與縮放按鈕。"""
+    """主視窗中的方塊圖：模組面板、畫布與縮放按鈕。"""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    edited = Signal()  # 模型的內容改變；只移動位置時不發出
+    failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
+
+    def __init__(self, registry: BlockRegistry, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.canvas = DiagramCanvas()
+        self.canvas.failed.connect(self.failed)
+        self.canvas.diagram.added.connect(self.edited)
+        self.palette_view = BlockPalette(registry)
+        self.palette_view.chosen.connect(self.canvas.add_block)
+        self.palette_button = QPushButton("模組面板")
+        self.palette_button.setCheckable(True)
+        self.palette_button.setChecked(True)
+        self.palette_button.setToolTip("顯示或隱藏模組面板")
+        self.palette_button.toggled.connect(self.palette_view.setVisible)
         self.fit_button = QPushButton("全部顯示")
         self.fit_button.setToolTip("縮放到看得見所有模組（Home）")
         self.fit_button.clicked.connect(self.canvas.fit)
@@ -522,21 +652,44 @@ class DiagramView(QWidget):
         self.in_button.clicked.connect(lambda: self.canvas.zoom_by(_ZOOM_STEP))
         self.zoom_label = QLabel()
         bar = QHBoxLayout()
-        for widget in (self.fit_button, self.out_button, self.in_button, self.zoom_label):
+        for widget in (
+            self.palette_button,
+            self.fit_button,
+            self.out_button,
+            self.in_button,
+            self.zoom_label,
+        ):
             bar.addWidget(widget)
         bar.addStretch(1)
-        hint = QLabel(f"{_HINT}。移動後的位置目前不能存檔。")
-        hint.setWordWrap(True)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.addWidget(self.palette_view)
+        self.splitter.addWidget(self.canvas)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([_PALETTE_WIDTH, 4 * _PALETTE_WIDTH])
+        self.splitter.setChildrenCollapsible(False)  # 以按鈕隱藏，才找得回來
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
         layout = QVBoxLayout(self)
         layout.addLayout(bar)
-        layout.addWidget(self.canvas, 1)
-        layout.addWidget(hint)
+        layout.addWidget(self.splitter, 1)
+        layout.addWidget(self.hint)
+        self._show_hint()
         self.canvas.zoom_changed.connect(self._show_zoom)
         self._show_zoom()
 
     def set_model(self, model: Model | None) -> None:
         """顯示模型；還沒有位置的模組會自動排列。"""
         self.canvas.set_model(model)
+
+    def set_editable(self, editable: bool) -> None:
+        """執行中不可加入模組；移動位置不受影響。"""
+        if editable != self.canvas.editable:
+            self.canvas.editable = editable
+            self._show_hint()
+
+    def _show_hint(self) -> None:
+        warning = "" if self.canvas.editable else "執行中不能加入模組，須先停止。"
+        self.hint.setText(f"{warning}{_HINT}。加入的模組與移動後的位置目前不能存檔。")
 
     def _show_zoom(self) -> None:
         self.zoom_label.setText(f"{self.canvas.zoom:.0%}")

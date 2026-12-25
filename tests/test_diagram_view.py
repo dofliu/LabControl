@@ -27,7 +27,7 @@ CTRL, PLAIN = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.NoModifie
 
 @pytest.fixture
 def view(qtbot):
-    view = DiagramView()
+    view = DiagramView(LIBRARY)
     qtbot.addWidget(view)
     view.resize(900, 700)
     view.show()
