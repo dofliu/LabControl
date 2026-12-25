@@ -368,6 +368,59 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 
 `Model.add_subsystem` 把另一個模型收成一個模組，可以重複使用與多層，完整的例子見[子系統](blocks/subsystem.md)。含有子系統的模型檔可以在圖形介面開啟、執行與存檔，內層的參數與訊號以「控制器 › 增益」的名稱出現在操作面板與訊號表。在方塊圖中的操作見[方塊圖的子系統](#子系統)。
 
+## 使用者模組庫
+
+把子系統存成模組檔（`.lcblock`），在其他模型重複使用。**目前只能用 Python 與命令列操作**，圖形介面的操作還沒有完成；圖形介面可以開啟、執行與儲存含有使用者模組的模型。
+
+```python
+from labcontrol.apps.userlibrary import UserLibrary, insert, save_revision, update, uses
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+
+library = load_library()
+inner = Model(library)  # 內容：輸出是輸入的 2 倍
+u = inner.add("labcontrol.subsystem.input", "輸入")
+gain = inner.add("labcontrol.math.gain", "增益", {"gain": 2})
+y = inner.add("labcontrol.subsystem.output", "輸出")
+inner.connect((u, "y"), (gain, "u"))
+inner.connect((gain, "y"), (y, "u"))
+
+mine = UserLibrary("my_library", library)  # 資料夾，存入第一個模組時建立
+module = mine.create("放大器", inner, "輸出是輸入的 2 倍")
+
+model = Model(library)
+first = insert(model, module)
+second = insert(model, module)
+
+inner = model.inner(first)  # 在模型中修改，再存成下一版
+inner.set_params(gain, {"gain": 5})
+model.set_inner(first, inner)
+save_revision(model, first, mine)
+for use in uses(model, mine):
+    print(use.name, use.ref.revision, use.status.value)
+
+update(model, second, mine)  # 換成模組庫的版本
+print(model.inner(second).node(gain).params["gain"])
+```
+
+輸出：
+
+```text
+放大器 2 和模組庫的版本相同
+放大器 2 1 模組庫有較新的版本
+5
+```
+
+- 把現有模型中的子系統存入模組庫時，使用 `save_new(model, 識別碼, mine, 名稱, 說明)`。
+- **模型保存完整的內容**，因此沒有模組庫的電腦也能開啟與模擬，結果相同。模組庫有新版時，模型不會自動改變。
+- `uses` 列出每個使用者模組和模組庫的關係：相同、模組庫較新、較舊、編號相同但內容不同，或模組庫中沒有；`modified` 表示放入後在模型中修改過。只移動內層模組的位置不算修改。
+- `update` 保留名稱、位置與外側的連線。模型中修改過內容，或模組庫的版本較舊、內容不同時會拒絕；確定不需要模型中的內容時加上 `discard_changes=True`。無法確定要接到哪個埠的連線會刪除並列在回傳值；新版沒有的埠，連線保留並由 `check()` 回報。
+- `save_revision` 發現模組庫已經有別人存入的新版時會拒絕，不會蓋掉。模組庫只保留最新的一版，需要舊版時請自行備份或用 git 管理該資料夾。
+- 使用者模組裡面的其他使用者模組不另外列出；要更新它們，先更新外層的模組並存成新版本。
+- 含有自訂程式碼的模組，放入或更新後都要先看過全文並同意才能執行。
+
+`labcontrol library 資料夾` 列出模組庫的內容，並指出無法使用的檔案。`labcontrol check 模型檔 --library 資料夾` 另外列出模型和模組庫不同的地方，不影響能否模擬。省略資料夾時使用環境變數 `LABCONTROL_LIBRARY` 指定的位置，沒有設定時是使用者資料夾下的 `LabControl/library`。
+
 ## 執行中暫停、單步與調整倍速
 
 `Execution` 在背景執行模擬，不必等到結束才能操作。以下接續[下一節](#存檔與載入)建立的 `simulation`；一個模擬同時只能由一個 `Execution` 執行：
@@ -541,7 +594,7 @@ labcontrol check tank.lcmodel --show-code
 | 代碼 | 意義 |
 |---|---|
 | 0 | 完成；`check` 沒有發現錯誤（可能有警告） |
-| 1 | `check` 發現錯誤，模型不能模擬 |
+| 1 | `check` 發現錯誤，模型不能模擬；`library` 發現無法使用的檔案 |
 | 2 | 檔案無法開啟、選項錯誤，或模擬中途停止 |
 | 130 | 以 Ctrl+C 中斷 |
 

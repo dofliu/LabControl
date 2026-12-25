@@ -577,7 +577,7 @@ def test_keep_copy_never_replaces(tmp_path):
         names.append(keep_copy(path, "v1"))
     assert [p.name for p in names] == ["a.v1.lcmodel", "a.v1-2.lcmodel", "a.v1-3.lcmodel"]
     assert [p.read_bytes() for p in names] == [b"1", b"2", b"3"]
-    assert FORMAT_VERSION == 3  # 提高格式版本時，確認對話框的說明仍正確
+    assert FORMAT_VERSION == 4  # 提高格式版本時，確認對話框的說明仍正確
 
 
 # --- 對話框與快速鍵 ---

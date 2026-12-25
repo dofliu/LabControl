@@ -1,6 +1,6 @@
 {
   "format": "labcontrol-model",
-  "format_version": 3,
+  "format_version": 4,
   "app_version": "0.2.0",
   "simulation": {
     "solver": "rk4",

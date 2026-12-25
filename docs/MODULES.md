@@ -54,6 +54,10 @@
 | [子系統輸入](blocks/subsystem.md) | 完成 | `test_subsystem.py`、`test_levels.py`、`test_subsystem_view.py` | 不適用 | M3-7、M3-8 |
 | [子系統輸出](blocks/subsystem.md) | 完成 | `test_subsystem.py`、`test_levels.py`、`test_subsystem_view.py` | 不適用 | M3-7、M3-8 |
 
+## 使用者模組庫
+
+子系統可以存成模組檔並在其他模型重複使用（`test_userlibrary.py`，M3-9a）。目前只能用 Python 與命令列操作，尚未列在模組面板，介面在 M3-9b 完成。操作方式見[使用說明](USER_GUIDE.md#使用者模組庫)。
+
 ## 面板元件
 
 在主視窗的「操作面板」加入，可綁定模型的參數與訊號（`test_binding.py`、`test_panel.py`、`test_item_dialog.py`、`test_panel_view.py`），並可修改、複製、調整位置與大小及復原（`test_layout.py`、`test_panel_editor.py`）。面板可存成 `.lcpanel` 檔（`test_panelfile.py`、`test_panel_files.py`）。兩個範例附有面板（`test_example_panels.py`）。操作方式見[使用說明](USER_GUIDE.md#操作面板)。

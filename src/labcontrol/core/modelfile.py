@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import math
 import os
 import re
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from numbers import Integral, Real
 from types import MappingProxyType, NoneType
@@ -16,11 +18,18 @@ from typing import Any
 from labcontrol.core.documents import DocumentFormat, Upgrades, render
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.hierarchy import Subsystem
-from labcontrol.core.model import Connection, Model, ModelError, SavedBlock, check_depth
+from labcontrol.core.model import (
+    Connection,
+    LibraryRef,
+    Model,
+    ModelError,
+    SavedBlock,
+    check_depth,
+)
 from labcontrol.core.registry import BlockRegistry
 
 FORMAT = "labcontrol-model"
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 SUFFIX = ".lcmodel"
 
 
@@ -35,6 +44,7 @@ UPGRADES: Upgrades = MappingProxyType(
     {
         1: _add_positions,
         2: lambda data: data,  # 第 3 版增加子系統的內層，原有的內容不變
+        3: lambda data: data,  # 第 4 版的子系統可以有 library，記錄取自哪個使用者模組
     }
 )
 
@@ -156,6 +166,7 @@ def _graph(model: Model, only: Collection[str] | None = None) -> dict[str, Any]:
                     name: _encode_param(node.params[name], name, node.name)
                     for name in sorted(node.params)
                 },
+                **({} if node.library is None else {"library": asdict(node.library)}),
                 **({} if node.inner is None else {"model": _graph(node.inner)}),
             }
             for node in nodes
@@ -172,6 +183,22 @@ def _encode_param(value: Any, name: str, block: str) -> Any:
     if isinstance(value, str) and "\n" in value:
         return {"lines": value.split("\n")}
     return _document().encode(value, f"參數「{name}」", block)
+
+
+def content_digest(model: Model) -> str:
+    """模型內容的指紋。不含位置、最後使用的編號，以及內層取自模組庫的哪一版，它們不影響結果。"""
+    graph = _graph(model)
+    _strip(graph)
+    return hashlib.sha256(json.dumps(graph, sort_keys=True).encode("ascii")).hexdigest()
+
+
+def _strip(graph: dict[str, Any]) -> None:
+    del graph["last_id"]
+    for block in graph["blocks"]:
+        del block["position"]
+        block.pop("library", None)
+        if "model" in block:
+            _strip(block["model"])
 
 
 # --- 載入 ---
@@ -237,6 +264,7 @@ def _saved_block(item: Any, where: str, registry: BlockRegistry, depth: int) -> 
         position=(list, NoneType),
         params=dict,
         **({"model": dict} if nested else {}),
+        **({"library": dict} if nested and "library" in item else {}),
     )
     if item["type_version"] < 1:
         raise document.invalid("type_version", "使用從 1 開始的整數", where)
@@ -258,7 +286,17 @@ def _saved_block(item: Any, where: str, registry: BlockRegistry, depth: int) -> 
         params,
         item["position"],
         inner,
+        _library_ref(item["library"], where) if "library" in item else None,
     )
+
+
+def _library_ref(item: Any, where: str) -> LibraryRef:
+    document = _document()
+    document.fields(item, f"{where}的 library", id=str, revision=int, digest=str)
+    try:
+        return LibraryRef(**item)
+    except ModelError as error:
+        raise document.error(f"{where}的{error.reason}", fix=error.fix) from error
 
 
 def _decode_param(value: Any, name: str, where: str) -> Any:

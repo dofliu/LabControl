@@ -104,7 +104,25 @@ def _open(path: str) -> ModelFile:
     return load_model(path, load_library())
 
 
+def _show_user_library(folder: str | None) -> int:
+    from labcontrol.apps.userlibrary import UserLibrary, default_folder
+    from labcontrol.blocks.library import load_library
+
+    library = UserLibrary(folder or default_folder(), load_library())
+    print(visible(f"模組庫：{library.folder}"))
+    for module in library.modules:
+        text = f"{module.name}（第 {module.revision} 版，{module.path.name}）"
+        # 說明可能有好幾行，或來自別人的檔案，因此只顯示第一行。
+        summary = next(iter(module.description.strip().splitlines()), "")
+        print(visible(f"  {text}{f'：{summary}' if summary else ''}"))
+    print(f"共 {len(library.modules)} 個模組")
+    for problem in library.problems:
+        print(visible(f"[無法使用] {problem}"))
+    return 1 if library.problems else 0
+
+
 def _check(args: argparse.Namespace) -> int:
+    from labcontrol.apps import userlibrary
     from labcontrol.apps.checking import code_listing, count_text, examine
     from labcontrol.core.model import Severity
 
@@ -117,6 +135,9 @@ def _check(args: argparse.Namespace) -> int:
 
     pending = model.pending_code
     notices = examine(model, settings)
+    if any(node.library is not None for _, _, node in model.walk()):
+        folder = args.library or userlibrary.default_folder()
+        notices += userlibrary.notices(model, userlibrary.UserLibrary(folder, model.registry))
     errors = sum(notice.severity is Severity.ERROR for notice in notices)
     for notice in notices:
         print(notice)
@@ -222,6 +243,11 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("model", metavar="模型檔")
     check.add_argument("--show-code", action="store_true", help="顯示自訂程式碼的全文")
 
+    check.add_argument("--library", metavar="資料夾", help="比對的使用者模組庫，省略時使用預設的")
+
+    library = commands.add_parser("library", help="列出使用者模組庫的模組")
+    library.add_argument("folder", metavar="資料夾", nargs="?", help="省略時使用預設的模組庫")
+
     run = commands.add_parser("run", help="執行模型檔，每個記錄模組輸出一個 CSV")
     run.add_argument("model", metavar="模型檔")
     run.add_argument("-o", "--output", metavar="資料夾", default=".", help="預設為目前的資料夾")
@@ -249,6 +275,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         match args.command:
             case "info":
                 return _show_info()
+            case "library":
+                return _show_user_library(args.folder)
             case "check":
                 return _check(args)
             case "run":

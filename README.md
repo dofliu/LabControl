@@ -30,6 +30,7 @@ labcontrol gui 模型檔      # 開啟圖形介面並載入模型檔
 labcontrol info     # 顯示版本、套件安裝情形與外掛狀態
 labcontrol check 模型檔    # 檢查模型檔
 labcontrol run 模型檔      # 執行模型檔，輸出 CSV
+labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用的子系統）
 ```
 
 四個可直接執行的範例（RC 與 RLC 電路、質量－彈簧－阻尼、直流馬達速度控制）中，後兩個附有操作面板，開啟後就能拖動滑桿並看到曲線改變。說明見 [examples/](examples/README.md)。

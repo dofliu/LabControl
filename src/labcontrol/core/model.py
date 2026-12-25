@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from numbers import Integral
 from types import MappingProxyType
@@ -61,6 +61,30 @@ class Connection(NamedTuple):
 
 
 @dataclass(frozen=True)
+class LibraryRef:
+    """子系統取自使用者模組庫的哪個模組、哪一版。
+
+    ``digest`` 是放入時內容的指紋，用來判斷之後有沒有在模型中修改過。內容仍完整存在模型中，
+    因此沒有模組庫也能模擬。
+    """
+
+    id: str
+    revision: int
+    digest: str
+
+    def __post_init__(self) -> None:
+        if not (
+            isinstance(self.id, str)
+            and re.fullmatch(r"[0-9a-f]{32}", self.id)
+            and type(self.revision) is int
+            and self.revision >= 1
+            and isinstance(self.digest, str)
+            and re.fullmatch(r"[0-9a-f]{64}", self.digest)
+        ):
+            raise ModelError("使用者模組的識別資料不合規定", fix="改用備份，或重新由模組庫放入")
+
+
+@dataclass(frozen=True)
 class Node:
     """模型中的一個模組。
 
@@ -70,6 +94,7 @@ class Node:
     ``type_id``、``version``、``params`` 與 ``inner`` 保留檔案的內容，再次存檔不會遺失。
     ``inner`` 是子系統的內層，其他模組為 None。它不會再被修改，因此復原紀錄與複本可以共用；
     要修改時以 ``Model.inner`` 取得複本，再以 ``Model.set_inner`` 放回。
+    ``library`` 只用於取自使用者模組庫的子系統。
     """
 
     id: str
@@ -79,6 +104,7 @@ class Node:
     version: int
     problem: LabControlError | None = None
     inner: Model | None = None
+    library: LibraryRef | None = None
 
     @property
     def name(self) -> str:
@@ -95,6 +121,7 @@ class SavedBlock(NamedTuple):
     params: Mapping[str, Any]
     position: tuple[int, int] | None = None
     inner: Model | None = None
+    library: LibraryRef | None = None
 
 
 class _Unavailable(Block):
@@ -184,7 +211,7 @@ def _same_node(a: Node, b: Node, *, placed: bool) -> bool:
     """名稱以外的內容是否相同；子系統逐層比較，其他模組只看是不是同一次建立的。"""
     if a is b:
         return True
-    if a.id != b.id or a.type_id != b.type_id:
+    if a.id != b.id or a.type_id != b.type_id or a.library != b.library:
         return False
     if a.inner is None or b.inner is None:
         return a.params is b.params  # 複本共用同一份參數；修改參數時一定會換成新的
@@ -326,17 +353,24 @@ class Model:
         inner = Model(self._registry) if cls is Subsystem else None
         return self._add(cls, name, params or {}, inner)
 
-    def add_subsystem(self, inner: Model, name: str | None = None) -> str:
+    def add_subsystem(
+        self, inner: Model, name: str | None = None, library: LibraryRef | None = None
+    ) -> str:
         """加入內層與 ``inner`` 相同的子系統；之後修改 ``inner`` 不影響它。"""
-        return self._add(Subsystem, name, {}, self._check_inner(inner))
+        return self._add(Subsystem, name, {}, self._check_inner(inner), library)
 
     def _add(
-        self, cls: type[Block], name: str | None, params: Mapping[str, Any], inner: Model | None
+        self,
+        cls: type[Block],
+        name: str | None,
+        params: Mapping[str, Any],
+        inner: Model | None,
+        library: LibraryRef | None = None,
     ) -> str:
         name = self._free_name(cls.spec.label) if name is None else self._check_name(name)
         block_id = f"b{self._spent_id + 1}"
         try:
-            node = _build(block_id, cls, name, params, inner)
+            node = _build(block_id, cls, name, params, inner, library)
         except LabControlError:
             raise
         except Exception as found:
@@ -368,8 +402,37 @@ class Model:
         self._subsystem(block_id)
         node = self.node(block_id)
         self._nodes[block_id] = _build(
-            block_id, Subsystem, node.name, node.params, self._check_inner(inner)
+            block_id, Subsystem, node.name, node.params, self._check_inner(inner), node.library
         )
+
+    def set_library(self, block_id: str, library: LibraryRef | None) -> None:
+        """記下子系統取自哪個使用者模組；None 表示不再和模組庫有關。內容不變。"""
+        self._subsystem(block_id)
+        self._nodes[block_id] = replace(self.node(block_id), library=library)
+
+    def move_links(self, block_id: str, ports: Mapping[str, str | None]) -> None:
+        """把模組外側的連線改接到其他的埠；None 表示刪除連線。沒有列出的埠不變。
+
+        不檢查新的埠是否存在或相符，由 ``check`` 回報，和修改參數的規則相同。
+        """
+        self.node(block_id)
+
+        def moved(ref: PortRef) -> PortRef | None:
+            if ref.block_id != block_id:
+                return ref
+            port = ports.get(ref.port, ref.port)
+            return None if port is None else PortRef(block_id, port)
+
+        links: dict[PortRef, PortRef] = {}
+        count = 0
+        for target, source in self._links.items():
+            target, source = moved(target), moved(source)
+            if target is not None and source is not None:
+                links[target] = source
+                count += 1
+        if len(links) != count:
+            raise ModelError("改接後有輸入接到兩條以上的連線", fix="讓每個埠改接到不同的埠")
+        self._links = links
 
     def _subsystem(self, block_id: str) -> Model:
         node = self.node(block_id)
@@ -399,7 +462,13 @@ class Model:
             used.add(name)
             ids[node.id] = block_id = f"b{number}"
             saved = SavedBlock(
-                block_id, node.type_id, node.version, name, node.params, inner=node.inner
+                block_id,
+                node.type_id,
+                node.version,
+                name,
+                node.params,
+                inner=node.inner,
+                library=node.library,
             )
             nodes[block_id] = _restore_node(self._registry, saved, name)
         if not nodes:
@@ -447,7 +516,7 @@ class Model:
         node = self.node(block_id)
         cls = self.block_class(block_id)
         self._nodes[block_id] = _build(
-            block_id, cls, node.name, {**node.params, **changes}, node.inner
+            block_id, cls, node.name, {**node.params, **changes}, node.inner, node.library
         )
 
     def block_class(self, block_id: str) -> type[Block]:
@@ -477,7 +546,7 @@ class Model:
             return True
         cls = self.block_class(block_id)
         try:
-            self._nodes[block_id] = _build(block_id, cls, name, params, node.inner)
+            self._nodes[block_id] = _build(block_id, cls, name, params, node.inner, node.library)
         except LabControlError:
             raise
         except Exception as found:
@@ -867,13 +936,16 @@ def _build(
     name: str,
     params: Mapping[str, Any],
     inner: Model | None = None,
+    library: LibraryRef | None = None,
 ) -> Node:
     params = MappingProxyType(deepcopy(dict(params)))
     block = Subsystem(name, params, inner) if cls is Subsystem else cls(name, params)
     # 固定的埠在註冊時檢查過；由參數決定的埠到這裡才知道。
     if (block.input_ports, block.output_ports) != (cls.spec.inputs, cls.spec.outputs):
         check_si_units((*block.input_ports, *block.output_ports), name)
-    return Node(block_id, cls.spec.type_id, params, block, cls.spec.version, inner=inner)
+    return Node(
+        block_id, cls.spec.type_id, params, block, cls.spec.version, inner=inner, library=library
+    )
 
 
 def _crashed(found: Exception, name: str) -> ModelError:
@@ -896,7 +968,7 @@ def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node
             )
         if saved.version < version:
             params = cls.upgrade_params(params, saved.version)
-        return _build(saved.id, cls, name, params, saved.inner)
+        return _build(saved.id, cls, name, params, saved.inner, saved.library)
     except Exception as found:
         if isinstance(found, LabControlError):
             error = found
@@ -906,7 +978,14 @@ def _restore_node(registry: BlockRegistry, saved: SavedBlock, name: str) -> Node
         error.block = name
         params = MappingProxyType(deepcopy(dict(saved.params)))
         return Node(
-            saved.id, saved.type_id, params, _Unavailable(name), saved.version, error, saved.inner
+            saved.id,
+            saved.type_id,
+            params,
+            _Unavailable(name),
+            saved.version,
+            error,
+            saved.inner,
+            saved.library,
         )
 
 

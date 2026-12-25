@@ -540,7 +540,7 @@ def test_damaged_inner_model_names_the_subsystem(change, message):
 
 
 def test_version_2_files_still_open():
-    text = dump_model(lag(2.0)).replace('"format_version": 3', '"format_version": 2')
+    text = dump_model(lag(2.0)).replace('"format_version": 4', '"format_version": 2')
     opened = parse_model(text, LIBRARY)
     assert opened.upgraded_from == 2
     assert dump_model(opened.model) == dump_model(lag(2.0))
