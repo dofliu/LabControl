@@ -1,4 +1,4 @@
-"""檔案寫入的共用工具。"""
+"""檔案寫入與保留原檔的共用工具。"""
 
 from __future__ import annotations
 
@@ -31,3 +31,29 @@ def replacing(path: str | os.PathLike[str]) -> Iterator[BinaryIO]:
         with contextlib.suppress(OSError):
             temporary.unlink()
         raise
+
+
+def keep_copy(path: str | os.PathLike[str], tag: str) -> Path:
+    """在旁邊保留一份 ``path`` 的副本，例如 ``a.lcmodel`` → ``a.v1.lcmodel``；不取代既有的檔案。"""
+    source = Path(path)
+    data = source.read_bytes()
+    number = 1
+    while True:
+        extra = "" if number == 1 else f"-{number}"
+        target = source.with_name(f"{source.stem}.{tag}{extra}{source.suffix}")
+        try:
+            file = open(target, "xb")
+        except FileExistsError:
+            number += 1
+            continue
+        with file:
+            try:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+            except BaseException:
+                file.close()
+                with contextlib.suppress(OSError):
+                    target.unlink()
+                raise
+        return target

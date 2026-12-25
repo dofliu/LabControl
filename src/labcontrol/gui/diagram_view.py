@@ -1139,6 +1139,7 @@ class DiagramView(QWidget):
     """主視窗中的方塊圖：模組面板、畫布與縮放按鈕。"""
 
     edited = Signal()  # 模型的內容改變；只移動位置時不發出
+    touched = Signal()  # 內容或位置改變，是否需要存檔可能不同
     edit_requested = Signal(str)  # 要修改的模組；由主視窗呼叫 ``edit_block``
     failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
 
@@ -1147,6 +1148,7 @@ class DiagramView(QWidget):
         self.canvas = DiagramCanvas()
         self.canvas.failed.connect(self.failed)
         self.canvas.diagram.changed.connect(self.edited)
+        self.canvas.diagram.history_changed.connect(self.touched)
         self.canvas.edit_requested.connect(self.edit_requested)
         self.palette_view = BlockPalette(registry)
         self.palette_view.chosen.connect(self.canvas.add_block)
@@ -1254,7 +1256,7 @@ class DiagramView(QWidget):
 
     def _show_hint(self) -> None:
         warning = "" if self.canvas.editable else "執行中不能修改模型，須先停止。"
-        self.hint.setText(f"{warning}{_HINT}。修改後的方塊圖目前不能存檔。")
+        self.hint.setText(f"{warning}{_HINT}。")
 
     def _show_zoom(self) -> None:
         self.zoom_label.setText(f"{self.canvas.zoom:.0%}")

@@ -275,7 +275,7 @@ def test_deleting_everything_can_be_undone(view, monkeypatch):
 def test_opening_another_file_clears_the_history(window, view, monkeypatch, tmp_path):
     add(view, monkeypatch, "gauge", "b1", "y")
     monkeypatch.setattr(QMessageBox, "exec", lambda box: QMessageBox.StandardButton.Ok)
-    monkeypatch.setattr(window, "_ask_to_save", lambda: QMessageBox.StandardButton.Discard)
+    monkeypatch.setattr(window, "_ask_to_save", lambda what: QMessageBox.StandardButton.Discard)
     window.open_file(save(tmp_path / "b.lcmodel", ramp))
     assert view.panel.items == [] and not view.undo_button.isEnabled()
 

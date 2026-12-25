@@ -46,10 +46,10 @@ def model(tmp_path):
 def answers(monkeypatch):
     """依序回答是否儲存；沒有預期的詢問視為錯誤。"""
     replies = []
-    monkeypatch.setattr(MainWindow, "_ask_to_save", lambda self: replies.pop(0))
+    monkeypatch.setattr(MainWindow, "_ask_to_save", lambda self, what: replies.pop(0))
     yield replies
     assert replies == []
-    monkeypatch.setattr(MainWindow, "_ask_to_save", lambda self: Button.Discard)
+    monkeypatch.setattr(MainWindow, "_ask_to_save", lambda self, what: Button.Discard)
 
 
 @pytest.fixture
@@ -224,7 +224,7 @@ def test_the_question_can_be_read_and_cancelled(open_window, monkeypatch):
         return int(Button.Cancel.value)
 
     monkeypatch.setattr(QMessageBox, "exec", look)
-    assert ASK(window) == Button.Cancel
+    assert ASK(window, "操作面板") == Button.Cancel
     assert seen == [{"儲存", "不儲存", "取消"}]
 
 

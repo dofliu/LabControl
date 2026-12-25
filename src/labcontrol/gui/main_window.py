@@ -1,10 +1,11 @@
-"""主視窗：開啟模型檔並控制執行。只放已經能用的功能，未完成的功能不出現在介面上。"""
+"""主視窗：新增、開啟與儲存模型檔，並控制執行。只放已經能用的功能，未完成的功能不出現在介面上。"""
 
 from __future__ import annotations
 
 import os
 import sys
 import traceback
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -41,8 +42,17 @@ from labcontrol.apps.panelfile import (
 from labcontrol.apps.paramtext import describe_param
 from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError, visible
-from labcontrol.core.model import Severity
-from labcontrol.core.modelfile import SUFFIX, ModelFile, load_model
+from labcontrol.core.files import keep_copy
+from labcontrol.core.model import Model, Severity
+from labcontrol.core.modelfile import (
+    SUFFIX,
+    ModelFile,
+    ModelFileError,
+    SimulationSettings,
+    dump_model,
+    load_model,
+    save_model,
+)
 from labcontrol.engine.execution import Execution, RunState, RunStatus
 from labcontrol.gui.code_dialog import CodeDialog
 from labcontrol.gui.diagram_view import DiagramView
@@ -57,6 +67,8 @@ _REFRESH_MS = 50
 _SWITCH_INTERVAL = 0.0005
 # 關閉視窗時等待目前這一步算完的上限（秒）；算不完時執行緒隨程式結束。
 _CLOSE_TIMEOUT = 1.0
+_UNTITLED = "未命名"
+_MODEL_FILTER = f"LabControl 模型檔 (*{SUFFIX});;所有檔案 (*)"
 _PANEL_FILTER = f"LabControl 面板檔 (*{PANEL_SUFFIX});;所有檔案 (*)"
 _MESSAGE_MS = 5000  # 狀態列暫時訊息的顯示時間
 
@@ -67,7 +79,9 @@ class MainWindow(QMainWindow):
         sys.setswitchinterval(_SWITCH_INTERVAL)
         self.resize(1200, 760)
         self._registry = load_library()
-        self._path: Path | None = None
+        self._path: Path | None = None  # 模型存檔的位置；還沒有模型或沒有存檔時是 None
+        self._saved_text: str | None = None  # 上次存檔或開啟時的內容
+        self._model_modified = False
         self._opened: ModelFile | None = None
         self._execution: Execution | None = None
         self._notices: tuple[Notice, ...] = ()
@@ -100,11 +114,16 @@ class MainWindow(QMainWindow):
             item.triggered.connect(slot)
             return item
 
+        self.new_action = action("新增模型", "Ctrl+N", self.new_model)
+        self.new_action.setIconText("新增")
         self.open_action = action("開啟模型檔…", "Ctrl+O", self.choose_file)
         self.open_action.setIconText("開啟")
+        self.save_action = action("儲存", "Ctrl+S", self.save)
+        self.save_action.setToolTip("儲存模型與操作面板，沒有改變的檔案不會改寫（Ctrl+S）")
+        self.save_as_action = action("另存模型…", "Ctrl+Shift+S", self.save_as)
         self.open_panel_action = action("開啟面板檔…", None, self.choose_panel)
-        self.save_panel_action = action("儲存面板", "Ctrl+S", self.save_panel)
-        self.save_panel_as_action = action("另存面板…", "Ctrl+Shift+S", self.save_panel_as)
+        self.save_panel_action = action("儲存面板", None, self.save_panel)
+        self.save_panel_as_action = action("另存面板…", None, self.save_panel_as)
         self.run_action = action("執行", "F5", self.run_model)
         self.pause_action = action("暫停", "F6", self.pause_model)
         self.step_action = action("單步", "F10", self.step_model)
@@ -117,7 +136,9 @@ class MainWindow(QMainWindow):
 
         panel = [self.open_panel_action, self.save_panel_action, self.save_panel_as_action]
         files = self.menuBar().addMenu("檔案")
-        files.addAction(self.open_action)
+        files.addActions([self.new_action, self.open_action])
+        files.addSeparator()
+        files.addActions([self.save_action, self.save_as_action])
         files.addSeparator()
         files.addActions(panel)
         files.addSeparator()
@@ -128,7 +149,7 @@ class MainWindow(QMainWindow):
         bar = self.addToolBar("執行控制")
         bar.setMovable(False)
         bar.toggleViewAction().setEnabled(False)  # 不讓工具列被隱藏後找不回來
-        bar.addAction(self.open_action)
+        bar.addActions([self.new_action, self.open_action, self.save_action])
         bar.addSeparator()
         bar.addActions(controls)
         bar.addSeparator()
@@ -147,8 +168,8 @@ class MainWindow(QMainWindow):
 
     def _build_central(self) -> None:
         welcome = QLabel(
-            "還沒有開啟模型\n\n按「開啟」選擇模型檔，例如專案 examples 資料夾中的範例。\n"
-            "目前可以加入、連接、修改與刪除模組，但還不能存檔；要保存的模型請使用 Python，做法見 docs/USER_GUIDE.md。"
+            "還沒有開啟模型\n\n按「新增」由空白的方塊圖開始，或按「開啟」選擇模型檔，"
+            "例如專案 examples 資料夾中的範例。"
         )
         welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
         welcome.setWordWrap(True)
@@ -159,6 +180,7 @@ class MainWindow(QMainWindow):
         self.waveform = Waveform()
         self.diagram = DiagramView(self._registry)
         self.diagram.edited.connect(self._model_edited)
+        self.diagram.touched.connect(self._check_modified)
         self.diagram.edit_requested.connect(self._edit_block)
         self.diagram.failed.connect(self._show_error)
         self.views = QTabWidget()
@@ -168,7 +190,7 @@ class MainWindow(QMainWindow):
         self.panel = PanelView()
         self.panel.failed.connect(self._show_error)
         self.panel.changed.connect(self._refresh)
-        self.panel.panel.history_changed.connect(self._show_panel_file)
+        self.panel.panel.history_changed.connect(self._show_files)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.table, "訊號目前值")
         self.tabs.addTab(self.panel, "操作面板")
@@ -203,34 +225,44 @@ class MainWindow(QMainWindow):
             self.statusBar().addWidget(label)
         self.statusBar().addPermanentWidget(QLabel(f"版本 {__version__}"))
 
-    # --- 開啟 ---
+    # --- 新增與開啟 ---
+
+    def new_model(self) -> bool:
+        """由空白的模型開始；第一次存檔時才決定位置。執行中不能新增。"""
+        if self._active or not self._may_discard():
+            return False
+        self._reset_panel()
+        self._file_notices = ()
+        self._use(None, ModelFile(Model(self._registry), SimulationSettings()))
+        self.views.setCurrentWidget(self.diagram)
+        return True
 
     def choose_file(self) -> None:
         folder = "" if self._path is None else str(self._path.parent)
-        path, _ = QFileDialog.getOpenFileName(
-            self, "開啟模型檔", folder, f"LabControl 模型檔 (*{SUFFIX});;所有檔案 (*)"
-        )
+        path, _ = QFileDialog.getOpenFileName(self, "開啟模型檔", folder, _MODEL_FILTER)
         if path:
             self.open_file(path)
 
     def open_file(self, path: str | os.PathLike[str]) -> bool:
         """開啟模型檔；失敗時顯示原因並保留目前的模型。執行中不能開啟。
 
-        重新開啟同一個檔案時保留面板的元件；其他檔案的識別碼可能指向不同的模組，因此清除，
+        有未儲存的改變時先詢問；檔案有問題時不必問。重新開啟同一個檔案時保留面板的元件；其他檔案的識別碼可能指向不同的模組，因此清除，
         並載入旁邊同名的面板檔。
         """
         if self._active:
             return False
         try:
             opened = load_model(path, self._registry)
-            notices = examine(opened.model, opened.settings)
+            same = self._is_current(path)
+            asked = self._model_modified or (self.panel.panel.modified and not same)
+            if asked:
+                if not self._may_discard(panel=not same):
+                    return False
+                opened = load_model(path, self._registry)  # 剛才可能存成同一個檔案
         except LabControlError as error:
             self._show_error("無法開啟模型檔", error)
             return False
-        same = self._path is not None and self._path.resolve() == Path(path).resolve()
         if not same:
-            if not self._may_discard_panel():
-                return False
             self._reset_panel()
         else:
             # 先前的名稱優先，存檔前每次重新開啟都會指出模組已改變。
@@ -239,16 +271,26 @@ class MainWindow(QMainWindow):
         if opened.upgraded_from is not None:
             text = f"檔案是第 {opened.upgraded_from} 版格式，已在記憶體中升級；磁碟上的檔案沒有改變"
             self._file_notices = (Notice(Severity.HINT, text),)
-        self._path, self._opened, self._notices = Path(path), opened, notices
+        self._use(Path(path), opened)
+        return True
+
+    def _use(self, path: Path | None, opened: ModelFile) -> None:
+        """換成另一個模型。"""
+        self._path, self._opened = path, opened
+        self._notices = examine(opened.model, opened.settings)
         self._execution, self._adjusted = None, {}
         self.panel.set_execution(None, None)  # 載入的元件不可連到先前的模型
         self._panel_notices = self._renamed_notices()
-        if self._panel_path is None and not self.panel.panel.modified:
+        if path is not None and self._panel_path is None and not self.panel.panel.modified:
             self._load_panel_beside_model()
         self.diagram.set_model(opened.model)
+        self._saved_text = self._model_text()  # 包含自動排列的位置：不是使用者的改變
+        self._check_modified()
         self._show_model()
         self._prepare_early()
-        return True
+
+    def _is_current(self, path: str | os.PathLike[str]) -> bool:
+        return self._path is not None and self._path.resolve() == Path(path).resolve()
 
     def _prepare_early(self) -> None:
         """執行前先列出訊號；含有自訂程式碼時，同意後才能準備。"""
@@ -281,6 +323,175 @@ class MainWindow(QMainWindow):
         items += [item for item in self.panel.adjusted if item.block_id == block_id]
         self.diagram.edit_block(block_id, {item.spec.name: item.current for item in items})
 
+    # --- 儲存 ---
+
+    def _model_text(self) -> str | None:
+        """目前的內容存檔後的文字；不能存檔時是 None。"""
+        try:
+            return dump_model(self._opened.model, self._opened.settings)
+        except LabControlError:
+            return None
+
+    def _check_modified(self) -> None:
+        """比較存檔的文字，因此復原到存檔時的樣子就不需要存檔。"""
+        if self._opened is None:
+            return
+        self._model_modified = self._model_text() != self._saved_text
+        self._show_files()
+
+    def save(self) -> bool:
+        """儲存有改變的模型與面板；還沒有檔案時先詢問位置。回傳是否全部存好。"""
+        if self._opened is None:
+            return False
+        if self._path is None:
+            return self.save_as()
+        written = self._model_modified
+        if written and not self._write_model(self._path):
+            return False
+        if not self._save_panel_beside():
+            return False
+        self._tell_saved(model=written)
+        return True
+
+    def save_as(self) -> bool:
+        """模型改存到其他位置，面板也另存成同名的檔案；原有的檔案不變。"""
+        if self._opened is None:
+            return False
+        suggested = self._path or Path(_UNTITLED + SUFFIX)
+        path = self._choose_path("儲存模型", suggested, _MODEL_FILTER, SUFFIX)
+        if path is None:
+            return False
+        moved = not self._is_current(path)
+        if not self._write_model(path):
+            return False
+        if moved:
+            self._panel_path = None
+            panel, beside = self.panel.panel, panel_path(path)
+            if panel.items:
+                panel.mark_unsaved()
+            else:
+                panel.mark_saved()
+                if beside.is_file():
+                    text = (
+                        f"旁邊已有同名的面板檔「{beside.name}」，下次開啟這個模型時會自動載入\n"
+                        "修正方式：不需要時改名或刪除它"
+                    )
+                    self._panel_notices = (Notice(Severity.WARNING, visible(text)),)
+                    self._show_messages()
+        if not self._save_panel_beside():
+            return False
+        self._tell_saved(model=True)
+        return True
+
+    def _save_panel_beside(self) -> bool:
+        """面板有改變時存檔；沒有指定過位置時和模型檔同名，不會未經詢問就取代既有的檔案。"""
+        if not self.panel.panel.modified:
+            return True
+        if self._panel_path is None and panel_path(self._path).exists():
+            return self.save_panel_as()
+        return self._write_panel(self._panel_path or panel_path(self._path))
+
+    def _write_model(self, path: Path) -> bool:
+        opened, kept = self._opened, None
+        old = opened.upgraded_from
+        try:
+            if path.suffix.lower() == PANEL_SUFFIX:
+                raise ModelFileError(
+                    f"「{path.name}」是面板檔的名稱，存檔會取代面板", fix=f"改用副檔名 {SUFFIX}"
+                )
+            if old is not None and self._is_current(path) and path.exists():
+                answer = self._ask_to_keep(old)
+                if answer == QMessageBox.StandardButton.Cancel:
+                    return False
+                if answer == QMessageBox.StandardButton.Yes:
+                    kept = self._keep_original(path, old)
+            save_model(path, opened.model, opened.settings)
+        except LabControlError as error:
+            self._show_error("無法儲存模型檔", error)
+            return False
+        self._path, self._opened = path, replace(opened, upgraded_from=None)
+        self._saved_text = self._model_text()
+        self._check_modified()
+        if old is not None:
+            self._file_notices = ()
+            if kept is not None:
+                text = visible(f"升級前的檔案保留為「{kept.name}」")
+                self._file_notices = (Notice(Severity.HINT, text),)
+            self._show_messages()
+        return True
+
+    def _tell_saved(self, *, model: bool) -> None:
+        """``model`` 表示這次寫入了模型檔，因此說明面板調整過的參數不在其中。"""
+        text = f"已儲存：{self._path.name}"
+        if self._panel_path is not None:
+            text += f"、{self._panel_path.name}"
+        count = len(self.panel.adjusted) + sum(map(len, self._adjusted.values()))
+        if model and count:
+            text += f"（操作面板調整過的 {count} 個參數不會寫入模型）"
+        self.statusBar().showMessage(visible(text), _MESSAGE_MS)
+
+    def _keep_original(self, path: Path, version: int) -> Path:
+        try:
+            return keep_copy(path, f"v{version}")
+        except OSError as error:
+            raise ModelFileError(
+                f"無法保留原檔「{path.name}」，因此沒有存檔：{error.strerror or error}",
+                fix="確認資料夾有寫入權限，且磁碟還有空間；也可以用「另存模型…」存成其他名稱",
+            ) from error
+
+    def _choose_path(self, title: str, suggested: Path, filters: str, suffix: str) -> Path | None:
+        """詢問存檔的位置。檔案已存在時，對話框會先詢問是否取代。"""
+        while True:
+            dialog = QFileDialog(self, title, str(suggested.parent), filters)
+            dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+            dialog.setDefaultSuffix(suffix.removeprefix("."))
+            dialog.selectFile(suggested.name)
+            accepted = dialog.exec() == QFileDialog.DialogCode.Accepted
+            path = Path(dialog.selectedFiles()[0]) if accepted else None
+            dialog.deleteLater()
+            if path is None or path.suffix.lower() == suffix:
+                return path
+            # 「馬達.v2」的「.v2」會被當成副檔名而沒有補上。補上後的檔案如果已存在，
+            # 對話框還沒有詢問過是否取代，因此以新的名稱再問一次。
+            path = path.with_name(path.name + suffix)
+            if not path.exists():
+                return path
+            suggested = path
+
+    def _may_discard(self, *, panel: bool = True) -> bool:
+        """有未儲存的改變時先詢問；回傳是否可以繼續。``panel`` 表示面板也會被換掉。"""
+        panel = panel and self.panel.panel.modified
+        names = ["模型"] * self._model_modified + ["操作面板"] * panel
+        if not names:
+            return True
+        answer = self._ask_to_save("與".join(names))
+        if answer == QMessageBox.StandardButton.Save:
+            return self.save() if panel or self._path is None else self._write_model(self._path)
+        return answer == QMessageBox.StandardButton.Discard
+
+    def _ask_to_save(self, what: str) -> int:
+        buttons = QMessageBox.StandardButton
+        labels = {buttons.Save: "儲存", buttons.Discard: "不儲存", buttons.Cancel: "取消"}
+        return self._ask("儲存", f"{what}有未儲存的改變，要先儲存嗎？", labels)
+
+    def _ask_to_keep(self, version: int) -> int:
+        buttons = QMessageBox.StandardButton
+        text = (
+            f"這個檔案是第 {version} 版格式，存檔後舊版的 LabControl 無法開啟。\n"
+            "要在旁邊保留一份原檔嗎？"
+        )
+        labels = {buttons.Yes: "保留原檔", buttons.No: "不保留", buttons.Cancel: "取消存檔"}
+        return self._ask("儲存舊版格式的檔案", text, labels)
+
+    def _ask(self, title: str, text: str, labels: dict[QMessageBox.StandardButton, str]) -> int:
+        """顯示問題；第一個按鈕是預設，按 Esc 等於取消。"""
+        box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
+        for button, label in labels.items():
+            box.addButton(button).setText(label)
+        box.setDefaultButton(next(iter(labels)))
+        box.setEscapeButton(QMessageBox.StandardButton.Cancel)
+        return box.exec()
+
     # --- 面板檔 ---
 
     def _bound_names(self) -> dict[str, str]:
@@ -310,7 +521,7 @@ class MainWindow(QMainWindow):
         self.panel.panel.load(opened.items)
         self._panel_path, self._block_names = path, dict(opened.blocks)
         self._panel_notices = self._renamed_notices()
-        self._show_panel_file()
+        self._show_files()
 
     def _load_panel_beside_model(self) -> None:
         """自動載入的面板有問題時只列在訊息中，模型仍可使用。"""
@@ -324,7 +535,7 @@ class MainWindow(QMainWindow):
             self._panel_notices = (Notice(Severity.WARNING, text),)
 
     def choose_panel(self) -> None:
-        folder = str((self._panel_path or self._path).parent)
+        folder = str(self._suggested_panel.parent)
         path, _ = QFileDialog.getOpenFileName(self, "開啟面板檔", folder, _PANEL_FILTER)
         if path:
             self.open_panel(path)
@@ -335,8 +546,12 @@ class MainWindow(QMainWindow):
             return False
         try:
             load_panel(path)  # 檔案有問題時，不必先問是否儲存目前的面板
-            if not self._may_discard_panel():
-                return False
+            if self.panel.panel.modified:
+                answer = self._ask_to_save("操作面板")
+                if answer == QMessageBox.StandardButton.Save and not self.save_panel():
+                    return False
+                if answer == QMessageBox.StandardButton.Cancel:
+                    return False
             self._apply_panel(Path(path))
         except LabControlError as error:
             self._show_error("無法開啟面板檔", error)
@@ -353,18 +568,12 @@ class MainWindow(QMainWindow):
     def save_panel_as(self) -> bool:
         if self._opened is None:
             return False
-        path = self._choose_panel_path(self._panel_path or panel_path(self._path))
+        path = self._choose_path("儲存面板", self._suggested_panel, _PANEL_FILTER, PANEL_SUFFIX)
         return path is not None and self._write_panel(path)
 
-    def _choose_panel_path(self, suggested: Path) -> Path | None:
-        """檔案已存在時，對話框會先詢問是否取代。"""
-        dialog = QFileDialog(self, "儲存面板", str(suggested.parent), _PANEL_FILTER)
-        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
-        dialog.setDefaultSuffix(PANEL_SUFFIX.removeprefix("."))
-        dialog.selectFile(suggested.name)
-        accepted = dialog.exec() == QFileDialog.DialogCode.Accepted
-        dialog.deleteLater()
-        return Path(dialog.selectedFiles()[0]) if accepted else None
+    @property
+    def _suggested_panel(self) -> Path:
+        return self._panel_path or panel_path(self._path or Path(_UNTITLED + SUFFIX))
 
     def _write_panel(self, path: Path) -> bool:
         names = self._bound_names()
@@ -383,34 +592,18 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(visible(f"已儲存面板：{path.name}"), _MESSAGE_MS)
         return True
 
-    def _may_discard_panel(self) -> bool:
-        """面板有未儲存的改變時先詢問；回傳是否可以繼續。"""
-        if not self.panel.panel.modified:
-            return True
-        answer = self._ask_to_save()
-        if answer == QMessageBox.StandardButton.Save:
-            return self.save_panel()
-        return answer == QMessageBox.StandardButton.Discard
-
-    def _ask_to_save(self) -> int:
-        buttons = QMessageBox.StandardButton
-        box = QMessageBox(
-            QMessageBox.Icon.Question,
-            "儲存面板",
-            "操作面板有未儲存的改變，要先儲存嗎？",
-            buttons.Save | buttons.Discard | buttons.Cancel,
-            self,
-        )
-        labels = {buttons.Save: "儲存", buttons.Discard: "不儲存", buttons.Cancel: "取消"}
-        for button, label in labels.items():
-            box.button(button).setText(label)
-        box.setDefaultButton(buttons.Save)
-        box.setEscapeButton(buttons.Cancel)
-        return box.exec()
-
-    def _show_panel_file(self) -> None:
-        """更新存檔的按鈕與分頁名稱；星號表示有未儲存的改變。"""
+    def _show_files(self) -> None:
+        """更新標題、存檔的按鈕與面板的分頁名稱；星號表示有未儲存的改變。"""
         panel, opened = self.panel.panel, self._opened is not None
+        title = f"LabControl {__version__}"
+        if opened:
+            title = f"{self._name}{' *' if self._model_modified else ''} - {title}"
+            self._show_summary()
+        self.setWindowTitle(title)
+        self.save_action.setEnabled(
+            opened and (self._path is None or self._model_modified or panel.modified)
+        )
+        self.save_as_action.setEnabled(opened)
         self.open_panel_action.setEnabled(opened)
         self.save_panel_action.setEnabled(opened and panel.modified)
         self.save_panel_as_action.setEnabled(
@@ -429,26 +622,28 @@ class MainWindow(QMainWindow):
 
     def _show_model(self) -> None:
         self._hold = self._stopping = False
-        title = f"LabControl {__version__}"
-        if self._opened is not None and self._path is not None:
-            name, settings = visible(self._path.name), self._opened.settings
-            title = f"{name} - {title}"
-            model = self._opened.model
-            self.summary.setText(
-                visible(
-                    f"{name}：{len(model.nodes)} 個模組、{len(model.connections)} 條連線；"
-                    f"求解器 {settings.solver}，步長 {settings.step} 秒，到 {settings.stop_time} 秒"
-                )
-            )
-            self._decimals = _decimals(settings.step)
+        if self._opened is not None:
+            self._decimals = _decimals(self._opened.settings.step)
             self.table.set_plan(None)
             self.waveform.set_simulation(None)
             self.panel.set_execution(None, None)
             self.pages.setCurrentIndex(1)
-        self.setWindowTitle(title)
         self._show_messages()
-        self._show_panel_file()
+        self._show_files()
         self._refresh()
+
+    @property
+    def _name(self) -> str:
+        return _UNTITLED if self._path is None else visible(self._path.name)
+
+    def _show_summary(self) -> None:
+        model, settings = self._opened.model, self._opened.settings
+        self.summary.setText(
+            visible(
+                f"{self._name}：{len(model.nodes)} 個模組、{len(model.connections)} 條連線；"
+                f"求解器 {settings.solver}，步長 {settings.step} 秒，到 {settings.stop_time} 秒"
+            )
+        )
 
     def _show_messages(self, *extra: Notice) -> None:
         lines = [
@@ -561,6 +756,7 @@ class MainWindow(QMainWindow):
         status = None if self._execution is None else self._execution.status
         active = status is not None and status.state.active
         halted = self._hold and not self._stopping
+        self.new_action.setEnabled(not active)
         self.open_action.setEnabled(not active)
         self.diagram.set_editable(not active)
         self.run_action.setEnabled(halted if active else self._runnable)
@@ -638,7 +834,7 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self._may_discard_panel():
+        if not self._may_discard():
             event.ignore()
             return
         self._timer.stop()

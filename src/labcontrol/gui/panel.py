@@ -237,7 +237,7 @@ class Panel(QWidget):
         self._keys = itertools.count()
         self._history: list[tuple[ItemState, ...]] = [()]
         self._now = 0  # 目前的樣子在 ``_history`` 中的位置
-        self._saved: tuple[SavedItem, ...] = ()  # 上次存檔或載入時的內容
+        self._saved: tuple[SavedItem, ...] | None = ()  # 上次存檔或載入時的內容；None 是沒有檔案
 
     def add(
         self,
@@ -401,6 +401,11 @@ class Panel(QWidget):
 
     def mark_saved(self) -> None:
         self._saved = self.contents
+        self.history_changed.emit()
+
+    def mark_unsaved(self) -> None:
+        """目前的內容還沒有對應的檔案，例如模型已改存成其他名稱。"""
+        self._saved = None
         self.history_changed.emit()
 
     @property
