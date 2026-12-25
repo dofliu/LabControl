@@ -76,4 +76,4 @@ clamping：加上負載前的最高轉速 200.0 rad/s
 
 ## 驗證
 
-`tests/test_examples.py` 把每個範例和解析解、矩陣指數精確解或 python-control 比對，結果見 [M1 驗收報告](../docs/reports/M1.md)。`tests/test_example_panels.py` 在執行中拖動面板的滑桿，再和精確解比對，結果見 [M2 驗收報告](../docs/reports/M2.md)。
+`tests/test_examples.py` 把每個範例和解析解、矩陣指數精確解或 python-control 比對，結果見 [M1 驗收報告](../docs/reports/M1.md)。`tests/test_from_blank.py` 只用滑鼠與鍵盤，由空白畫面建立 RLC 電路與直流馬達，內容和範例檔相同，見 [M3 驗收報告](../docs/reports/M3.md)。`tests/test_example_panels.py` 在執行中拖動面板的滑桿，再和精確解比對，結果見 [M2 驗收報告](../docs/reports/M2.md)。
