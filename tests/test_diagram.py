@@ -15,7 +15,6 @@ from labcontrol.apps.diagram import (
     _spaced,
     arrange,
     block_height,
-    link_path,
     moved,
     place_missing,
     port_captions,
@@ -199,7 +198,9 @@ def random_model(seed, cyclic):
     links = []
     for i, target in enumerate(rank):
         for port in model.node(target).block.input_ports:
-            sources = [s for s in (rank if cyclic else rank[:i]) if model.node(s).block.output_ports]
+            sources = [
+                s for s in (rank if cyclic else rank[:i]) if model.node(s).block.output_ports
+            ]
             if sources and rng.random() < 0.5:
                 links.append(((rng.choice(sources), "y"), (target, port.name)))
     rng.shuffle(links)
@@ -308,7 +309,11 @@ def test_empty_model():
 
 def test_unavailable_blocks_and_missing_ports_are_arranged():
     model, ids = build(
-        {"甲": ("sources.clock", {}), "乙": ("math.gain", {}), "丙": ("output.scope", {"inputs": 2})},
+        {
+            "甲": ("sources.clock", {}),
+            "乙": ("math.gain", {}),
+            "丙": ("output.scope", {"inputs": 2}),
+        },
         [("甲", "乙", "u"), ("乙", "丙", "u2")],
     )
     model.set_params(ids["丙"], {"inputs": 1})
@@ -355,25 +360,6 @@ def test_captions_come_from_marks_or_labels():
     assert captions("sources.clock") == []
     assert captions("logic.split", output=True) == ["1", "2"]
     assert captions("control.pid") == ["設定值", "量測值", "自動", "手動輸入"]
-
-
-def test_links_leave_and_enter_horizontally():
-    model, ids = build(
-        {"甲": ("continuous.integrator", {}), "乙": ("math.sum", {"signs": "++"})},
-        [("甲", "乙", "u2"), ("乙", "乙", "u1")],
-    )
-    positions = {ids["甲"]: Point(5, 7), ids["乙"]: Point(300, 200)}
-    straight, loop = model.connections
-    assert link_path(model, positions, straight) == [(105, 37), (115, 37), (290, 240), (300, 240)]
-    # 接回自己時由上方繞過，不會被模組蓋住。
-    assert link_path(model, positions, loop) == [
-        (400, 230),
-        (410, 230),
-        (410, 190),
-        (290, 190),
-        (290, 220),
-        (300, 220),
-    ]
 
 
 def test_moving_aligns_the_anchor_and_keeps_the_others_relative():

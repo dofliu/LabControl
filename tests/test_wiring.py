@@ -683,3 +683,209 @@ def test_names_in_the_notice_are_plain_text(view):
         area = view.canvas.viewport().rect()
         assert area.contains(view.canvas.notice.geometry())
     assert isinstance(view.canvas._wire.start, PortRef)
+
+
+# --- 由連線拉出分支 ---
+
+
+def branched(view, *, second=True):
+    """一個時鐘接到上下兩個增益，另有一個未連接的增益。"""
+    model = Model(LIBRARY)
+    clock, upper, lower, spare = (model.add(kind) for kind in (CLOCK, GAIN, GAIN, GAIN))
+    model.connect((clock, "y"), (upper, "u"))
+    if second:
+        model.connect((clock, "y"), (lower, "u"))
+    model.place({clock: (0, 0), upper: (240, 0), lower: (240, 120), spare: (240, 240)})
+    view.set_model(model)
+    return model, (clock, upper, lower, spare)
+
+
+def on_screen(view, x, y):
+    return view.canvas.mapFromScene(QPointF(x, y))
+
+
+def press_move_release(view, start, end, qtbot):
+    port = view.canvas.viewport()
+    qtbot.mousePress(port, LEFT, pos=start)
+    for at in (start + QPoint(15, 15), end):
+        move = QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(at), port.mapToGlobal(QPointF(at)), NONE, LEFT, PLAIN
+        )
+        QApplication.sendEvent(port, move)
+    qtbot.mouseRelease(port, LEFT, pos=end)
+
+
+def test_dragging_from_a_link_adds_a_branch(view, qtbot):
+    model, (clock, upper, _, spare) = branched(view, second=False)
+    press_move_release(view, on_screen(view, 160, 30), on_screen(view, 240, 270), qtbot)
+    assert links(model) == [((clock, "y"), (upper, "u")), ((clock, "y"), (spare, "u"))]
+    first, second = view.canvas.diagram.links
+    assert first.dots == second.dots and len(first.dots) == 1
+    assert first.points[0] == second.points[0]
+
+
+def test_branch_only_connects_to_free_inputs(view, qtbot):
+    model, (_, upper, _, _) = branched(view)
+    before = links(model)
+    press_move_release(view, on_screen(view, 130, 30), on_screen(view, 290, 30), qtbot)
+    assert links(model) == before and "不能連接" in view.canvas.notice.text()
+    press_move_release(view, on_screen(view, 130, 30), on_screen(view, 40, 200), qtbot)
+    assert links(model) == before  # 在空白處放開
+    view.set_editable(False)
+    press_move_release(view, on_screen(view, 130, 30), on_screen(view, 240, 270), qtbot)
+    assert links(model) == before
+
+
+def test_shared_part_selects_every_link_through_it(view, qtbot):
+    model, _ = branched(view)
+    port = view.canvas.viewport()
+    items = view.canvas.diagram.links
+    (dot,) = items[0].dots
+    trunk = on_screen(view, (100 + dot.x) / 2, 30)
+    only_upper = on_screen(view, dot.x + 7, 30)  # 避開轉角與埠的範圍
+    only_lower = on_screen(view, dot.x, 90)
+
+    def chosen():
+        return [item.isSelected() for item in items]
+
+    qtbot.mouseClick(port, LEFT, pos=trunk)
+    assert chosen() == [True, True]
+    assert {item.zValue() for item in items} == {-0.5}
+    qtbot.mouseClick(port, LEFT, pos=only_upper)
+    assert chosen() == [True, False]
+    qtbot.mouseClick(port, LEFT, CTRL, pos=only_lower)
+    assert chosen() == [True, True]
+    qtbot.mouseClick(port, LEFT, CTRL, pos=trunk)
+    assert chosen() == [False, False]
+    qtbot.mouseClick(port, LEFT, pos=trunk)
+    qtbot.keyClick(view.canvas, Qt.Key.Key_Delete)
+    assert links(model) == []
+
+
+def test_lines_are_routed_again_after_moving(view, qtbot):
+    """移到連線上的模組，放開後連線繞過它；取消時回到原本的走法。"""
+    model, (_, _, _, spare) = branched(view)
+    diagram = view.canvas.diagram
+    before = [list(item.points) for item in diagram.links]
+    port = view.canvas.viewport()
+    body = on_screen(view, 290, 270)
+    start, target = diagram.blocks[spare].pos(), on_screen(view, 170, 30)
+    qtbot.mousePress(port, LEFT, pos=body)
+    move = QMouseEvent(
+        QEvent.Type.MouseMove, QPointF(target), port.mapToGlobal(QPointF(target)), NONE, LEFT, PLAIN
+    )
+    QApplication.sendEvent(port, move)
+    assert diagram.blocks[spare].pos() != start
+    assert [item.points for item in diagram.links] == before  # 不相連的連線放開後才重算
+    qtbot.keyClick(view.canvas, Qt.Key.Key_Escape)
+    qtbot.mouseRelease(port, LEFT, pos=target)
+    assert [item.points for item in diagram.links] == before
+    qtbot.mousePress(port, LEFT, pos=body)
+    QApplication.sendEvent(port, move)
+    qtbot.mouseRelease(port, LEFT, pos=target)
+    assert [item.points for item in diagram.links] != before
+    # 畫面和直接開啟這個模型相同。
+    shown = [(item.link, item.points, item.dots) for item in diagram.links]
+    view.set_model(model)
+    assert [(item.link, item.points, item.dots) for item in view.canvas.diagram.links] == shown
+
+
+def drawn(view):
+    return [(item.link, item.points, item.dots) for item in view.canvas.diagram.links]
+
+
+def test_lines_after_nudging_or_cancelling_match_a_reopened_model(view):
+    model = load_model(EXAMPLES / "dc_motor_speed.lcmodel", LIBRARY).model
+    view.set_model(model)
+    diagram, before = view.canvas.diagram, drawn(view)
+    changed = 0
+    for block_id in list(diagram.blocks):
+        start = model.position(block_id)
+        diagram.clearSelection()
+        diagram.press(diagram.blocks[block_id], QPointF(0, 0))
+        diagram.drag_to(QPointF(170, 130), True)
+        changed += drawn(view) != before
+        diagram.cancel()
+        assert drawn(view) == before
+        diagram.nudge(170, 130)
+        shown = drawn(view)
+        diagram.set_model(model)
+        assert drawn(view) == shown
+        model.place({block_id: start})
+        diagram.set_model(model)
+        assert drawn(view) == before
+    assert changed == len(diagram.blocks)
+
+
+def test_crossing_of_different_outputs_selects_one(view, qtbot):
+    model = Model(LIBRARY)
+    a, b, c, d = (model.add(kind) for kind in (CLOCK, CLOCK, GAIN, GAIN))
+    model.connect((a, "y"), (d, "u"))
+    model.connect((b, "y"), (c, "u"))
+    model.place({a: (0, 0), b: (0, 200), c: (400, 0), d: (400, 200)})
+    view.set_model(model)
+    items = view.canvas.diagram.links
+    crossing = next(
+        QPointF(x, y)
+        for first, second in (items, items[::-1])
+        for (x, y1), (x2, y2) in pairwise(first.points)
+        for (x3, y), (x4, y4) in pairwise(second.points)
+        if x == x2 and y == y4 and min(y1, y2) < y < max(y1, y2) and min(x3, x4) < x < max(x3, x4)
+    )
+    assert len(view.canvas.diagram.links_at(crossing)) == 2
+    assert not any(item.dots for item in items)
+    qtbot.mouseClick(view.canvas.viewport(), LEFT, pos=view.canvas.mapFromScene(crossing))
+    assert [item.isSelected() for item in items].count(True) == 1
+
+
+def test_block_on_top_of_a_link_is_moved_instead_of_branching(view, qtbot):
+    model, (_, _, lower, spare) = branched(view, second=False)
+    model.place({spare: (90, 0)})  # 蓋住輸出埠旁的連線
+    view.set_model(model)
+    before = links(model)
+    assert view.canvas.diagram.links_at(QPointF(104, 30)) == []
+    press_move_release(view, on_screen(view, 104, 30), on_screen(view, 104, 230), qtbot)
+    assert links(model) == before and model.position(spare) == (90, 200)
+
+
+@pytest.mark.parametrize("key", [CTRL, Qt.KeyboardModifier.ShiftModifier])
+def test_modifier_keys_select_instead_of_branching(view, qtbot, key):
+    model, (*_, spare) = branched(view, second=False)
+    port, start = view.canvas.viewport(), on_screen(view, 160, 30)
+    qtbot.mousePress(port, LEFT, key, pos=start)
+    assert view.canvas._wire is None
+    qtbot.mouseRelease(port, LEFT, key, pos=start)
+
+
+def test_broken_link_has_no_branch(view, qtbot):
+    model, (clock, upper, *_) = branched(view, second=False)
+    view.canvas.diagram.links[0].broken = True
+    qtbot.mousePress(view.canvas.viewport(), LEFT, pos=on_screen(view, 160, 30))
+    assert view.canvas._wire is None
+    qtbot.mouseRelease(view.canvas.viewport(), LEFT, pos=on_screen(view, 160, 30))
+
+
+def test_branch_point_and_preview_are_drawn(view, qtbot):
+    branched(view)
+    (dot,) = view.canvas.diagram.links[0].dots
+    port = view.canvas.viewport()
+
+    def color(x, y):
+        at = on_screen(view, x, y)
+        return port.grab().toImage().pixelColor(at)
+
+    base = view.palette().color(QPalette.ColorRole.Base)
+    # 連線往左、右、下，正上方只有圓點會塗到。
+    assert color(dot.x, dot.y - 2).lightness() < base.lightness() - 60
+    start = on_screen(view, 130, 30)
+    qtbot.mousePress(port, LEFT, pos=start)
+    end = start + QPoint(0, 100)
+    move = QMouseEvent(
+        QEvent.Type.MouseMove, QPointF(end), port.mapToGlobal(QPointF(end)), NONE, LEFT, PLAIN
+    )
+    QApplication.sendEvent(port, move)
+    image = port.grab().toImage()
+    column = [image.pixelColor(start + QPoint(0, dy)) for dy in range(10, 90)]
+    assert sum(c.lightness() < base.lightness() - 60 for c in column) > 20  # 由按下的位置拉出虛線
+    qtbot.keyClick(view.canvas, Qt.Key.Key_Escape)
+    qtbot.mouseRelease(port, LEFT, pos=end)

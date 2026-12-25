@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from labcontrol.core.block import Block
-from labcontrol.core.model import POSITION_LIMIT, Connection, Model, Point
+from labcontrol.core.model import POSITION_LIMIT, Model, Point
 
 GRID = 10  # 格線；模組的大小與埠的位置都是它的倍數，水平的連線才能拉直
 WIDTH = 100
@@ -52,26 +52,6 @@ def port_captions(block: Block, *, output: bool) -> list[str]:
     return [
         mark or port.label.removeprefix(prefix) for mark, port in zip(marks, ports, strict=True)
     ]
-
-
-def link_path(model: Model, positions: Mapping[str, Point], link: Connection) -> list[Point]:
-    """連線經過的點，由輸出埠到輸入埠。中間是直線，可能經過其他模組。
-
-    接回同一個模組時由上方繞過，否則整條線都會被模組蓋住。
-    """
-
-    def locate(ref, output: bool) -> Point:
-        corner = positions[ref.block_id]
-        offset = port_offset(model.node(ref.block_id).block, ref.port, output=output)
-        return Point(corner.x + offset.x, corner.y + offset.y)
-
-    start, end = locate(link.source, True), locate(link.target, False)
-    leave, enter = Point(start.x + STUB, start.y), Point(end.x - STUB, end.y)
-    around = []
-    if link.source.block_id == link.target.block_id:
-        above = positions[link.source.block_id].y - STUB
-        around = [Point(leave.x, above), Point(enter.x, above)]
-    return [start, leave, *around, enter, end]
 
 
 def moved(starts: Mapping[str, Point], anchor: str, dx: float, dy: float) -> dict[str, Point]:
