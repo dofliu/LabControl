@@ -28,6 +28,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from labcontrol.apps.paramtext import format_number
 from labcontrol.core.errors import visible
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
 from labcontrol.gui.animation import Animation
@@ -40,7 +41,7 @@ from labcontrol.gui.display_base import (
     sized_font,
     themed_color,
 )
-from labcontrol.gui.panel_item import UNIT_TEXT, Text, format_number, round_up
+from labcontrol.gui.panel_item import UNIT_TEXT, Text, round_up
 
 _FILL = 1000  # 圖形的延展比例，遠大於上下的留白
 _MIN_FONT = 8  # 刻度文字的最小高度（點）

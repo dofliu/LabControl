@@ -17,16 +17,6 @@ from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
 UNIT_TEXT = "只用於顯示；空白時使用綁定的單位"
 
 
-def format_number(value: float) -> str:
-    return format(value, ".10g")
-
-
-def exact_number(value: float) -> str:
-    """供編輯的文字；讀回時和原本的值完全相同。"""
-    text = format_number(value)
-    return text if float(text) == value else repr(float(value))
-
-
 def round_up(value: float) -> float:
     """不小於 ``value`` 的 1、2、5 乘以 10 的次方。"""
     exponent = math.floor(math.log10(value))

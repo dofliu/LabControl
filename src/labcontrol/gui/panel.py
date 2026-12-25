@@ -31,12 +31,13 @@ from labcontrol.apps.binding import (
 )
 from labcontrol.apps.layout import CELL, Rect, find_space, round_up
 from labcontrol.apps.panelfile import SavedItem
+from labcontrol.apps.paramtext import format_number
 from labcontrol.core.errors import LabControlError
 from labcontrol.engine.execution import Execution
 from labcontrol.gui.controls import CONTROLS, Control
 from labcontrol.gui.displays import DISPLAYS, Display
 from labcontrol.gui.panel_editor import PanelEditor
-from labcontrol.gui.panel_item import PanelItem, Text, format_number
+from labcontrol.gui.panel_item import PanelItem, Text
 
 _BINDING_NAMES = {ParamBinding: "參數", SignalBinding: "訊號", SignalsBinding: "一組訊號"}
 _HISTORY = 100  # 可以復原的步數

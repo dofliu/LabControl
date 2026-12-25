@@ -21,12 +21,13 @@ from PySide6.QtWidgets import (
 
 from labcontrol.apps.adjustments import Adjustment, adjustments, restore
 from labcontrol.apps.layout import ARRANGEMENTS, needed
+from labcontrol.apps.paramtext import format_number
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model
 from labcontrol.engine.execution import Execution
 from labcontrol.gui.item_dialog import ItemDialog
 from labcontrol.gui.panel import Panel
-from labcontrol.gui.panel_item import Text, format_number
+from labcontrol.gui.panel_item import Text
 
 _MAX_TEXT = 40
 _EDIT_HINT = "拖曳移動，拉控制點縮放，雙擊修改，按住 Ctrl 點選可複選，Delete 刪除"

@@ -32,6 +32,7 @@ from labcontrol.apps.binding import (
     ValueKind,
     link_param,
 )
+from labcontrol.apps.paramtext import exact_number, parse_number
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model
 from labcontrol.core.signals import SignalKind
@@ -41,8 +42,8 @@ from labcontrol.engine.execution import Execution
 from labcontrol.gui.controls import CONTROLS, Button, Control, Dropdown, Switch
 from labcontrol.gui.displays import DISPLAYS
 from labcontrol.gui.panel import BoundItem
-from labcontrol.gui.panel_item import exact_number, is_dark, round_up
-from labcontrol.gui.property_form import PropertyForm, parse_number
+from labcontrol.gui.panel_item import is_dark, round_up
+from labcontrol.gui.property_form import PropertyForm
 from labcontrol.gui.signal_rows import SignalRows
 
 _NUMERIC = (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)

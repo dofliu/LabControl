@@ -345,13 +345,20 @@ class ParamSpec:
             array >= high if self.exclusive_maximum else array > high
         )
         if too_low or too_high:
-            unit = f" {self.unit}" if self.unit not in (None, "1") else ""
-            rules = []
-            if low is not None:
-                rules.append(f"{'大於' if self.exclusive_minimum else '大於或等於'} {low}{unit}")
-            if high is not None:
-                rules.append(f"{'小於' if self.exclusive_maximum else '小於或等於'} {high}{unit}")
-            raise self._error(f"的值「{shown}」超出範圍", f"輸入{'，且'.join(rules)}的值", block)
+            rules = "，且".join(self.limit_rules())
+            raise self._error(f"的值「{shown}」超出範圍", f"輸入{rules}的值", block)
+
+    def limit_rules(self) -> list[str]:
+        """上下限的說明，例如「大於 0 s」；沒有限制時是空的。"""
+        unit = f" {self.unit}" if self.unit not in (None, "1") else ""
+        rules = []
+        if self.minimum is not None:
+            rule = "大於" if self.exclusive_minimum else "大於或等於"
+            rules.append(f"{rule} {self.minimum:.10g}{unit}")
+        if self.maximum is not None:
+            rule = "小於" if self.exclusive_maximum else "小於或等於"
+            rules.append(f"{rule} {self.maximum:.10g}{unit}")
+        return rules
 
     def _conversion(self, unit: str, block: str | None) -> Conversion:
         if self.kind in (ParamKind.BOOLEAN, ParamKind.TEXT, ParamKind.CHOICE):

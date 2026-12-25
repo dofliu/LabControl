@@ -38,9 +38,10 @@ from PySide6.QtWidgets import (
 )
 
 from labcontrol.apps.binding import ValueKind
+from labcontrol.apps.paramtext import format_number
 from labcontrol.core.errors import visible
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
-from labcontrol.gui.panel_item import UNIT_TEXT, PanelItem, Text, format_number, round_up
+from labcontrol.gui.panel_item import UNIT_TEXT, PanelItem, Text, round_up
 
 # 沒有指定間隔時，滑桿與旋鈕最多分成這麼多格；方向鍵一次移動 _KEY_CELLS 格。
 _CELLS = 1000

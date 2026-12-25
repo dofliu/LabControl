@@ -7,7 +7,6 @@ import sys
 import traceback
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
@@ -27,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from labcontrol import __version__
+from labcontrol.apps.adjustments import Adjustment, unchanged
 from labcontrol.apps.checking import Notice, examine, prepare
 from labcontrol.apps.panelfile import SUFFIX as PANEL_SUFFIX
 from labcontrol.apps.panelfile import (
@@ -38,6 +38,7 @@ from labcontrol.apps.panelfile import (
     renamed,
     save_panel,
 )
+from labcontrol.apps.paramtext import describe_param
 from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Severity
@@ -71,7 +72,8 @@ class MainWindow(QMainWindow):
         self._execution: Execution | None = None
         self._notices: tuple[Notice, ...] = ()
         self._file_notices: tuple[Notice, ...] = ()  # 開啟檔案時的說明，編輯模型後仍保留
-        self._adjusted: dict[str, dict[str, Any]] = {}  # 編輯模型前調整的參數，準備好模擬時套用
+        # 編輯模型前調整的參數，準備好模擬時套用
+        self._adjusted: dict[str, dict[str, Adjustment]] = {}
         self._panel_path: Path | None = None  # 面板存檔的位置；還沒存檔時是 None
         self._panel_notices: tuple[Notice, ...] = ()
         self._block_names: dict[str, str] = {}  # 面板綁定的模組，存檔或加入時的名稱
@@ -146,7 +148,7 @@ class MainWindow(QMainWindow):
     def _build_central(self) -> None:
         welcome = QLabel(
             "還沒有開啟模型\n\n按「開啟」選擇模型檔，例如專案 examples 資料夾中的範例。\n"
-            "目前可以加入、連接與刪除模組，但還不能修改參數與存檔；建立模型請使用 Python，做法見 docs/USER_GUIDE.md。"
+            "目前可以加入、連接、修改與刪除模組，但還不能存檔；要保存的模型請使用 Python，做法見 docs/USER_GUIDE.md。"
         )
         welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
         welcome.setWordWrap(True)
@@ -157,6 +159,7 @@ class MainWindow(QMainWindow):
         self.waveform = Waveform()
         self.diagram = DiagramView(self._registry)
         self.diagram.edited.connect(self._model_edited)
+        self.diagram.edit_requested.connect(self._edit_block)
         self.diagram.failed.connect(self._show_error)
         self.views = QTabWidget()
         self.views.addTab(self.waveform, "波形圖")
@@ -257,13 +260,26 @@ class MainWindow(QMainWindow):
         """模型改變後重新檢查。先前的結果不再對應這個模型，因此清除；調整過的參數保留。
 
         已刪除的模組的調整也留著，復原刪除後才會一起回來；識別碼不重複使用，不會套用到其他模組。
+        模型中的參數值改變時（修改、復原或重做），以模型的值為準，不再使用這個參數的調整。
         """
         for item in self.panel.adjusted:
-            self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item.current
+            self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item
         self._execution = None
-        self._notices = examine(self._opened.model, self._opened.settings)
+        model = self._opened.model
+        dropped = []
+        for block_id in {node.id for node in model.nodes} & self._adjusted.keys():
+            for item in list(self._adjusted[block_id].values()):
+                if not unchanged(model, item):
+                    dropped.append(self._adjusted[block_id].pop(item.spec.name))
+        self._notices = (*examine(model, self._opened.settings), *map(_dropped, dropped))
         self._show_model()
         self._prepare_early()
+
+    def _edit_block(self, block_id: str) -> None:
+        # 包含模型不能執行、還沒套用的調整。
+        items = [*self._adjusted.get(block_id, {}).values()]
+        items += [item for item in self.panel.adjusted if item.block_id == block_id]
+        self.diagram.edit_block(block_id, {item.spec.name: item.current for item in items})
 
     # --- 面板檔 ---
 
@@ -504,8 +520,12 @@ class MainWindow(QMainWindow):
             return
         present = {node.id for node in self._opened.model.nodes}
         for block_id in present & self._adjusted.keys():
-            # 先前已檢查過，編輯時沒有改變這些模組。
-            self._execution.tune(block_id, self._adjusted.pop(block_id))
+            items = self._adjusted.pop(block_id).values()
+            try:
+                self._execution.tune(block_id, {item.spec.name: item.current for item in items})
+            except LabControlError:  # 和修改後的其他參數互相衝突，例如調整的下限高於新的上限
+                self._notices += tuple(map(_dropped, items))
+                self._show_messages()
         self.table.set_plan(simulation.plan)
         self.waveform.set_simulation(simulation)
         self.panel.set_execution(self._execution, self._opened.model)
@@ -625,6 +645,14 @@ class MainWindow(QMainWindow):
         if self._execution is not None:
             self._execution.stop(_CLOSE_TIMEOUT)
         super().closeEvent(event)
+
+
+def _dropped(item: Adjustment) -> Notice:
+    text = (
+        f"「{item.block_name}」的參數已在模型中改變，不再使用操作面板對「{item.spec.label}」的調整"
+        f"（{describe_param(item.spec, item.current)}）"
+    )
+    return Notice(Severity.HINT, visible(text))
 
 
 def _decimals(step: str) -> int:

@@ -11,14 +11,15 @@ from numbers import Integral
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
+import numpy as np
+
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.shapes import infer_shapes
 from labcontrol.core.signals import Shape, SignalError, describe_shape
 from labcontrol.core.spec import BlockSpec, PortSpec, check_si_units
-from labcontrol.core.units import Temperature, UnitError, conversion
-
+from labcontrol.core.units import Quantity, Temperature, UnitError, conversion
 
 POSITION_LIMIT = 10_000_000  # 座標的絕對值上限，遠大於實際需要，只用來擋下錯誤的內容
 
@@ -291,14 +292,41 @@ class Model:
         因參數不合規格而無法使用的模組，改正參數後就能恢復。
         """
         node = self.node(block_id)
-        cls = type(node.block)
-        if node.problem is not None:
-            if node.type_id not in self._registry:
-                raise node.problem
-            cls = self._registry.get(node.type_id)
-            if cls.spec.version != node.version:
-                raise node.problem
+        cls = self.block_class(block_id)
         self._nodes[block_id] = _build(block_id, cls, node.name, {**node.params, **changes})
+
+    def block_class(self, block_id: str) -> type[Block]:
+        """模組的類別，供產生參數的表單。沒有這種模組或版本不同，不能修改參數時丟出原因。"""
+        node = self.node(block_id)
+        if node.problem is None:
+            return type(node.block)
+        if node.type_id not in self._registry:
+            raise node.problem
+        cls = self._registry.get(node.type_id)
+        if cls.spec.version != node.version:
+            raise node.problem
+        return cls
+
+    def configure(self, block_id: str, name: str, params: Mapping[str, Any]) -> bool:
+        """一次設定名稱與全部的參數，沒有列出的參數使用預設值；沒有改變時回傳 False。
+
+        內容相同時不建立新的模組，介面才不會把按下「套用」當成一次修改。
+        """
+        node = self.node(block_id)
+        name = self._check_name(name, block_id)
+        if same_value(dict(node.params), dict(params)):
+            if name == node.name:
+                return False
+            _set_name(node, name)
+            return True
+        cls = self.block_class(block_id)
+        try:
+            self._nodes[block_id] = _build(block_id, cls, name, params)
+        except LabControlError:
+            raise
+        except Exception as found:
+            raise _crashed(found, name) from found
+        return True
 
     def connect(self, source: tuple[str, str], target: tuple[str, str]) -> None:
         """由輸出埠接到輸入埠。跟隨輸入的維度要看整個模型，由 ``check`` 檢查。"""
@@ -562,6 +590,18 @@ class Model:
         if any(node.name == name and node.id != block_id for node in self.nodes):
             raise ModelError(f"模組名稱「{name}」已經使用", fix="改用不同的名稱")
         return name
+
+
+def same_value(a: Any, b: Any) -> bool:
+    """兩個參數原值是否相同；1 與 1.0 相同，單位的寫法不同則不同。"""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_value(a[key], b[key]) for key in a)
+    if isinstance(a, Quantity) and isinstance(b, Quantity):
+        return a.unit == b.unit and same_value(a.value, b.value)
+    a, b = (x.tolist() if isinstance(x, np.ndarray | np.generic) else x for x in (a, b))
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(map(same_value, a, b))
+    return isinstance(a, bool) == isinstance(b, bool) and bool(a == b)
 
 
 def _set_name(node: Node, name: str) -> None:

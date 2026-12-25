@@ -41,6 +41,12 @@ def adjustments(execution: Execution, model: Model) -> tuple[Adjustment, ...]:
     return tuple(found)
 
 
+def unchanged(model: Model, item: Adjustment) -> bool:
+    """模型中這個參數的值是否和調整時相同；不同時以模型的值為準，調整不再適用。"""
+    params = model.node(item.block_id).block.params
+    return item.spec.name in params and _same(item.spec, item.original, params[item.spec.name])
+
+
 def restore(execution: Execution, items: Iterable[Adjustment]) -> None:
     """改回模型的值。同一個模組的參數一起改回，互相限制的參數（例如上下限）才不會被拒絕。"""
     changes: dict[str, dict[str, Any]] = {}

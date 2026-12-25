@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -17,24 +16,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
-from labcontrol.gui.panel_item import exact_number
+from labcontrol.apps.paramtext import parse_param, value_text
+from labcontrol.core.spec import ParamKind, ParamSpec
 
 _LINES = (3, 9)  # 多行文字欄位顯示的行數：最少與最多，依預設值的行數決定
-
-
-def parse_number(text: str, label: str) -> float:
-    """使用者輸入的數值；接受全形數字。"""
-    try:
-        return float(unicodedata.normalize("NFKC", text).strip().replace("−", "-"))
-    except ValueError:
-        raise ParameterError(
-            f"「{label}」的值「{text}」不是數值", fix="輸入數值，例如 1.5 或 2e-3"
-        ) from None
+_MAX_LENGTH = 10_000_000  # 預設的 32767 個字會悄悄截掉較長的陣列
 
 
 class PropertyForm(QWidget):
-    """每個屬性一列。可用於數值、整數、布林、文字與選項，不支援陣列。
+    """每個屬性一列，欄位依參數的型別決定。
 
     ``touched`` 是使用者決定的屬性，建議值不會取代；由程式填入的建議值不算。``loaded`` 是其中
     由 ``load`` 填入、使用者這次還沒有改過的屬性。
@@ -58,10 +48,13 @@ class PropertyForm(QWidget):
             field = self._field(spec)
             field.setToolTip(spec.description)
             field.setAccessibleName(spec.label)
-            unit = f"（{spec.unit}）" if spec.unit not in (None, "1") else ""
-            layout.addRow(f"{spec.label}{unit}", field)
             self.fields[spec.name] = field
+            self._add_row(spec, field)
         self.fill({spec.name: spec.default for spec in self._specs.values()})
+
+    def _add_row(self, spec: ParamSpec, field: QWidget) -> None:
+        unit = f"（{spec.unit}）" if spec.unit not in (None, "1") else ""
+        self.layout_rows.addRow(f"{spec.label}{unit}", field)
 
     def _field(self, spec: ParamSpec) -> QWidget:
         def edit(*_: object) -> None:
@@ -86,6 +79,7 @@ class PropertyForm(QWidget):
             field.textChanged.connect(edit)
         else:
             field = QLineEdit()
+            field.setMaxLength(_MAX_LENGTH)
             field.setPlaceholderText(spec.description)
             field.textEdited.connect(edit)
         return field
@@ -105,7 +99,7 @@ class PropertyForm(QWidget):
                 field.setPlainText(value)
                 field.blockSignals(blocked)
             else:
-                field.setText(value if isinstance(value, str) else exact_number(value))
+                field.setText(value_text(value))
 
     def load(self, values: Mapping[str, Any]) -> None:
         """填入先前的設定；和目前的建議值不同的，視為使用者決定的屬性。"""
@@ -145,9 +139,7 @@ class PropertyForm(QWidget):
         values = {}
         for name, spec in self._specs.items():
             value = self.raw(name)
-            if spec.kind in (ParamKind.REAL, ParamKind.INTEGER):
-                value = parse_number(value, spec.label)
-                if spec.kind is ParamKind.INTEGER and value.is_integer():
-                    value = int(value)
+            if isinstance(value, str) and spec.kind is not ParamKind.CHOICE:
+                value = parse_param(spec, value)
             values[name] = spec.check(value)
         return values

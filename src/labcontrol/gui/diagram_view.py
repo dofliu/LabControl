@@ -1,4 +1,4 @@
-"""方塊圖的畫面：模組圖形、連線與格線，以及平移、縮放、選取、移動、連接、刪除與復原。
+"""方塊圖的畫面：模組圖形、連線與格線，以及平移、縮放、選取、移動、連接、刪除、修改與復原。
 
 外觀完全由模組的規格產生，不為個別模組寫專用的圖形。大小與位置的計算在 ``apps/diagram.py``，
 連線的走法在 ``apps/routing.py``。
@@ -9,8 +9,9 @@ from __future__ import annotations
 import html
 import math
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -65,6 +66,7 @@ from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import POSITION_LIMIT, Connection, Model, Node, Point, PortRef
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import PortSpec
+from labcontrol.gui.block_dialog import BlockDialog
 from labcontrol.gui.display_base import sized_font, themed_color
 from labcontrol.gui.palette import BLOCK_MIME, BlockPalette
 
@@ -86,7 +88,7 @@ _PORT_PIXELS, _PORT_SIDE_PIXELS = 8, 6  # 在畫面上的最小範圍：往外�
 _NOTICE_MARGIN = 8
 _NOTICE_MS = 6000  # 不能連接時，放開滑鼠後說明保留的時間
 _HINT = (
-    "由埠或連線拖曳到另一個埠可連接，拖曳方塊可移動，選取後按 Delete 刪除；在空白處拖曳可框選，"
+    "由埠或連線拖曳到另一個埠可連接，拖曳方塊可移動，雙擊可修改參數，選取後按 Delete 刪除；在空白處拖曳可框選，"
     "按住 Ctrl 點選可複選；滾輪縮放，按住中鍵或空白鍵拖曳可平移"
 )
 
@@ -303,7 +305,7 @@ class LinkItem(QGraphicsItem):
 class DiagramScene(QGraphicsScene):
     """方塊圖的內容。移動完成時才寫入模型，拖曳途中可以取消。"""
 
-    changed = Signal()  # 模組或連線有增減；只移動位置時不發出
+    changed = Signal()  # 模組、參數或連線改變；只移動位置時不發出
     history_changed = Signal()  # 能否復原或重做可能已改變
 
     def __init__(self, parent: QWidget) -> None:
@@ -344,18 +346,18 @@ class DiagramScene(QGraphicsScene):
             self.history_changed.emit()
 
     def go(self, offset: int) -> list[str] | None:
-        """復原（-1）或重做（1）一步，並選取因此出現、移動或重新連接的部分。
+        """復原（-1）或重做（1）一步，並選取因此出現、改變、移動或重新連接的部分。
 
         回傳這些部分所在的模組；拖曳途中或沒有可以進行的步驟時回傳 None。
         """
         if self.history is None or self._starts:
             return None
-        places = {i: self.model.position(i) for i in self.blocks}
+        before = {node.id: self._look(node) for node in self.model.nodes}
         links = {item.link for item in self.links}
         rewired = self.history.rewires(offset)
         if not self.history.go(offset):
             return None
-        chosen = [n.id for n in self.model.nodes if places.get(n.id) != self.model.position(n.id)]
+        chosen = [n.id for n in self.model.nodes if before.get(n.id) != self._look(n)]
         if rewired:
             self._rebuild()
         else:
@@ -372,6 +374,23 @@ class DiagramScene(QGraphicsScene):
             self.changed.emit()
         self.history_changed.emit()
         return chosen
+
+    def _look(self, node: Node) -> tuple[int, str, Point | None]:
+        """用來判斷模組是否改變；修改參數時模型會換成新的 ``Node``。"""
+        return id(node), node.name, self.model.position(node.id)
+
+    def configure(self, block_id: str, name: str, params: Mapping[str, Any]) -> None:
+        """修改名稱與參數；不合規格時丟出錯誤，模型與畫面都不變。"""
+        self.cancel()
+        node = self.model.node(block_id)
+        old = node.name
+        if not self.model.configure(block_id, name, params):
+            return
+        now = self.model.node(block_id)
+        self._rebuild()  # 埠的數量、方塊的高度與連線是否有效都可能改變
+        self.blocks[block_id].setSelected(True)
+        self._record(f"改名「{old}」為「{now.name}」" if now is node else f"修改「{now.name}」")
+        self.changed.emit()
 
     def _update_links(self) -> None:
         """讓畫面上的連線與模型相同；沒有改變的連線保留原本的圖形與選取。"""
@@ -525,6 +544,10 @@ class DiagramScene(QGraphicsScene):
         """選取的模組，依加入模型的順序。"""
         return [block_id for block_id, item in self.blocks.items() if item.isSelected()]
 
+    @property
+    def moving(self) -> bool:
+        return bool(self._starts)
+
     def select_all(self) -> None:
         for item in self.blocks.values():
             item.setSelected(True)
@@ -617,6 +640,7 @@ class DiagramCanvas(QGraphicsView):
     """可以平移與縮放的畫布。"""
 
     zoom_changed = Signal()
+    edit_requested = Signal(str)  # 要修改的模組
     failed = Signal(str, object)  # 標題與錯誤
 
     def __init__(self) -> None:
@@ -925,6 +949,13 @@ class DiagramCanvas(QGraphicsView):
             self._cancel_wire()  # 收起先前的說明
             self.diagram.delete_selection()
 
+    def request_edit(self) -> None:
+        """修改選取的模組；沒有選取或選取兩個以上時不處理。"""
+        chosen = self.diagram.selection
+        if len(chosen) == 1 and self._wire is None and not self.diagram.moving:
+            self._cancel_wire()  # 收起先前的說明
+            self.edit_requested.emit(chosen[0])
+
     def can_go(self, offset: int) -> bool:
         """能否復原（-1）或重做（1）。執行中只能復原與重做移動。"""
         history = self.diagram.history
@@ -1011,6 +1042,17 @@ class DiagramCanvas(QGraphicsView):
             if not self._press_port(event):
                 super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        at = self.mapToScene(event.position().toPoint())
+        block_id = self.diagram.block_at(at) if self.diagram.model is not None else None
+        left = event.button() is Qt.MouseButton.LeftButton
+        if block_id is None or not left or self._space or self._pan is not None:
+            super().mouseDoubleClickEvent(event)
+            return
+        self.diagram.clearSelection()
+        self.diagram.blocks[block_id].setSelected(True)
+        self.request_edit()
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._pan is None:
             if self._wire is not None:
@@ -1052,6 +1094,8 @@ class DiagramCanvas(QGraphicsView):
         elif plain and event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             if self._wire is None:  # 拖曳途中不處理，和方向鍵相同
                 self._delete()
+        elif plain and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.request_edit()
         elif plain and event.key() in _ARROWS:
             if self._wire is None:
                 self._nudge(*_ARROWS[event.key()], repeated=event.isAutoRepeat())
@@ -1095,6 +1139,7 @@ class DiagramView(QWidget):
     """主視窗中的方塊圖：模組面板、畫布與縮放按鈕。"""
 
     edited = Signal()  # 模型的內容改變；只移動位置時不發出
+    edit_requested = Signal(str)  # 要修改的模組；由主視窗呼叫 ``edit_block``
     failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
 
     def __init__(self, registry: BlockRegistry, parent: QWidget | None = None) -> None:
@@ -1102,6 +1147,7 @@ class DiagramView(QWidget):
         self.canvas = DiagramCanvas()
         self.canvas.failed.connect(self.failed)
         self.canvas.diagram.changed.connect(self.edited)
+        self.canvas.edit_requested.connect(self.edit_requested)
         self.palette_view = BlockPalette(registry)
         self.palette_view.chosen.connect(self.canvas.add_block)
         self.palette_button = QPushButton("模組面板")
@@ -1109,11 +1155,15 @@ class DiagramView(QWidget):
         self.palette_button.setChecked(True)
         self.palette_button.setToolTip("顯示或隱藏模組面板")
         self.palette_button.toggled.connect(self.palette_view.setVisible)
+        self.modify_button = QPushButton("修改…")
+        self.modify_button.setToolTip("修改選取的模組的名稱與參數（雙擊模組或按 Enter）")
+        self.modify_button.clicked.connect(self.canvas.request_edit)
+        self.canvas.diagram.selectionChanged.connect(self._show_selection)
         self.undo_button = QPushButton("復原")
         self.undo_button.clicked.connect(self.canvas.undo)
         self.redo_button = QPushButton("重做")
         self.redo_button.clicked.connect(self.canvas.redo)
-        for button in (self.undo_button, self.redo_button):
+        for button in (self.modify_button, self.undo_button, self.redo_button):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # 按下後仍可在畫布上用鍵盤操作
         self.canvas.diagram.history_changed.connect(self._show_history)
         self.fit_button = QPushButton("全部顯示")
@@ -1129,6 +1179,7 @@ class DiagramView(QWidget):
         bar = QHBoxLayout()
         for widget in (
             self.palette_button,
+            self.modify_button,
             self.undo_button,
             self.redo_button,
             self.fit_button,
@@ -1154,6 +1205,7 @@ class DiagramView(QWidget):
         self.canvas.zoom_changed.connect(self._show_zoom)
         self._show_zoom()
         self._show_history()
+        self._show_selection()
 
     def set_model(self, model: Model | None) -> None:
         """顯示模型；還沒有位置的模組會自動排列。"""
@@ -1165,6 +1217,26 @@ class DiagramView(QWidget):
             self.canvas.editable = editable
             self._show_hint()
             self._show_history()
+
+    def edit_block(self, block_id: str, adjusted: Mapping[str, Any]) -> None:
+        """開啟模組的屬性；執行中只能檢視。``adjusted`` 是操作面板目前調整成的值。"""
+        diagram = self.canvas.diagram
+
+        def apply(name: str, params: Mapping[str, Any]) -> None:
+            diagram.configure(block_id, name, params)
+
+        dialog = BlockDialog(
+            diagram.model,
+            block_id,
+            apply if self.canvas.editable else None,
+            adjusted,
+            self,
+        )
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _show_selection(self) -> None:
+        self.modify_button.setEnabled(len(self.canvas.diagram.selection) == 1)
 
     def _show_history(self) -> None:
         history = self.canvas.diagram.history
