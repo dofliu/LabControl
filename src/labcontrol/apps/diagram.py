@@ -6,11 +6,11 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from labcontrol.core.block import Block
-from labcontrol.core.model import Model, Point
+from labcontrol.core.model import POSITION_LIMIT, Connection, Model, Point
 
 GRID = 10  # 格線；模組的大小與埠的位置都是它的倍數，水平的連線才能拉直
 WIDTH = 100
@@ -18,6 +18,7 @@ MIN_HEIGHT = 60
 PORT_GAP = 20
 GAP_X = 80  # 自動排列時的間隔，留給連線
 GAP_Y = 40  # 留給模組下方的名稱
+STUB = 10  # 連線在埠旁邊保持水平的長度，看得出接到哪一側
 _SWEEPS = 8
 
 
@@ -37,6 +38,53 @@ def port_offset(block: Block, port: str, *, output: bool) -> Point:
     if port in names:
         y += PORT_GAP * names.index(port) - PORT_GAP * (len(names) - 1) // 2
     return Point(WIDTH if output else 0, y)
+
+
+def port_captions(block: Block, *, output: bool) -> list[str]:
+    """方塊內一側的埠名稱，依埠的順序；只有一個埠且沒有特別的符號時是空的。
+
+    左側是輸入、右側是輸出，因此「輸入 1」只需寫成「1」。
+    """
+    ports, prefix = (block.output_ports, "輸出 ") if output else (block.input_ports, "輸入 ")
+    marks = [block.port_mark(port.name) for port in ports]
+    if len(ports) < 2 and not any(marks):
+        return [""] * len(ports)
+    return [
+        mark or port.label.removeprefix(prefix) for mark, port in zip(marks, ports, strict=True)
+    ]
+
+
+def link_path(model: Model, positions: Mapping[str, Point], link: Connection) -> list[Point]:
+    """連線經過的點，由輸出埠到輸入埠。中間是直線，可能經過其他模組。
+
+    接回同一個模組時由上方繞過，否則整條線都會被模組蓋住。
+    """
+
+    def locate(ref, output: bool) -> Point:
+        corner = positions[ref.block_id]
+        offset = port_offset(model.node(ref.block_id).block, ref.port, output=output)
+        return Point(corner.x + offset.x, corner.y + offset.y)
+
+    start, end = locate(link.source, True), locate(link.target, False)
+    leave, enter = Point(start.x + STUB, start.y), Point(end.x - STUB, end.y)
+    around = []
+    if link.source.block_id == link.target.block_id:
+        above = positions[link.source.block_id].y - STUB
+        around = [Point(leave.x, above), Point(enter.x, above)]
+    return [start, leave, *around, enter, end]
+
+
+def moved(starts: Mapping[str, Point], anchor: str, dx: float, dy: float) -> dict[str, Point]:
+    """一起移動數個模組後的位置：``anchor`` 對齊格線，其他模組和它的相對位置不變。"""
+
+    def shift(axis: int, distance: float) -> int:
+        values = [point[axis] for point in starts.values()]
+        origin = starts[anchor][axis]
+        wanted = math.floor((origin + distance) / GRID + 0.5) * GRID - origin
+        return min(max(wanted, -POSITION_LIMIT - min(values)), POSITION_LIMIT - max(values))
+
+    x, y = shift(0, dx), shift(1, dy)
+    return {block_id: Point(p.x + x, p.y + y) for block_id, p in starts.items()}
 
 
 @dataclass(frozen=True)

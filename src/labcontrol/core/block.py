@@ -104,6 +104,10 @@ class Block:
 
     # --- 由參數決定的結構，預設與 spec 相同 ---
 
+    def port_mark(self, port: str) -> str:
+        """方塊圖上寫在埠旁邊的符號，例如加減的正負號；空字串表示寫埠的顯示名稱。"""
+        return ""
+
     def define_inputs(self) -> tuple[PortSpec, ...]:
         return self.spec.inputs
 

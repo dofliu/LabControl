@@ -62,6 +62,12 @@ class _Chain(Block):
         # 符號不寫進埠的名稱，否則執行中改符號會被當成更換埠。
         return _numbered(len(self.params[self.param]))
 
+    def port_mark(self, port: str) -> str:
+        symbols = dict(
+            zip((p.name for p in self.input_ports), self.params[self.param], strict=True)
+        )
+        return {"-": "−", "*": "×", "/": "÷"}.get(symbol := symbols.get(port, ""), symbol)
+
 
 class Sum(_Chain):
     """多個輸入相加或相減。"""

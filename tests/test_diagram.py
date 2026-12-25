@@ -15,11 +15,14 @@ from labcontrol.apps.diagram import (
     _spaced,
     arrange,
     block_height,
+    link_path,
+    moved,
     place_missing,
+    port_captions,
     port_offset,
 )
 from labcontrol.blocks.library import load_library
-from labcontrol.core.model import Model
+from labcontrol.core.model import POSITION_LIMIT, Model, Point
 from labcontrol.core.modelfile import dump_model, load_model, parse_model
 from labcontrol.core.registry import BlockRegistry
 
@@ -332,3 +335,63 @@ def test_examples_are_saved_with_positions(path):
     positions = {n.id: model.position(n.id) for n in model.nodes}
     assert None not in positions.values()
     assert_apart(model, positions)
+
+
+# --- 畫布使用的計算 ---
+
+
+def test_captions_come_from_marks_or_labels():
+    model = Model(LIBRARY)
+
+    def captions(kind, params=None, *, output=False):
+        block = model.node(model.add(f"labcontrol.{kind}", params=params)).block
+        return port_captions(block, output=output)
+
+    assert captions("math.sum", {"signs": "+-+"}) == ["+", "−", "+"]
+    assert captions("math.sum", {"signs": "-"}) == ["−"]  # 單一輸入的負號也要看得到
+    assert captions("math.product", {"operations": "*/"}) == ["×", "÷"]
+    assert captions("math.sum", output=True) == [""]
+    assert captions("math.gain") == [""]
+    assert captions("sources.clock") == []
+    assert captions("logic.split", output=True) == ["1", "2"]
+    assert captions("control.pid") == ["設定值", "量測值", "自動", "手動輸入"]
+
+
+def test_links_leave_and_enter_horizontally():
+    model, ids = build(
+        {"甲": ("continuous.integrator", {}), "乙": ("math.sum", {"signs": "++"})},
+        [("甲", "乙", "u2"), ("乙", "乙", "u1")],
+    )
+    positions = {ids["甲"]: Point(5, 7), ids["乙"]: Point(300, 200)}
+    straight, loop = model.connections
+    assert link_path(model, positions, straight) == [(105, 37), (115, 37), (290, 240), (300, 240)]
+    # 接回自己時由上方繞過，不會被模組蓋住。
+    assert link_path(model, positions, loop) == [
+        (400, 230),
+        (410, 230),
+        (410, 190),
+        (290, 190),
+        (290, 220),
+        (300, 220),
+    ]
+
+
+def test_moving_aligns_the_anchor_and_keeps_the_others_relative():
+    starts = {"a": Point(3, -7), "b": Point(103, 50)}
+    assert moved(starts, "a", 11, 0) == {"a": (10, -10), "b": (110, 47)}
+    assert moved(starts, "b", 11, 0) == {"a": (10, -7), "b": (110, 50)}
+    rng = random.Random(5)
+    for _ in range(300):
+        starts = {i: Point(rng.randint(-99, 99), rng.randint(-99, 99)) for i in "abc"}
+        dx, dy = rng.uniform(-200, 200), rng.uniform(-200, 200)
+        after = moved(starts, "b", dx, dy)
+        assert after["b"].x % GRID == after["b"].y % GRID == 0
+        assert abs(after["b"].x - starts["b"].x - dx) <= GRID / 2
+        assert abs(after["b"].y - starts["b"].y - dy) <= GRID / 2
+        shifts = {(after[i].x - starts[i].x, after[i].y - starts[i].y) for i in "abc"}
+        assert len(shifts) == 1
+
+
+def test_moving_stops_at_the_limit_of_the_file_format():
+    starts = {"a": Point(0, 0), "b": Point(POSITION_LIMIT - 20, -POSITION_LIMIT)}
+    assert moved(starts, "a", 1e9, -1e9) == {"a": (20, 0), "b": (POSITION_LIMIT, -POSITION_LIMIT)}

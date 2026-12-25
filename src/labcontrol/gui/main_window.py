@@ -43,6 +43,7 @@ from labcontrol.core.model import Severity
 from labcontrol.core.modelfile import SUFFIX, ModelFile, load_model
 from labcontrol.engine.execution import Execution, RunState, RunStatus
 from labcontrol.gui.code_dialog import CodeDialog
+from labcontrol.gui.diagram_view import DiagramView
 from labcontrol.gui.panel_view import PanelView
 from labcontrol.gui.signal_table import SignalTable
 from labcontrol.gui.waveform import Waveform
@@ -151,6 +152,10 @@ class MainWindow(QMainWindow):
         self.summary.setTextFormat(Qt.TextFormat.PlainText)  # 檔名不可被當成 HTML
         self.summary.setWordWrap(True)
         self.waveform = Waveform()
+        self.diagram = DiagramView()
+        self.views = QTabWidget()
+        self.views.addTab(self.waveform, "波形圖")
+        self.views.addTab(self.diagram, "方塊圖")
         self.table = SignalTable()
         self.panel = PanelView()
         self.panel.failed.connect(self._show_error)
@@ -160,7 +165,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.table, "訊號目前值")
         self.tabs.addTab(self.panel, "操作面板")
         signals = QSplitter(Qt.Orientation.Horizontal)
-        signals.addWidget(self.waveform)
+        signals.addWidget(self.views)
         signals.addWidget(self.tabs)
         signals.setStretchFactor(0, 5)
         signals.setStretchFactor(1, 3)
@@ -399,6 +404,7 @@ class MainWindow(QMainWindow):
             self._decimals = _decimals(settings.step)
             self.table.set_plan(None)
             self.waveform.set_simulation(None)
+            self.diagram.set_model(model)
             self.panel.set_execution(None, None)
             self.pages.setCurrentIndex(1)
         self.setWindowTitle(title)
