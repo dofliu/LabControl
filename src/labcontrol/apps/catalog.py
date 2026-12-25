@@ -1,4 +1,4 @@
-"""模組面板的內容：模組庫的分類與搜尋。不依賴 Qt。"""
+"""模組面板的內容：模組庫與使用者模組庫的分類與搜尋。不依賴 Qt。"""
 
 from __future__ import annotations
 
@@ -6,22 +6,32 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from labcontrol.apps.userlibrary import UserLibrary, UserModule
 from labcontrol.core.hierarchy import STRUCTURE
 from labcontrol.core.registry import BUILTIN, BlockRegistry
+
+USER_CATEGORY = "使用者模組庫"
+_USER = "user-module:"  # 類型代號不含冒號，因此不會混淆
 
 
 @dataclass(frozen=True)
 class Entry:
-    """模組庫中的一種模組。``source`` 是「內建」或外掛名稱。"""
+    """模組面板中的一項。``source`` 是「內建」、外掛名稱或使用者模組庫。
+
+    ``type_id`` 是類型代號；使用者模組沒有類型代號，由 ``user_key`` 產生。
+    """
 
     type_id: str
     label: str
     category: str
     description: str
     source: str
+    note: str = ""  # 使用者模組的版本與檔名
 
     @property
     def details(self) -> str:
+        if self.note:
+            return "\n".join(filter(None, (self.label, self.description, self.note)))
         origin = "" if self.source == BUILTIN else f"\n來源：外掛「{self.source}」"
         return f"{self.label}\n{self.description}{origin}"
 
@@ -35,6 +45,31 @@ def catalog(registry: BlockRegistry) -> dict[str, list[Entry]]:
         entry = Entry(spec.type_id, spec.label, spec.category, spec.description, source)
         groups.setdefault(spec.category, []).append(entry)
     return groups
+
+
+def user_key(module: UserModule) -> str:
+    return _USER + module.id
+
+
+def user_module(key: str, library: UserLibrary | None) -> UserModule | None:
+    """``user_key`` 指的使用者模組；是其他模組，或模組庫中已經沒有時為 None。"""
+    if library is None or not key.startswith(_USER):
+        return None
+    return library.get(key.removeprefix(_USER))
+
+
+def user_entries(library: UserLibrary) -> list[Entry]:
+    return [
+        Entry(
+            user_key(module),
+            module.name,
+            USER_CATEGORY,
+            module.description,
+            USER_CATEGORY,
+            f"第 {module.revision} 版，檔案 {module.path.name}",
+        )
+        for module in library.modules
+    ]
 
 
 def matches(query: str, *texts: str) -> bool:

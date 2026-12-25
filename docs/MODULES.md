@@ -56,7 +56,7 @@
 
 ## 使用者模組庫
 
-子系統可以存成模組檔並在其他模型重複使用（`test_userlibrary.py`，M3-9a）。目前只能用 Python 與命令列操作，尚未列在模組面板，介面在 M3-9b 完成。操作方式見[使用說明](USER_GUIDE.md#使用者模組庫)。
+子系統可以存成模組檔並在其他模型重複使用（`test_userlibrary.py`、`test_library_view.py`，M3-9a、M3-9b）。已列在模組面板，可以存入、拖放與更新。操作方式見[使用說明](USER_GUIDE.md#使用者模組庫)。
 
 ## 面板元件
 

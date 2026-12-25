@@ -7,6 +7,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 @pytest.fixture(autouse=True)
+def own_user_library(monkeypatch, tmp_path_factory):
+    """測試不可讀寫使用者自己的模組庫；還沒有建立的資料夾等於空的模組庫。"""
+    folder = tmp_path_factory.getbasetemp() / "沒有模組庫"
+    monkeypatch.setenv("LABCONTROL_LIBRARY", str(folder))
+
+
+@pytest.fixture(autouse=True)
 def never_ask_to_save(monkeypatch):
     """關閉視窗時，詢問是否儲存的對話框會一直等待使用者；預設回答「不儲存」。"""
     try:

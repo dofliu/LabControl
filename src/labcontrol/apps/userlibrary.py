@@ -358,6 +358,11 @@ def uses(model: Model, library: UserLibrary) -> tuple[Use, ...]:
     return tuple(found)
 
 
+def use_of(model: Model, path: str, library: UserLibrary) -> Use:
+    """``path`` 的使用者模組，不論是否在其他使用者模組裡面。"""
+    return _use(path, _full_name(model, path), _library_node(model, path), library)
+
+
 def _use(path: str, name: str, node: Node, library: UserLibrary) -> Use:
     ref, module = node.library, library.get(node.library.id)
     digest = content_digest(node.inner)
@@ -366,12 +371,33 @@ def _use(path: str, name: str, node: Node, library: UserLibrary) -> Use:
         status = Status.MISSING
     elif module.revision != ref.revision:
         status = Status.OUTDATED if module.revision > ref.revision else Status.AHEAD
+        if module.ref.digest == digest:  # 例如存成新版後又復原：更新不會失去任何內容
+            modified = False
     elif module.ref.digest == digest:
         # 內建模組改版後，兩邊會一起升級而和當時的指紋不同，因此先直接比較內容。
         status, modified = Status.CURRENT, False
     else:
         status = Status.CURRENT if module.ref.digest == ref.digest else Status.CONFLICT
     return Use(path, name, ref, status, modified, module)
+
+
+def explain(use: Use) -> str:
+    """說明模型中的內容和模組庫的關係，以及可以怎麼做。"""
+    if use.status is Status.MISSING:
+        return (
+            f"{use.status.value}，不能更新。模型保存了完整的內容，仍可模擬。"
+            "修正方式：把模組檔放回模組庫後重新讀取，或把這個子系統存成新的模組"
+        )
+    if not use.replaceable:
+        return use.status.value
+    if use.safe:
+        return "模組庫有較新的版本，可以更新；模型中的內容沒有修改過"
+    reason = use.status.value
+    if use.modified:
+        reason = "內容在模型中修改過"
+        if use.status is not Status.CURRENT:
+            reason += f"，而且{use.status.value}"
+    return f"{reason}。更新會失去模型中的內容；要保留時，先把它存成新的模組"
 
 
 def notices(model: Model, library: UserLibrary) -> tuple[Notice, ...]:
@@ -439,7 +465,7 @@ def update(
     名稱、位置與外側的連線保留；無法確定要接到哪個埠的連線會刪除，並回傳這些埠的名稱。
     ``discard_changes`` 表示同意失去在模型中的修改，或換成較舊、內容不同的版本。
     """
-    use = _use(path, _full_name(model, path), _library_node(model, path), library)
+    use = use_of(model, path, library)
     if use.module is None:
         raise UserLibraryError(
             f"{use.status.value}，不能更新",

@@ -523,6 +523,7 @@ def test_window_opens_a_real_dialog(window, qtbot, tmp_path):
 
     def answer_dialog():
         dialog = QApplication.activeModalWidget()
+        qtbot.waitUntil(dialog.isActiveWindow)  # 負載高時，定時器可能比視窗取得焦點更早觸發
         field = dialog.form.fields["value"]
         focused.append(field.hasFocus())
         qtbot.keyClick(field, Qt.Key.Key_A, CTRL)

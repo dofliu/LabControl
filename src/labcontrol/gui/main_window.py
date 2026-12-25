@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import traceback
+from collections.abc import Mapping
 from contextlib import closing, suppress
 from dataclasses import replace
 from fractions import Fraction
@@ -43,6 +44,7 @@ from labcontrol.apps.panelfile import (
 )
 from labcontrol.apps.paramtext import describe_param
 from labcontrol.apps.recovery import Leftover, Origin, RecoveryStore, Snapshot
+from labcontrol.apps.userlibrary import UserLibrary, default_folder, notices, uses
 from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint, fingerprint_of, keep_copy
@@ -78,12 +80,20 @@ _RECOVERY_MS = 10_000  # 內容改變後，最久多少時間內寫入復原檔
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, recovery_folder: Path | None = None) -> None:
-        """``recovery_folder`` 是自動復原檔的資料夾；沒有指定時不使用自動復原。"""
+    def __init__(
+        self, recovery_folder: Path | None = None, library_folder: Path | None = None
+    ) -> None:
+        """``recovery_folder`` 是自動復原檔的資料夾；沒有指定時不使用自動復原。
+
+        ``library_folder`` 是使用者模組庫的資料夾；沒有指定時使用預設的位置。
+        """
         super().__init__()
         sys.setswitchinterval(_SWITCH_INTERVAL)
         self.resize(1200, 760)
         self._registry = load_library()
+        self._library = UserLibrary(library_folder or default_folder(), self._registry)
+        self._library_notices: tuple[Notice, ...] = ()  # 模型和模組庫不同的地方
+        self._update_notices: tuple[Notice, ...] = ()  # 更新使用者模組的影響，下次編輯後清除
         self._path: Path | None = None  # 模型存檔的位置；還沒有模型或沒有存檔時是 None
         self._digest: str | None = None  # 模型檔在開啟或存檔時的指紋
         self._saved_text: str | None = None  # 上次存檔或開啟時的內容
@@ -105,7 +115,7 @@ class MainWindow(QMainWindow):
         self._stopping = False
         self._decimals = 2
 
-        self.diagram = DiagramView(self._registry)
+        self.diagram = DiagramView(self._registry, self._library)
         self._build_actions()
         self._build_central()
         self._build_status_bar()
@@ -152,6 +162,11 @@ class MainWindow(QMainWindow):
         self.settings_action = action("模擬設定…", "Ctrl+E", self.diagram.edit_simulation)
         self.settings_action.setIconText("模擬設定")
         self.settings_action.setToolTip("修改求解器、步長、結束時間與容許誤差（Ctrl+E）")
+        self.store_action = action("存入模組庫…", None, self.diagram.canvas.request_store)
+        self.store_action.setToolTip("把選取的子系統存成檔案，在其他模型重複使用")
+        self.update_action = action("更新使用者模組…", None, self._update_modules)
+        self.reload_action = action("重新讀取模組庫", None, self._reload_library)
+        self.diagram.canvas.diagram.selectionChanged.connect(self._show_library_actions)
         controls = [self.run_action, self.pause_action, self.step_action, self.stop_action]
 
         panel = [self.open_panel_action, self.save_panel_action, self.save_panel_as_action]
@@ -169,6 +184,10 @@ class MainWindow(QMainWindow):
         simulation.addActions(controls)
         simulation.addSeparator()
         simulation.addAction(self.settings_action)
+        library = self.menuBar().addMenu("模組庫")
+        library.addActions([self.store_action, self.update_action])
+        library.addSeparator()
+        library.addAction(self.reload_action)
         self.menuBar().addMenu("說明").addAction(self.about_action)
 
         bar = self.addToolBar("執行控制")
@@ -209,6 +228,7 @@ class MainWindow(QMainWindow):
         self.diagram.touched.connect(self._check_modified)
         self.diagram.edit_requested.connect(self._edit_block)
         self.diagram.failed.connect(self._show_error)
+        self.diagram.library_changed.connect(self._compare_library)
         self.views = QTabWidget()
         self.views.addTab(self.waveform, "波形圖")
         self.views.addTab(self.diagram, "方塊圖")
@@ -312,7 +332,10 @@ class MainWindow(QMainWindow):
         """換成另一個模型。"""
         self._path, self._opened, self._digest = path, opened, digest
         self._notices = examine(opened.model, opened.settings)
-        self._execution, self._adjusted = None, {}
+        self._execution, self._adjusted, self._update_notices = None, {}, ()
+        self._library.reload()  # 上次讀取後可能又有新版
+        self.diagram.palette_view.show_library(self._library)
+        self._library_notices = self._compared()
         self.panel.set_execution(None, None)  # 載入的元件不可連到先前的模型
         self._panel_notices = self._renamed_notices()
         if path is not None and self._panel_path is None and not self.panel.panel.modified:
@@ -351,6 +374,7 @@ class MainWindow(QMainWindow):
                 if not unchanged(model, item):
                     dropped.append(self._adjusted[block_id].pop(item.spec.name))
         self._notices = (*examine(model, self._opened.settings), *map(_dropped, dropped))
+        self._library_notices, self._update_notices = self._compared(), ()
         self._show_model()
         self._prepare_early()
 
@@ -359,6 +383,58 @@ class MainWindow(QMainWindow):
         items = [*self._adjusted.get(block_id, {}).values()]
         items += [item for item in self.panel.adjusted if item.block_id == block_id]
         self.diagram.edit_block(block_id, {item.spec.name: item.current for item in items})
+
+    # --- 使用者模組庫 ---
+
+    def _compared(self) -> tuple[Notice, ...]:
+        """模型和模組庫不同的地方；都不影響模擬。"""
+        if self._opened is None:
+            return ()
+        model = self._opened.model
+        found = notices(model, self._library)
+        if any(use.replaceable for use in uses(model, self._library)):
+            text = "由選單「模組庫」的「更新使用者模組…」可以檢視差異並更新"
+            found += (Notice(Severity.HINT, text),)
+        return found
+
+    def _compare_library(self) -> None:
+        found = self._compared()
+        if found != self._library_notices:
+            self._library_notices = found
+            self._show_messages()
+
+    def _reload_library(self) -> None:
+        self.diagram.reload_library()
+        library = self._library
+        text = f"模組庫有 {len(library.modules)} 個模組"
+        if library.problems:
+            text += f"，另有 {len(library.problems)} 個檔案無法使用，原因列在模組面板的後面"
+        self.statusBar().showMessage(visible(f"{text}：{library.folder}"), _MESSAGE_MS)
+
+    def _update_modules(self) -> None:
+        if self._opened is None or self._active:
+            return
+        names = self._bound_names()
+        lost = self.diagram.update_modules()
+        if lost is None:
+            return
+        found = [
+            Notice(
+                Severity.WARNING,
+                visible(
+                    f"模組「{name}」更新後，無法判斷埠「{port}」對應哪一個埠，因此刪除了它的連線\n"
+                    "修正方式：重新連接；也可以復原這次更新"
+                ),
+            )
+            for name, port in lost
+        ]
+        # 內層的識別碼可能已經屬於另一個模組，綁定它的面板元件要由使用者確認。
+        self._update_notices = (*found, *self._renamed_notices(names))
+        self._show_messages()
+
+    def _show_library_actions(self) -> None:
+        self.store_action.setEnabled(self.diagram.canvas.can_store())
+        self.update_action.setEnabled(not self._active and self._opened is not None)
 
     # --- 儲存 ---
 
@@ -678,8 +754,10 @@ class MainWindow(QMainWindow):
         contents = self.panel.panel.contents
         return bound_names(contents, self._opened.model, self._block_names)
 
-    def _renamed_notices(self) -> tuple[Notice, ...]:
-        changes = renamed(self.panel.panel.contents, self._opened.model, self._block_names)
+    def _renamed_notices(self, known: Mapping[str, str] | None = None) -> tuple[Notice, ...]:
+        """面板綁定的模組和 ``known`` 的名稱不同時列出；省略時和存檔或載入時的名稱比較。"""
+        known = self._block_names if known is None else known
+        changes = renamed(self.panel.panel.contents, self._opened.model, known)
         return tuple(
             Notice(
                 Severity.WARNING,
@@ -843,6 +921,8 @@ class MainWindow(QMainWindow):
                 *self._recovered,
                 *self._file_notices,
                 *self._notices,
+                *self._update_notices,
+                *self._library_notices,
                 *self._panel_notices,
                 *extra,
             )
@@ -958,6 +1038,7 @@ class MainWindow(QMainWindow):
         self.recover_action.setEnabled(not active and self._store is not None)
         self.settings_action.setEnabled(not active and self._opened is not None)
         self.diagram.set_editable(not active)
+        self._show_library_actions()
         self.run_action.setEnabled(halted if active else self._runnable)
         self.run_action.setText("繼續" if active else "執行")
         self.pause_action.setEnabled(active and not self._hold and not self._stopping)

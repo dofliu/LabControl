@@ -9,7 +9,7 @@ from __future__ import annotations
 import html
 import math
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from labcontrol.apps.catalog import user_module
 from labcontrol.apps.checking import plan_to_check
 from labcontrol.apps.clipboard import (
     MIME,
@@ -74,6 +75,17 @@ from labcontrol.apps.diagram import (
 from labcontrol.apps.history import ModelHistory
 from labcontrol.apps.levels import Levels, can_enter, group
 from labcontrol.apps.routing import junctions, on_path, route_links
+from labcontrol.apps.userlibrary import (
+    Use,
+    UserLibrary,
+    UserModule,
+    insert,
+    save_new,
+    save_revision,
+    update,
+    use_of,
+    uses,
+)
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.hierarchy import NAME_SEPARATOR, SEPARATOR, Inport, Outport, Subsystem
@@ -94,6 +106,7 @@ from labcontrol.core.spec import PortSpec
 from labcontrol.gui.block_dialog import BlockDialog
 from labcontrol.gui.display_base import sized_font, themed_color
 from labcontrol.gui.labels import plain_label
+from labcontrol.gui.library_dialog import StoreDialog, UpdateDialog
 from labcontrol.gui.palette import BLOCK_MIME, BlockPalette
 from labcontrol.gui.simulation_dialog import SimulationDialog
 
@@ -407,6 +420,55 @@ class DiagramScene(QGraphicsScene):
         self.blocks[system].setSelected(True)
         self.changed.emit()
 
+    # --- 使用者模組庫 ---
+
+    def store(self, block_id: str, save: Callable[[Model, str], UserModule]) -> UserModule:
+        """以 ``save`` 把子系統存入模組庫，並記下它取自哪一版。
+
+        復原只取消這項紀錄，模組庫的檔案不變。
+        """
+        self.cancel()
+        node = self.model.node(block_id)
+        module = save(self.model, block_id)
+        if self.model.node(block_id).library != node.library:
+            self._commit(f"把「{node.name}」存入模組庫")
+            self.changed.emit()
+        return module
+
+    def update_modules(self, chosen: Sequence[Use], library: UserLibrary) -> list[tuple[str, str]]:
+        """把 ``chosen`` 換成模組庫的版本，合成一步；失去的內容須先由使用者同意。
+
+        回傳因為無法判斷要接到哪裡而刪除連線的模組與埠。失敗時模型不變。
+        """
+        self.cancel()
+        root, state, lost = self.root, self.root.state(), []
+        try:
+            for use in chosen:
+                ports = update(root, use.path, library, discard_changes=True)
+                lost += [(use.name, port) for port in ports]
+        except LabControlError:
+            root.reset(state)
+            raise
+        paths = [tuple(use.path.split(SEPARATOR)) for use in chosen]
+        shared = paths[0][:-1]
+        level = self.path
+        for path in paths:
+            while path[: len(shared)] != shared:
+                shared = shared[:-1]
+            if level[: len(path)] == path:  # 目前在被換掉的內容中，那一層可能已經不存在
+                level = path[:-1]
+        self.levels.open(level)
+        self._rebuild()
+        for path in paths:
+            if path[:-1] == level:
+                self.blocks[path[-1]].setSelected(True)
+        what = f"「{chosen[0].name}」" if len(chosen) == 1 else f" {len(chosen)} 個使用者模組"
+        # 記在共同的外層：更新前後都存在，復原時才能回到那裡。
+        self._record(f"更新{what}", level=shared)
+        self.level_changed.emit()
+        self.changed.emit()
+        return lost
+
     def _rebuild(self) -> None:
         """依模型重新建立所有的圖形；依加入順序，重疊時的上下才和模型一致。"""
         self._pressed, self._starts = None, {}
@@ -485,9 +547,9 @@ class DiagramScene(QGraphicsScene):
         self._record("修改模擬設定")
         self.changed.emit()
 
-    def _look(self, node: Node) -> tuple[int, str, Point | None]:
+    def _look(self, node: Node) -> tuple[object, ...]:
         """用來判斷模組是否改變。各層的 ``Node`` 是複本，每次不同；參數沒有改變時共用同一份。"""
-        return id(node.params), node.name, self.model.position(node.id)
+        return id(node.params), node.name, self.model.position(node.id), node.library
 
     def configure(self, block_id: str, name: str, params: Mapping[str, Any]) -> None:
         """修改名稱與參數；不合規格時丟出錯誤，模型與畫面都不變。"""
@@ -567,7 +629,14 @@ class DiagramScene(QGraphicsScene):
         cls = block_type(self.model.registry, type_id)
         if not self.path and cls in (Inport, Outport):
             raise misplaced_port(cls.spec.label)
-        block_id = self.model.add(type_id)
+        return self._show_added(self.model.add(type_id), center, avoid=avoid)
+
+    def add_module(self, module: UserModule, center: QPointF, *, avoid: bool = False) -> BlockItem:
+        """和 ``add_block`` 相同，加入的是使用者模組庫的模組。"""
+        self.cancel()
+        return self._show_added(insert(self.model, module), center, avoid=avoid)
+
+    def _show_added(self, block_id: str, center: QPointF, *, avoid: bool) -> BlockItem:
         node = self.model.node(block_id)
         point = dropped(node.block, center.x(), center.y())
         if avoid:
@@ -777,11 +846,13 @@ class DiagramCanvas(QGraphicsView):
 
     zoom_changed = Signal()
     edit_requested = Signal(str)  # 要修改的模組的路徑
+    store_requested = Signal()  # 把選取的子系統存入模組庫
     failed = Signal(str, object)  # 標題與錯誤
 
     def __init__(self) -> None:
         super().__init__()
         self._editable = True
+        self.library: UserLibrary | None = None
         self._ghost: tuple[QPointF, Block] | None = None  # 拖曳中的模組與它的中心
         self.diagram = DiagramScene(self)
         self.setScene(self.diagram)
@@ -864,15 +935,22 @@ class DiagramCanvas(QGraphicsView):
 
     # --- 加入模組 ---
 
-    def add_block(self, type_id: str, at: QPointF | None = None) -> None:
-        """在畫面上的 ``at`` 加入模組；省略時放在畫面中央附近的空位。"""
+    def add_block(self, key: str, at: QPointF | None = None) -> None:
+        """在畫面上的 ``at`` 加入模組；省略時放在畫面中央附近的空位。
+
+        ``key`` 是類型代號，或 ``user_key`` 產生的文字。
+        """
         if not self.editable or self.diagram.model is None:
             return
         self._cancel_wire()
         where = QPointF(self.viewport().rect().center()) if at is None else at
         inverse, _ = self.viewportTransform().inverted()
         try:
-            item = self.diagram.add_block(type_id, inverse.map(where), avoid=at is None)
+            module = user_module(key, self.library)
+            if module is not None:
+                item = self.diagram.add_module(module, inverse.map(where), avoid=at is None)
+            else:
+                item = self.diagram.add_block(key, inverse.map(where), avoid=at is None)
         except LabControlError as found:
             # 拖放結束後才顯示對話框，否則拖放的處理會停在中途。
             error = found
@@ -883,12 +961,23 @@ class DiagramCanvas(QGraphicsView):
             self.ensureVisible(item, _MARGIN, _MARGIN)
 
     def _dragged(self, event: QDropEvent) -> str | None:
-        """拖曳的內容是可以加入的模組時，回傳類型代號。"""
+        """拖曳的內容是可以加入的模組時，回傳它的代號，和 ``add_block`` 的 ``key`` 相同。"""
         model = self.diagram.model
         if not self.editable or model is None or not event.mimeData().hasFormat(BLOCK_MIME):
             return None
-        type_id = bytes(event.mimeData().data(BLOCK_MIME).data()).decode(errors="replace")
-        return type_id if has_block_type(model.registry, type_id) else None
+        key = bytes(event.mimeData().data(BLOCK_MIME).data()).decode(errors="replace")
+        known = has_block_type(model.registry, key) or user_module(key, self.library) is not None
+        return key if known else None
+
+    def _sample(self, key: str) -> Block:
+        """和加入後大小相同的模組，用來畫出會放在哪裡。"""
+        registry = self.diagram.model.registry
+        module = user_module(key, self.library)
+        if module is not None:
+            model = Model(registry)
+            return model.node(insert(model, module)).block
+        cls = block_type(registry, key)
+        return cls(cls.spec.label)
 
     def _set_ghost(self, ghost: tuple[QPointF, Block] | None) -> None:
         self._ghost = ghost
@@ -899,9 +988,8 @@ class DiagramCanvas(QGraphicsView):
         if type_id is None:
             event.ignore()
             return
-        cls = block_type(self.diagram.model.registry, type_id)
         try:
-            self._set_ghost((self.mapToScene(event.position().toPoint()), cls(cls.spec.label)))
+            self._set_ghost((self.mapToScene(event.position().toPoint()), self._sample(type_id)))
         except Exception:  # 外掛的模組無法建立；放下時才說明原因
             self._set_ghost(None)
         event.setDropAction(Qt.DropAction.CopyAction)
@@ -1201,6 +1289,19 @@ class DiagramCanvas(QGraphicsView):
         except LabControlError as error:
             self.failed.emit("無法建立子系統", error)
 
+    def can_store(self) -> bool:
+        """只選取了一個可以存入模組庫的子系統。"""
+        return self.library is not None and self.editable and self.can_enter()
+
+    def request_store(self) -> None:
+        if self.can_store() and not self._dragging:
+            self._cancel_wire()
+            self.store_requested.emit()
+
+    def tell(self, text: str) -> None:
+        """在畫布下緣顯示幾秒的說明。"""
+        self._tell_briefly(text)
+
     def _changeable(self, what: str) -> bool:
         if not self.editable:
             self._tell_briefly(f"執行中不能{what}，須先停止")
@@ -1223,6 +1324,7 @@ class DiagramCanvas(QGraphicsView):
             ("進入子系統\tCtrl+Enter", self.can_enter(), self.enter),
             ("返回上一層\tAlt+↑", bool(diagram.path), self.leave),
             ("建立子系統\tCtrl+G", self.editable and bool(chosen), self.group),
+            ("存入模組庫…", self.can_store(), self.request_store),
         ):
             action = menu.addAction(text)
             action.setEnabled(enabled)
@@ -1471,16 +1573,25 @@ class DiagramView(QWidget):
     touched = Signal()  # 內容或位置改變，是否需要存檔可能不同
     edit_requested = Signal(str)  # 要修改的模組的路徑；由主視窗呼叫 ``edit_block``
     failed = Signal(str, object)  # 標題與錯誤，由主視窗顯示
+    library_changed = Signal()  # 重新讀取了使用者模組庫
 
-    def __init__(self, registry: BlockRegistry, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        registry: BlockRegistry,
+        library: UserLibrary | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self.library = library
         self.canvas = DiagramCanvas()
+        self.canvas.library = library
+        self.canvas.store_requested.connect(self.store_module)
         self.canvas.failed.connect(self.failed)
         self.canvas.diagram.settings_changed.connect(self.settings_changed)
         self.canvas.diagram.changed.connect(self.edited)
         self.canvas.diagram.history_changed.connect(self.touched)
         self.canvas.edit_requested.connect(self.edit_requested)
-        self.palette_view = BlockPalette(registry)
+        self.palette_view = BlockPalette(registry, library)
         self.palette_view.chosen.connect(self.canvas.add_block)
         self.palette_button = QPushButton("模組面板")
         self.palette_button.setCheckable(True)
@@ -1504,6 +1615,9 @@ class DiagramView(QWidget):
         self.group_button = QPushButton("建立子系統")
         self.group_button.setToolTip("把選取的模組收成一個子系統（Ctrl+G）")
         self.group_button.clicked.connect(self.canvas.group)
+        self.store_button = QPushButton("存入模組庫…")
+        self.store_button.setToolTip("把選取的子系統存成檔案，在其他模型重複使用")
+        self.store_button.clicked.connect(self.canvas.request_store)
         self.level_label = plain_label()
         # 名稱再長也不撐大視窗；完整的內容在提示中。
         self.level_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1515,6 +1629,7 @@ class DiagramView(QWidget):
             self.leave_button,
             self.enter_button,
             self.group_button,
+            self.store_button,
         ):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # 按下後仍可在畫布上用鍵盤操作
         self.canvas.diagram.history_changed.connect(self._show_history)
@@ -1546,6 +1661,7 @@ class DiagramView(QWidget):
         levels.addWidget(self.level_label, 1)
         levels.addWidget(self.enter_button)
         levels.addWidget(self.group_button)
+        levels.addWidget(self.store_button)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.palette_view)
         self.splitter.addWidget(self.canvas)
@@ -1611,11 +1727,65 @@ class DiagramView(QWidget):
         dialog.exec()
         dialog.deleteLater()
 
+    def reload_library(self) -> None:
+        """重新讀取模組檔：可能由其他程式或其他人改過。模型不變。"""
+        if self.library is not None:
+            self.library.reload()
+            self.palette_view.show_library(self.library)
+            self.library_changed.emit()
+
+    def store_module(self) -> None:
+        """把選取的子系統存入模組庫。"""
+        if not self.canvas.can_store():
+            return
+        diagram = self.canvas.diagram
+        self.reload_library()
+        (block_id,) = diagram.selection
+        path = diagram.levels.full_id(block_id)
+        node = diagram.model.node(block_id)
+        use = None if node.library is None else use_of(diagram.root, path, self.library)
+
+        def save(new: bool, name: str, description: str) -> None:
+            def write(model: Model, block_id: str) -> UserModule:
+                if new:
+                    return save_new(model, block_id, self.library, name, description)
+                return save_revision(
+                    model, block_id, self.library, name=name, description=description
+                )
+
+            module = diagram.store(block_id, write)
+            self.palette_view.show_library(self.library)
+            if not new and module.ref == node.library:
+                self.canvas.tell("和模組庫的版本完全相同，沒有存成新版")
+            else:
+                self.canvas.tell(f"已存入模組庫：「{module.name}」第 {module.revision} 版")
+
+        dialog = StoreDialog(node.name, use, self.library.folder, save, self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def update_modules(self) -> list[tuple[str, str]] | None:
+        """選擇要更新的使用者模組；回傳連線被刪除的模組與埠，沒有更新時為 None。"""
+        diagram, result = self.canvas.diagram, None
+        if diagram.root is None or self.library is None or not self.canvas.editable:
+            return None
+        self.reload_library()
+
+        def apply(chosen: Sequence[Use]) -> None:
+            nonlocal result
+            result = diagram.update_modules(chosen, self.library)
+
+        dialog = UpdateDialog(uses(diagram.root, self.library), self.library.folder, apply, self)
+        dialog.exec()
+        dialog.deleteLater()
+        return result
+
     def _show_selection(self) -> None:
         count = len(self.canvas.diagram.selection)
         self.modify_button.setEnabled(count == 1)
         self.enter_button.setEnabled(self.canvas.can_enter())
         self.group_button.setEnabled(self.canvas.editable and count > 0)
+        self.store_button.setEnabled(self.canvas.can_store())
 
     def _show_level(self) -> None:
         levels = self.canvas.diagram.levels
@@ -1660,4 +1830,6 @@ def _describe(node: Node) -> str:
             for port in ports:
                 unit = f"，單位 {port.unit}" if port.unit not in (None, "1") else ""
                 lines.append(f"{title}：{port.label}（{port.name}）{unit}")
+        if node.library is not None:
+            lines.append(f"取自使用者模組庫，第 {node.library.revision} 版")
     return "<br>".join(html.escape(visible(line)).replace("\n", "<br>") for line in lines)
