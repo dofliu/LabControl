@@ -125,6 +125,31 @@ class CheckResult:
         return not self.errors
 
 
+@dataclass(frozen=True, eq=False)
+class ModelState:
+    """某一時刻的模型內容，供復原使用。只能交還給產生它的 ``Model``。
+
+    ``Node`` 建立後只有名稱會改變，因此引用原本的物件並另外記下名稱，不必複製。
+    """
+
+    nodes: tuple[Node, ...]
+    names: tuple[str, ...]
+    links: tuple[tuple[PortRef, PortRef], ...]
+    positions: Mapping[str, Point]
+    last_id: int
+
+    def same_content(self, other: ModelState) -> bool:
+        """位置以外的內容是否相同。順序也算，因為會影響存檔的文字。"""
+        return (
+            [id(node) for node in self.nodes] == [id(node) for node in other.nodes]
+            and self.names == other.names
+            and self.links == other.links
+        )
+
+    def same_as(self, other: ModelState) -> bool:
+        return self.same_content(other) and self.positions == other.positions
+
+
 class Model:
     """可編輯的模型圖。每個編輯動作不是全部成功，就是丟出錯誤且模型不變。"""
 
@@ -134,6 +159,7 @@ class Model:
         self._links: dict[PortRef, PortRef] = {}  # 輸入埠 → 輸出埠，因此每個輸入只有一個來源
         self._positions: dict[str, Point] = {}  # 只含已經有位置的模組
         self._last_id = 0
+        self._spent_id = 0  # 曾經使用的最大編號；復原會改回 _last_id，但不會改回它
         self._approved: set[tuple[str, str]] = set()  # 同意執行的（類型代號，程式碼）
 
     @classmethod
@@ -177,7 +203,7 @@ class Model:
                     port=target.port,
                 )
             model._links[target] = source
-        model._last_id = last_id
+        model._last_id = model._spent_id = last_id
         return model
 
     # --- 查詢 ---
@@ -188,7 +214,7 @@ class Model:
 
     @property
     def last_id(self) -> int:
-        """最後使用過的識別碼編號，包含已刪除的模組。"""
+        """最後使用過的識別碼編號，包含已刪除的模組，不包含已復原的加入。"""
         return self._last_id
 
     @property
@@ -221,7 +247,7 @@ class Model:
         """加入模組並回傳識別碼。省略 ``name`` 時依顯示名稱自動命名。"""
         cls = self._registry.get(type_id)
         name = self._free_name(cls.spec.label) if name is None else self._check_name(name)
-        block_id = f"b{self._last_id + 1}"
+        block_id = f"b{self._spent_id + 1}"
         try:
             node = _build(block_id, cls, name, params or {})
         except LabControlError:
@@ -229,7 +255,9 @@ class Model:
         except Exception as found:
             raise _crashed(found, name) from found
         self._nodes[block_id] = node
-        self._last_id += 1  # 刪除後也不重複使用識別碼
+        # 刪除或復原後也不重複使用識別碼，面板的綁定才不會悄悄改指新的模組。
+        self._spent_id += 1
+        self._last_id = self._spent_id
         return block_id
 
     def remove(self, block_id: str) -> None:
@@ -254,9 +282,7 @@ class Model:
 
     def rename(self, block_id: str, name: str) -> None:
         node = self.node(block_id)
-        node.block.name = self._check_name(name, block_id)
-        if node.problem is not None:
-            node.problem.block = node.name
+        _set_name(node, self._check_name(name, block_id))
 
     def set_params(self, block_id: str, changes: Mapping[str, Any]) -> None:
         """修改部分參數。
@@ -312,6 +338,27 @@ class Model:
                 "輸入沒有連線", fix="選擇已連接的輸入埠", block=node.name, port=target.port
             )
         del self._links[target]
+
+    # --- 復原 ---
+
+    def state(self) -> ModelState:
+        """目前的內容；之後的編輯不會改變它。同意執行的程式碼不是模型的內容，不包含在內。"""
+        return ModelState(
+            self.nodes,
+            tuple(node.name for node in self.nodes),
+            tuple(self._links.items()),
+            MappingProxyType(dict(self._positions)),
+            self._last_id,
+        )
+
+    def reset(self, state: ModelState) -> None:
+        """回到 ``state`` 的內容，包含識別碼與順序，因此存檔的文字也相同。"""
+        for node, name in zip(state.nodes, state.names, strict=True):
+            _set_name(node, name)
+        self._nodes = {node.id: node for node in state.nodes}
+        self._links = dict(state.links)
+        self._positions = dict(state.positions)
+        self._last_id = state.last_id
 
     # --- 自訂程式碼 ---
 
@@ -515,6 +562,12 @@ class Model:
         if any(node.name == name and node.id != block_id for node in self.nodes):
             raise ModelError(f"模組名稱「{name}」已經使用", fix="改用不同的名稱")
         return name
+
+
+def _set_name(node: Node, name: str) -> None:
+    node.block.name = name
+    if node.problem is not None:
+        node.problem.block = name
 
 
 def _build(block_id: str, cls: type[Block], name: str, params: Mapping[str, Any]) -> Node:

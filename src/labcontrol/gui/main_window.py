@@ -254,11 +254,12 @@ class MainWindow(QMainWindow):
             self._refresh()
 
     def _model_edited(self) -> None:
-        """模型改變後重新檢查。先前的結果不再對應這個模型，因此清除；調整過的參數保留。"""
+        """模型改變後重新檢查。先前的結果不再對應這個模型，因此清除；調整過的參數保留。
+
+        已刪除的模組的調整也留著，復原刪除後才會一起回來；識別碼不重複使用，不會套用到其他模組。
+        """
         for item in self.panel.adjusted:
             self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item.current
-        left = {node.id for node in self._opened.model.nodes}
-        self._adjusted = {i: values for i, values in self._adjusted.items() if i in left}
         self._execution = None
         self._notices = examine(self._opened.model, self._opened.settings)
         self._show_model()
@@ -501,9 +502,10 @@ class MainWindow(QMainWindow):
         except LabControlError as error:
             self._show_error("無法執行", error)
             return
-        for block_id, values in self._adjusted.items():
-            self._execution.tune(block_id, values)  # 先前已檢查過，編輯時沒有改變這些模組
-        self._adjusted = {}
+        present = {node.id for node in self._opened.model.nodes}
+        for block_id in present & self._adjusted.keys():
+            # 先前已檢查過，編輯時沒有改變這些模組。
+            self._execution.tune(block_id, self._adjusted.pop(block_id))
         self.table.set_plan(simulation.plan)
         self.waveform.set_simulation(simulation)
         self.panel.set_execution(self._execution, self._opened.model)
