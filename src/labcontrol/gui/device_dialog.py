@@ -23,11 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from labcontrol.apps.background import Lookup
 from labcontrol.apps.hardware import (
     Choice,
     Connection,
     Issue,
-    Lookup,
     Need,
     check,
     propose,

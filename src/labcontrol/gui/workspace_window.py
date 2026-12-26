@@ -34,11 +34,16 @@ from labcontrol.core.units import Temperature
 from labcontrol.engine.recording import Result
 from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.file_prompts import FilePrompts
+from labcontrol.gui.import_dialog import ImportDialog
 from labcontrol.gui.value_table import ValueTable
 from labcontrol.gui.variable_dialog import VariableDialog
 from labcontrol.gui.variable_plot import VariablePlot
 
 _FILTER = f"LabControl 工作區檔 (*{FORMAT.suffix});;所有檔案 (*)"
+_DATA_FILTER = "文字資料檔 (*.csv *.tsv *.txt *.dat);;所有檔案 (*)"
+_LARGE = 20_000_000  # 位元組；匯入更大的檔案前先詢問
+# 匯入需要的記憶體約為檔案大小的幾倍，以及每 100 MB 最長的停頓秒數；量測結果見 docs/ARCHITECTURE.md。
+_MEMORY, _PAUSE = 14, 1.1
 _UNTITLED = "未命名"
 _TITLES = ("名稱", "內容", "單位", "說明")
 _KINDS = {Temperature.ABSOLUTE: "（溫度）", Temperature.DIFFERENCE: "（溫差）"}
@@ -63,6 +68,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._path: Path | None = None
         self._digest: str | None = None  # 檔案在開啟或存檔時的指紋
         self._saved: tuple[Variable, ...] = ()
+        self._data_folder = ""  # 上次匯入的資料夾
         self._past: list[tuple[Variable, ...]] = []
         self._future: list[tuple[Variable, ...]] = []
         self._build_actions()
@@ -103,6 +109,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.take_result,
             "把上次執行的紀錄加入工作區",
         )
+        self.import_action = action(
+            "匯入資料…",
+            "匯入資料",
+            "Ctrl+I",
+            self.choose_data,
+            "把 CSV 等文字檔的內容加入工作區",
+        )
         files = self.menuBar().addMenu("檔案")
         files.addActions([self.new_action, self.open_action])
         files.addSeparator()
@@ -113,13 +126,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addActions([self.undo_action, self.redo_action])
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
-        self.menuBar().addMenu("資料").addAction(self.result_action)
+        self.menuBar().addMenu("資料").addActions([self.result_action, self.import_action])
         bar = self.addToolBar("工作區")
         bar.setMovable(False)
         bar.toggleViewAction().setEnabled(False)
         bar.addActions([self.new_action, self.open_action, self.save_action])
         bar.addSeparator()
-        bar.addAction(self.result_action)
+        bar.addActions([self.result_action, self.import_action])
         bar.addSeparator()
         bar.addActions([self.edit_action, self.remove_action])
         bar.addActions([self.undo_action, self.redo_action])
@@ -154,7 +167,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
         self.table.addActions([self.edit_action, self.remove_action])
         self.empty = QLabel(
-            "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，或按「開啟」選擇工作區檔。"
+            "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，"
+            "按「匯入資料」讀取 CSV 等文字檔，或按「開啟」選擇工作區檔。"
         )
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -262,6 +276,44 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         except LabControlError as error:
             self._show_error("無法取得模擬結果", error)
             return False
+
+    # --- 匯入 ---
+
+    def choose_data(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "匯入資料", self._data_folder, _DATA_FILTER)
+        if path:
+            self.import_file(path)
+
+    def import_file(self, path: str | os.PathLike[str]) -> bool:
+        """開啟匯入精靈；回傳是否加入了變數。"""
+        path = Path(path)
+        self._data_folder = str(path.parent)
+        if not self._may_read(path):
+            return False
+        dialog = ImportDialog(path, self)
+        # 名稱重複而取消時回到精靈，不必重新設定。
+        added = False
+        while not added and dialog.exec() == ImportDialog.DialogCode.Accepted:
+            added = self.add_variables(dialog.variables)
+        dialog.deleteLater()
+        return added
+
+    def _may_read(self, path: Path) -> bool:
+        """檔案很大時先詢問：匯入和介面共用直譯器鎖，緊急停止會延後；記憶體用盡時程式會結束。"""
+        try:
+            size = path.stat().st_size
+        except OSError:  # 由精靈說明原因
+            return True
+        if size <= _LARGE:
+            return True
+        buttons = QMessageBox.StandardButton
+        text = (
+            f"「{path.name}」有 {size / 1e6:.0f} MB，匯入時約需要 {size * _MEMORY / 1e9:.1f} GB 的"
+            f"記憶體，畫面與緊急停止可能停頓約 {max(1, size * _PAUSE / 1e8):.0f} 秒。\n"
+            "使用實機時先關閉輸出並中斷連線，未儲存的內容也先儲存，再繼續匯入。"
+        )
+        labels = {buttons.Cancel: "取消", buttons.Yes: "繼續"}
+        return self._ask("檔案很大", visible(text), labels) == buttons.Yes
 
     def add_variables(self, variables: tuple[Variable, ...]) -> bool:
         """加入並選取變數；名稱已存在時詢問要取代或另外命名。"""

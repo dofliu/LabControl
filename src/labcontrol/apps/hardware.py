@@ -107,38 +107,6 @@ class Issue:
         return f"{where}{self.reason}\n修正方式：{self.fix}"
 
 
-class Lookup[T]:
-    """在背景執行的查詢，例如列出連接埠或讀取控制板的通道。結果由介面的定時器查看。
-
-    不能中途取消；不再需要時直接丟棄。``after`` 是前一個查詢，等它結束後才開始，避免兩個查詢
-    同時開啟同一個連接埠。
-    """
-
-    def __init__(self, action: Callable[[], T], after: Lookup | None = None) -> None:
-        self.result: T | None = None
-        self.error: Exception | None = None
-        self._done = threading.Event()
-
-        def work() -> None:
-            if after is not None:
-                after.wait()
-            try:
-                self.result = action()
-            except Exception as error:  # 驅動的缺陷也要交給使用者
-                self.error = error
-            finally:
-                self._done.set()
-
-        threading.Thread(target=work, name="LabControl 查詢裝置", daemon=True).start()
-
-    @property
-    def done(self) -> bool:
-        return self._done.is_set()
-
-    def wait(self, timeout: float | None = None) -> bool:
-        return self._done.wait(timeout)
-
-
 class SetupError(LabControlError):
     """通道的選擇或限制不合規定；``issues`` 是全部的原因。"""
 

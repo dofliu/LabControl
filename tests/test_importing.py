@@ -666,3 +666,29 @@ def test_csv_written_by_the_standard_library():
     read = table(stream.getvalue(), TextFormat(data_line=3))
     assert [c.title for c in read.columns] == ["t", 'a "b", c', "第一行 第二行"]
     assert values(import_table(read, SECONDS), "第一行_第二行") == [2, 3]
+
+
+# --- 供匯入精靈使用 ---
+
+
+def test_rows_with_a_wrong_width_keep_their_content():
+    read = table(f"t [s],x\n0,1\n1,2,{'長' * 300}\n2,3\n")
+    (problem,) = read.problems
+    assert problem.content.startswith("1,2,長") and len(problem.content) == 101
+    assert str(problem) == "第 3 行有 3 欄，應為 2 欄"
+
+
+def test_time_column_by_position():
+    """第二個 x 的名稱是 x_2，和第三欄的標題相同，因此只能以位置指定。"""
+    read = table("x,x,x_2\n9,0,5\n7,1,6\n")
+    result = import_table(read, TimeAxis("", unit="s", column=1))
+    assert [v.values.tolist() for v in result.variables] == [[9, 7], [5, 6]]
+    assert result.variables[0].time.tolist() == [0, 1]
+    refused(lambda: import_table(read, TimeAxis("", unit="s", column=3)), "沒有第 4 欄")
+
+
+def test_names_are_checked_before_the_content():
+    read = table("t [s],a,b\n0,壞,1\n1,2,3\n")
+    time, a, b = fields(read)
+    twice = [a, dataclasses.replace(b, name="a")]
+    assert refused(lambda: import_table(read, SECONDS, twice), "「a」和「b」", "都是「a」") == []

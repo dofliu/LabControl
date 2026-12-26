@@ -83,13 +83,13 @@
 
 ## 運算工作台
 
-不是模組庫的模組。資料匯入目前只能由 Python 使用，介面在 M4-3b。
+不是模組庫的模組。都可以在圖形介面或 Python 使用。
 
 | 名稱 | 狀態 | 測試 | 工作項目 |
 |---|---|---|---|
 | [工作區](USER_GUIDE.md#工作區)：變數、存檔、由模擬結果取得 | 完成 | `test_workspace.py`、`test_workspace_gui.py` | M4-1、M4-3a |
 | [繪圖](USER_GUIDE.md#在圖形介面操作工作區)：變數對時間、編號或另一個變數 | 完成 | `test_curves.py`、`test_workspace_gui.py` | M4-3a |
-| [資料匯入](USER_GUIDE.md#匯入資料)：CSV 等文字檔、單位、缺值與時間的檢查 | 核心完成，還沒有介面 | `test_importing.py` | M4-2 |
+| [資料匯入](USER_GUIDE.md#匯入資料)：CSV 等文字檔、單位、缺值與時間的檢查，以及匯入精靈 | 完成 | `test_importing.py`、`test_import_gui.py` | M4-2、M4-3b |
 
 ## 後續模組
 

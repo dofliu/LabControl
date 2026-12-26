@@ -9,7 +9,7 @@ import contextlib
 from dataclasses import dataclass
 
 from labcontrol.apps.checking import prepare
-from labcontrol.apps.hardware import Lookup
+from labcontrol.apps.background import Lookup
 from labcontrol.apps.lockstep import Lockstep
 from labcontrol.core.hierarchy import Subsystem
 from labcontrol.core.model import Model

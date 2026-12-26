@@ -30,6 +30,7 @@ ENCODINGS = {
 DELIMITERS = {",": "逗號", "\t": "定位字元（Tab）", ";": "分號", "|": "直線", " ": "空白"}
 MISSING = ("", "nan", "na", "n/a", "#n/a", "null", "none", "-", "--")
 
+_SHOWN = 100  # 列出有問題的行時，最多顯示的字數
 _SAMPLE_ROWS = 200
 _SAMPLE_LINES = 2000  # 包含空行
 _COMMENT = re.compile(r"^\s*[#%]+\s+(?=\S)")
@@ -60,10 +61,14 @@ _CHINESE_UNITS = {
 
 @dataclass(frozen=True)
 class RowProblem:
-    """檔案中一個不能使用的地方；``line`` 由 1 起算，和文字編輯器顯示的行號相同。"""
+    """檔案中一個不能使用的地方；``line`` 由 1 起算，和文字編輯器顯示的行號相同。
+
+    ``content`` 是該行的內容，只有欄數不符、因此沒有收入表格的行才有。
+    """
 
     line: int
     reason: str
+    content: str = ""
 
     def __str__(self) -> str:
         return f"第 {self.line} 行{self.reason}"
@@ -158,17 +163,21 @@ class Table:
 def read_table(path: str | os.PathLike[str], format: TextFormat | None = None) -> Table:
     """讀取文字檔；沒有指定 ``format`` 時由內容推測，結果在 ``Table.format``。"""
     path = Path(path)
-    try:
-        data = path.read_bytes()
-    except OSError as error:
-        raise ImportDataError(
-            f"無法讀取「{path}」：{error.strerror or error}", fix="確認檔案存在且有讀取權限"
-        ) from error
+    data = read_data(path)
     try:
         return parse_table(data, format, path.name)
     except ImportDataError as error:
         raise ImportDataError(
             f"無法匯入「{path.name}」：{error.reason}", fix=error.fix, problems=error.problems
+        ) from error
+
+
+def read_data(path: str | os.PathLike[str]) -> bytes:
+    try:
+        return Path(path).read_bytes()
+    except OSError as error:
+        raise ImportDataError(
+            f"無法讀取「{path}」：{error.strerror or error}", fix="確認檔案存在且有讀取權限"
         ) from error
 
 
@@ -221,11 +230,17 @@ def _rows(
             continue
         cells = _trimmed(cells, width)
         if len(cells) != width:
-            problems.append(RowProblem(line, f"有 {len(cells)} 欄，應為 {width} 欄"))
+            reason = f"有 {len(cells)} 欄，應為 {width} 欄"
+            problems.append(RowProblem(line, reason, _shown(cells, format.delimiter)))
             continue
         rows.append(cells)
         lines.append(line)
     return rows, lines, problems, blank
+
+
+def _shown(cells: list[str], delimiter: str) -> str:
+    text = delimiter.join(c[:_SHOWN] for c in cells[:_SHOWN])
+    return text if len(text) <= _SHOWN else f"{text[:_SHOWN]}…"
 
 
 def _split(text: str, format: TextFormat, first: int) -> Iterator[tuple[int, list[str]]]:

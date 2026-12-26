@@ -93,6 +93,7 @@ class TimeAxis:
 
     ``unit`` 為 None 時使用檔案所寫的單位；日期與時刻不需要單位，一律由第一筆資料起算。
     ``from_zero`` 表示數值的時間也由第一筆起算；時間是很大的整數時才不會損失精確度。
+    ``column`` 是 ``Table.columns`` 的位置，標題重複時用來指定是哪一欄；有它時不使用標題。
     """
 
     title: str
@@ -100,6 +101,7 @@ class TimeAxis:
     from_zero: bool = False
     repeated: Repeated = Repeated.ERROR
     backward: Backward = Backward.ERROR
+    column: int | None = None
 
 
 @dataclass(frozen=True)
@@ -233,7 +235,7 @@ def import_table(
     """
     blanks = _blanks(missing)
     every = fields(table, blanks)
-    axis = None if time is None else _find(every, time.title)
+    axis = None if time is None else _time_field(every, time)
     chosen = every if selected is None else tuple(selected)
     if axis is not None:
         chosen = tuple(f for f in chosen if f.columns != axis.columns)
@@ -243,6 +245,7 @@ def import_table(
         if skipped:
             notes.append(f"沒有匯入不是數值的欄：{'、'.join(skipped)}")
         chosen = tuple(f for f in chosen if f.title not in skipped)
+    _check_choices(table, chosen)
     reader = _Reader(table, blanks)
     problems = list(table.problems)
     if problems and bad is BadData.SKIP:
@@ -271,6 +274,21 @@ def import_table(
         variables.append(_variable(table, field, kept, data.enum, seconds, origin))
     timing = None if seconds is None else _timing(seconds, [table.lines[i] for i in rows])
     return Imported(tuple(variables), timing, tuple(notes))
+
+
+def _check_choices(table: Table, chosen: Sequence[Field]) -> None:
+    """名稱與單位的問題在讀取內容之前就指出，不必等待很長的檔案。"""
+    owners: dict[str, str] = {}
+    for field in chosen:
+        if field.kind is FieldKind.NUMBER:
+            name = _variable(table, field, np.zeros(field.shape), None, None, "").name
+        else:
+            name = field.name
+        if name in owners:
+            raise ImportDataError(
+                f"「{owners[name]}」和「{field.title}」的變數名稱都是「{name}」", fix="改用不同的名稱"
+            )
+        owners[name] = field.title
 
 
 def _refuse(problems: list[RowProblem]) -> None:
@@ -574,6 +592,15 @@ def _timing(seconds: np.ndarray, lines: list[int]) -> Timing:
 
 
 # --- 共用 ---
+
+
+def _time_field(every: tuple[Field, ...], time: TimeAxis) -> Field:
+    if time.column is None:
+        return _find(every, time.title)
+    found = next((f for f in every if time.column in f.columns), None)
+    if found is None:
+        raise ImportDataError(f"檔案沒有第 {time.column + 1} 欄", fix="重新選擇時間欄")
+    return found
 
 
 def _find(every: tuple[Field, ...], title: str) -> Field:

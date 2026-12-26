@@ -27,7 +27,7 @@ from test_device_gui import (  # noqa: F401
 from test_main_window import errors, save, wait_for  # noqa: F401
 from test_serial import every_port_is_closed, plug  # noqa: F401
 
-from labcontrol.apps.hardware import Lookup
+from labcontrol.apps.background import Lookup
 from labcontrol.core.errors import LabControlError, MissingDependencyError
 from labcontrol.core.registry import PluginProblem
 from labcontrol.engine.execution import RunState
