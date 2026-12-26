@@ -350,13 +350,13 @@ def test_prediction_out_of_floating_point_range():
 
 def test_prediction_refuses_other_kinds_of_values():
     fit = fit_polynomial(var("x", [1.0, 2, 3], "s"), var("y", [1.0, 2, 4]), 1)
-    with pytest.raises(FitError, match="「z」沒有指定單位"):
+    with pytest.raises(WorkspaceError, match="「z」沒有指定單位"):
         fit.predict(var("z", [1.0]))
     with pytest.raises(LookupError):
         fit["沒有"]
     warm = var("T", [1.0, 2, 3], "K", temperature=ABSOLUTE)
     fit = fit_polynomial(warm, var("y", [1.0, 2, 4]), 1)
-    with pytest.raises(FitError, match="一個是溫度，另一個是溫差"):
+    with pytest.raises(WorkspaceError, match="一個是溫度，另一個是溫差"):
         fit.predict(var("T", [1.0], "K", temperature=DIFFERENCE))
 
 

@@ -78,6 +78,25 @@ class Variable:
         """只改變單位的標示，數值不變；換算使用 ``to``。"""
         return replace(self, unit=unit, temperature=temperature)
 
+    def matched(self, other: Variable) -> Variable:
+        """換算成和 ``other`` 相同的單位；單位未指定，或溫度與溫差不同時拒絕。"""
+        if self.unit == other.unit and self.temperature is other.temperature:
+            return self
+        if self.unit is None or other.unit is None:
+            missing, known = (self, other) if self.unit is None else (other, self)
+            raise WorkspaceError(
+                f"「{missing.name}」沒有指定單位，但「{known.name}」的單位是 {known.unit}",
+                fix="以 with_unit 指定單位",
+            )
+        if None not in (self.temperature, other.temperature) and (
+            self.temperature is not other.temperature
+        ):
+            raise WorkspaceError(
+                f"「{self.name}」和「{other.name}」一個是溫度，另一個是溫差",
+                fix="以 with_unit 指明",
+            )
+        return self.to(other.unit)
+
     def _error(self, reason: str, fix: str) -> WorkspaceError:
         return WorkspaceError(f"變數「{self.name}」{reason}", fix=fix)
 

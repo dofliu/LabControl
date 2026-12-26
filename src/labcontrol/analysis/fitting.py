@@ -106,7 +106,7 @@ class Fit:
                 f"需要 {len(self._terms)} 個變數，但提供了 {len(terms)} 個",
                 fix=f"依序提供 {names}",
             )
-        used = [_converted(new, old) for new, old in zip(terms, self._terms, strict=True)]
+        used = [new.matched(old) for new, old in zip(terms, self._terms, strict=True)]
         columns, time = aligned(used)
         with np.errstate(over="ignore", invalid="ignore"):
             value, spread = self._curve(columns)
@@ -395,24 +395,6 @@ def _refuse_shifted_temperature(variable: Variable) -> None:
         )
 
 
-def _converted(new: Variable, old: Variable) -> Variable:
-    """換算成擬合時的單位。"""
-    if new.unit == old.unit and new.temperature is old.temperature:
-        return new
-    if new.unit is None or old.unit is None:
-        missing, other = (new, old) if new.unit is None else (old, new)
-        raise FitError(
-            f"「{missing.name}」沒有指定單位，但「{other.name}」的單位是 {other.unit}",
-            fix="以 with_unit 指定單位",
-        )
-    if new.temperature is not old.temperature:
-        raise FitError(
-            f"「{new.name}」和擬合時的「{old.name}」一個是溫度，另一個是溫差",
-            fix="以 with_unit 指明",
-        )
-    return new.to(old.unit)
-
-
 # --- 和 expression_fitting 共用 ---
 
 
@@ -549,7 +531,7 @@ def aligned(variables: list[Variable]) -> tuple[list[np.ndarray], np.ndarray | N
         ):
             raise FitError(
                 f"「{first.name}」和「{name}」的時刻不同，或只有其中一個是時間序列",
-                fix="使用同一次記錄的資料，或先內插到相同的時刻",
+                fix="使用同一次記錄的資料，或先以 resample 換到相同的時刻",
             )
     return [variable.values for variable in variables], first.time
 

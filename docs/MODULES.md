@@ -93,6 +93,7 @@
 | [主控台](USER_GUIDE.md#使用主控台)：在獨立的程序執行 Python 與腳本，可以中斷，和工作區交換變數 | 完成；Windows 尚未測試 | `test_console.py`、`test_console_gui.py` | M4-4a、M4-4b |
 | [線性代數](USER_GUIDE.md#線性代數)：聯立方程式、最小平方、特徵值、LU、QR、Cholesky、SVD，並提示條件數不佳的問題 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_linear.py` | M4-5 |
 | [曲線擬合](USER_GUIDE.md#曲線擬合)：多項式、多個變數的線性組合與自訂的算式，信賴區間、殘差、擬合優度與預測 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_fitting.py`、`test_expression_fitting.py`、`test_expression.py` | M4-6a、M4-6b |
+| [內插與時間對齊](USER_GUIDE.md#內插與時間對齊)：線性、保形三次、三次樣條與沿用前值，不同時刻的時間序列換到相同的時刻 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_interpolation.py` | M4-6c |
 
 ## 後續模組
 

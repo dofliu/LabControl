@@ -344,7 +344,7 @@ def _right_side(a: Variable, b: Variable) -> tuple[np.ndarray, bool]:
         if b.time is None or not np.array_equal(a.time, b.time):
             raise MatrixError(
                 f"「{a.name}」是時間序列，「{b.name}」不是時刻相同的時間序列",
-                fix="使用同一次記錄的資料，或先內插到相同的時刻",
+                fix="使用同一次記錄的資料，或先以 resample 換到相同的時刻",
             )
         if len(b.shape) > 1:
             raise MatrixError(f"「{b.name}」每個時刻是矩陣", fix="讓每個時刻是一個數值或向量")

@@ -1033,7 +1033,7 @@ print(risky.notes[0])
 
 ## 曲線擬合
 
-由量測資料估計係數，並列出每個係數的信賴區間。適用於多項式、由數個變數組成的算式，以及[自訂的算式](#以自訂的算式擬合)；內插排在 M4-6c。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11。
+由量測資料估計係數，並列出每個係數的信賴區間。適用於多項式、由數個變數組成的算式，以及[自訂的算式](#以自訂的算式擬合)。只需要兩點之間的值，或要讓不同紀錄的時刻相同時，見[內插與時間對齊](#內插與時間對齊)。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11。
 
 ```python
 import numpy as np
@@ -1140,6 +1140,78 @@ tau 0.0471 s 區間 0.0467 到 0.0474
 - **單位**：算式直接使用各變數的數值，不會換算，三角函數的引數是弧度。變數與係數都指定單位時，會檢查算式兩邊是否一致，以及是否混用 ms 與 s 這類大小不同的單位。
 - **R²** 以 y 的平均為基準。非線性的算式不適合只看 R²，以 `residual` 與 `residual_std` 判斷較可靠。
 - `predict` 的用法和前面相同，依 `variables` 的順序提供變數。
+
+## 內插與時間對齊
+
+由已知的資料點計算兩點之間的值，或把取樣時刻不同的紀錄換到相同的時刻。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11。
+
+內插的曲線通過每一個資料點，因此也包含量測誤差。資料的誤差明顯，或想得到係數時，改用[曲線擬合](#曲線擬合)。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.interpolation import InterpolationError, Method, interpolate, resample
+from labcontrol.analysis.workspace import Variable
+from labcontrol.core.units import Temperature
+
+# 查表：由流量計的校正點換算讀值（示範用的數值，不是實測資料）
+voltage = Variable("電壓", [1, 2, 3, 4, 5], "V")
+flow = Variable("流量", [0, 12, 20, 26, 30], "L/min")
+reading = Variable("讀值", [1500, 3250], "mV")
+for method in (Method.LINEAR, Method.MONOTONE):
+    result = interpolate(voltage, flow, reading, method)
+    print(method.value, result.value.values.round(2), result.value.unit)
+
+# 超出校正範圍時拒絕，不會外插
+try:
+    interpolate(voltage, flow, Variable("讀值", [5.5], "V"))
+except InterpolationError as error:
+    print(error.reason)
+
+# 時間對齊：溫度每 0.5 秒一筆，開關只在改變時記錄，換到每 0.25 秒一筆
+time = np.arange(0, 3, 0.5)
+heat = Variable("溫度上升", 4 * time, "kelvin", time=time, temperature=Temperature.DIFFERENCE)
+switch = Variable("開關", [False, True, False], time=[0.2, 1.0, 2.0])
+same = resample([heat, switch], step=0.25)
+print(same.time)
+for variable in same.variables:
+    print(variable.name, variable.values)
+```
+
+輸出：
+
+```text
+線性 [ 6.  21.5] L/min
+保形三次 [ 6.55 21.68] L/min
+「讀值」有 1 個值超出「電壓」的範圍 1 到 5，第一個是第 1 筆的 5.5
+[0.2  0.45 0.7  0.95 1.2  1.45 1.7  1.95]
+溫度上升_重取樣 [0.8 1.8 2.8 3.8 4.8 5.8 6.8 7.8]
+開關_重取樣 [False False False False  True  True  True  True]
+```
+
+| 函式 | 用途 |
+|---|---|
+| `interpolate(x, y, at, 方法)` | 計算 x 是 `at` 時的 y，例如校正表。x 是 `None` 時使用 y 的時間 |
+| `resample(變數, step=秒)` | 把一個或多個時間序列換成固定間隔 |
+| `resample(變數, like=變數)` | 換到另一個變數的時刻，之後就能一起計算或擬合 |
+
+| 方法 | 兩點之間 | 適合 |
+|---|---|---|
+| `Method.LINEAR`（預設） | 直線 | 一般情形 |
+| `Method.MONOTONE` | 平滑，且不超出相鄰兩點 | 校正曲線、有突然改變的資料 |
+| `Method.SPLINE` | 最平滑，至少 4 筆 | 雜訊很小的平滑曲線 |
+| `Method.PREVIOUS` | 保持前一個值 | 開關、模式、數位輸出 |
+
+- **先看 `notes`**：略過的缺值、位於缺少資料的時段、樣條的不自然起伏與取樣變少都寫在這裡。
+- **不外插**：超出資料範圍時拒絕，並指出是哪一筆。加上 `outside_as_nan=True` 時改為填入 NaN。
+- **共同的時段**：`resample` 只保留全部變數都有資料的時段，由最晚開始的變數到最早結束的變數。只在改變時記錄的開關，最後一筆之後視為沒有資料；需要時在紀錄的結尾補上一筆。
+- **間隔變大時會遺失較短的變化**，而且較高的頻率會變成不存在的低頻，例如 95 Hz 以 100 Hz 取樣後看起來是 5 Hz。需要時先濾波，或縮小間隔。
+- **間隔變小不會增加資訊**，只是在原本的資料之間填入計算的值。
+- **NaN** 視為缺值，略過後由前後的資料內插；超過一般間隔 5 倍的時段會另外提醒。
+- **單位**：`at` 會自動換算成 x 的單位，結果的單位和 y 相同。x 不必排序，但不可重複。
+- 布林與列舉在兩筆之間沒有意義，`resample` 一律沿用前值；`interpolate` 須指定 `Method.PREVIOUS`。
+- 不同裝置的時間起點不同時，`resample` 不會修正，須先把時間換到相同的起點。
+- 結果都是工作區的變數，名稱加上「_內插」或「_重取樣」，可以用 `workspace.add(*same.variables)` 加入。
 
 ## 在命令列檢查與執行
 

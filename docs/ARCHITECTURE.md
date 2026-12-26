@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -634,6 +634,18 @@
 - **信賴區間以直線近似**。把每個係數固定在區間的端點並重新調整其他係數，若平方和增加的量換算後和預期相差超過 1.25 倍就提醒。1.25 是選定的界線。
 - 計算時 y 與各係數都乘上 2 的次方，使大小接近 1，因此和使用的單位無關。
 - **單位只檢查，不推導**：把全部的量換成另一組單位後重新計算，正確的算式得到的結果必定相同。這樣不需要為每個函數寫單位規則；算式中代表有單位的數字會被誤認為不一致，因此只提醒，不拒絕。
+
+### 內插（已實作）
+
+`analysis/interpolation.py` 的 `interpolate` 與 `resample` 共用同一個計算。線性自行計算，保形三次與三次樣條使用 SciPy 的 `PchipInterpolator` 與 `CubicSpline`（兩端採 not-a-knot 條件）。
+
+- **不外插**，也不提供開啟外插的選項：三次式在範圍外很快就偏離，結果看不出不可靠。
+- **和資料點相差在間隔的 10⁻⁹ 或 4 個最小刻度以內時，視為同一點**，並直接使用原本的值。`3 * 0.1` 略大於 0.3；不修正時，沿用前值會差一筆，換算單位後的端點也會被當成超出範圍。
+- 布林與列舉只能沿用前值。`resample` 自動選擇，因為類比與數位訊號常一起記錄；`interpolate` 只有一個變數，要求明確指定。
+- `resample` 的固定間隔由共同時段的起點開始，不對齊到間隔的整數倍，因此起點的資料不會遺失。
+- 提醒的界線是選定的：間隔超過中位數的 5 倍視為缺少資料；樣條超出相鄰兩點達全部變化範圍的 10% 視為不自然的起伏；原本的筆數超過新的 1.1 倍時提醒可能遺失變化。間隔的檢查只用於時間，校正點的間隔本來就可以不同。
+- 間隔變大時只提醒，不自動濾波：濾波會改變訊號並造成延遲，應由使用者以 M4-8 的濾波器決定。
+- 不修正各裝置時間起點的差異，這屬於 M9 的時間對齊。
 
 ## 6. 模組註冊與外掛（模組部分已實作）
 
