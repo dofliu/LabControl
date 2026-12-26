@@ -10,25 +10,32 @@
 from __future__ import annotations
 
 import argparse
-import io
-import json
 import math
-import platform
 import random
 import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
 
-from labcontrol import __version__
+from hw_common import (
+    RESULTS,
+    Ask,
+    Report,
+    Stopped,
+    ask_details,
+    attempt,
+    finish,
+    milliseconds,
+    open_board,
+    run_program,
+    run_to_end,
+)
+
 from labcontrol.blocks.library import load_library
-from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Model
 from labcontrol.engine.compiler import compile_model
 from labcontrol.engine.execution import Execution
@@ -43,13 +50,8 @@ from labcontrol.io.device import (
     Fallback,
     Reading,
 )
-from labcontrol.io.drivers import load_drivers
-from labcontrol.io.protocol import VERSION as PROTOCOL_VERSION
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs
 from labcontrol.io.simulated import SimulatedDevice
-
-RESULTS = Path(__file__).resolve().parents[2] / "docs" / "hw_tests" / "results"
-FORMAT_VERSION = 1
 
 COMMAND_TIMEOUT = 0.5
 WATCHDOG = 0.75
@@ -62,10 +64,6 @@ TOLERANCE = 0.1
 PERIODS = ("0.05", "0.02", "0.01")
 PINS = (("DO8", "AI0"), ("DO27", "AI34"), ("DO0", "AI0"))
 """依序是 Uno 與 Nano、ESP32、模擬裝置；使用第一組兩個通道都存在的。"""
-
-
-class Stopped(Exception):
-    """使用者決定不繼續，或輸入的內容不能使用。"""
 
 
 # --- 裝置 ---
@@ -126,18 +124,6 @@ class Gate(Device):
 
 
 # --- 檢查 ---
-
-
-@dataclass
-class Report:
-    """每一項檢查的結果，完成一項就印出一項。"""
-
-    checks: list[dict[str, Any]] = field(default_factory=list)
-
-    def add(self, name: str, passed: bool, detail: str, **data: Any) -> bool:
-        self.checks.append({"name": name, "passed": passed, "detail": detail, "data": data})
-        print(f"[{'通過' if passed else '不通過'}] {name}：{detail}", flush=True)
-        return passed
 
 
 @dataclass
@@ -282,14 +268,9 @@ def check_period(loop: Loop, period: str, seconds: float) -> bool:
     simulation = Simulation(compile_model(_model(loop, period)), period)
     steps = max(8, round(seconds / float(simulation.step)))
     loop.outputs.enable()
-    with Execution(
-        simulation, steps * simulation.step, realtime=RealTime(loop.outputs)
-    ) as execution:
-        execution.start()
-        execution.wait()
-        status = execution.status
-    if status.error is not None:
-        raise status.error
+    status = run_to_end(
+        Execution(simulation, steps * simulation.step, realtime=RealTime(loop.outputs))
+    )
     records = simulation.result.variables
     commands = [bool(x) for x in records["command"].values]
     volts = [float(x) for x in records["volts"].values]
@@ -298,9 +279,7 @@ def check_period(loop: Loop, period: str, seconds: float) -> bool:
     )
     t = status.timing
 
-    def ms(value: float | None) -> str:
-        return "—" if value is None else f"{value * 1000:.2f}"
-
+    ms = milliseconds
     return loop.report.add(
         f"週期 {float(Fraction(period)) * 1000:g} 毫秒",
         wrong == 0 and len(volts) > steps,
@@ -398,7 +377,7 @@ def resistor_problem(r1: float, r2: float) -> str | None:
     return None
 
 
-def _resistors(args: argparse.Namespace, ask: Callable[[str], str]) -> tuple[float, float]:
+def _resistors(args: argparse.Namespace, ask: Ask) -> tuple[float, float]:
     given = [args.r1, args.r2]
     while True:
         values = []
@@ -439,20 +418,6 @@ def _channels(device: Device, args: argparse.Namespace) -> tuple[ChannelSpec, Ch
     )
 
 
-def _open_board(args: argparse.Namespace) -> Device:
-    drivers = load_drivers()
-    for problem in drivers.problems:
-        print(problem)
-    driver = drivers.get("labcontrol.serial")
-    if args.port is None:
-        targets = "".join(f"\n  {t.address}  {t.description}" for t in driver.targets())
-        raise Stopped(
-            f"以 --port 指定控制板的連接埠，或以 --simulate 練習。目前的連接埠：{targets or '沒有'}"
-        )
-    print(f"正在讀取「{args.port}」的通道…", flush=True)
-    return driver.identify(args.port)
-
-
 def _wiring(output: ChannelSpec, read: ChannelSpec, r1: float, r2: float) -> str:
     return f"""
 先拔除 USB，再依下圖接線。不可接上其他電路。
@@ -464,25 +429,6 @@ def _wiring(output: ChannelSpec, read: ChannelSpec, r1: float, r2: float) -> str
 {output.pin} 是數位輸出 {output.name}，{read.pin} 是類比輸入 {read.name}。
 接好並檢查後再接上 USB。連線時 {output.pin} 會設為低電位。
 """
-
-
-def _described(error: BaseException, text: str) -> str:
-    """附上關閉時的錯誤，例如無法確認安全值。"""
-    return "\n".join([text, *getattr(error, "__notes__", ())])
-
-
-def _package(name: str) -> str | None:
-    try:
-        return version(name)
-    except PackageNotFoundError:
-        return None
-
-
-def _save(path: Path, result: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8", newline="\n") as file:  # 不覆寫先前的結果
-        json.dump(result, file, ensure_ascii=False, indent=1, allow_nan=False)
-        file.write("\n")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -499,25 +445,19 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _test(args: argparse.Namespace, ask: Callable[[str], str]) -> int:
-    if args.output is not None and args.output.exists():
-        raise Stopped(f"「{args.output}」已經存在，改用其他名稱")
-    device = SimulatedLoop() if args.simulate else _open_board(args)
+def _test(args: argparse.Namespace, ask: Ask) -> int:
+    device = SimulatedLoop() if args.simulate else open_board(args.port)
     label = device.verification_label()
     print(f"\n裝置：{device.name}（{label}）")
     output, read = _channels(device, args)
     r1, r2 = _resistors(args, ask)
     ratio = r2 / (r1 + r2)
-    board = "模擬裝置"
-    model = tester = ""
+    details = ("", "")
     if isinstance(device, SimulatedLoop):
         device.wire(output.name, read, ratio)
         print("\n以下是實機的步驟；模擬裝置不必接線，直接按 Enter 繼續。")
     else:
-        welcome = device.welcome
-        board = f"{welcome.board}，韌體 {welcome.firmware}"
-        model = ask("控制板的型號，例如 Arduino Uno R3 相容板：").strip()
-        tester = ask("測試人員，會寫入結果檔；可以留白：").strip()
+        details = ask_details(ask)
     print(_wiring(output, read, r1, r2))
     ask("接好後按 Enter 連線，按 Ctrl+C 取消：")
 
@@ -529,87 +469,46 @@ def _test(args: argparse.Namespace, ask: Callable[[str], str]) -> int:
 
     started = datetime.now().astimezone()
     report = Report()
-    problem: str | None = None
     gate = Gate(device)
-    try:
+
+    def check() -> None:
         limits = {output.name: OutputLimit(safe=False)}
         with SafeOutputs(gate, limits, command_timeout=COMMAND_TIMEOUT) as outputs:
             outputs.connect(read.name)
             loop = Loop(outputs, gate, output, read, ratio * read.maximum, report)
             run(loop, confirm, args.seconds)
-    except Stopped as error:
-        problem = _described(error, str(error))
-    except (KeyboardInterrupt, EOFError) as error:
-        problem = _described(error, "使用者中斷")
-    except LabControlError as error:
-        problem = _described(error, str(error))
-    # 連線、啟用前 2 項、高電位、切換、時限、各種週期、看門狗、緊急停止
-    complete = problem is None and len(report.checks) == 7 + len(PERIODS)
-    passed = complete and all(check["passed"] for check in report.checks)
-    if problem is not None:
-        print(f"\n沒有完成：{problem}")
 
-    path = args.output
-    if path is None and not args.simulate:
-        slug = re.sub(r"[^A-Za-z0-9]+", "-", device.welcome.board).strip("-") or "board"
-        path = RESULTS / f"R1-{slug}-{started:%Y%m%d-%H%M%S}.json"
-    if path is not None:
-        _save(
-            path,
-            {
-                "format": "labcontrol.hw_test",
-                "format_version": FORMAT_VERSION,
-                "test": "R1",
-                "simulated": args.simulate,
-                "started": started.isoformat(timespec="seconds"),
-                "passed": passed,
-                "complete": complete,
-                "problem": problem,
-                "tester": tester,
-                "board_model": model,
-                "board": board,
-                "driver": None if args.simulate else "labcontrol.serial",
-                "versions": {
-                    "labcontrol": __version__,
-                    "protocol": PROTOCOL_VERSION,
-                    "python": platform.python_version(),
-                    "pyserial": _package("pyserial"),
-                    "system": f"{platform.system()} {platform.release()}",
-                },
-                "wiring": {
-                    "output": output.name,
-                    "output_pin": output.pin,
-                    "input": read.name,
-                    "input_pin": read.pin,
-                    "input_maximum": read.maximum,
-                    "r1": r1,
-                    "r2": r2,
-                },
-                "checks": report.checks,
-            },
-        )
-        print(f"\n結果檔：{path}")
-    print(f"\n結果：{'全部通過' if passed else '沒有通過' if complete else '沒有完成'}")
-    if args.simulate:
-        print("這是模擬裝置的結果，不能當成實機驗證。")
-    return 0 if passed else 1
+    problem = attempt(check)
+    return finish(
+        "R1",
+        report,
+        expected=7 + len(PERIODS),  # 連線、啟用前、高電位、切換、時限、看門狗、緊急停止
+        problem=problem,
+        device=device,
+        details=details,
+        started=started,
+        path=args.output,
+        folder=RESULTS,
+        wiring={
+            "output": output.name,
+            "output_pin": output.pin,
+            "input": read.name,
+            "input_pin": read.pin,
+            "input_maximum": read.maximum,
+            "r1": r1,
+            "r2": r2,
+        },
+    )
 
 
-def main(argv: Sequence[str] | None = None, ask: Callable[[str], str] = input) -> int:
-    for stream in (sys.stdout, sys.stderr):
-        if isinstance(stream, io.TextIOWrapper):  # 編碼不支援中文時不中斷
-            stream.reconfigure(errors="backslashreplace")
-    parser = _parser()
-    args = parser.parse_args(argv)
-    if not (math.isfinite(args.seconds) and 0 < args.seconds <= 3600):
-        parser.error("--seconds 須大於 0，且不超過 3600")
-    try:
-        return _test(args, ask)
-    except (Stopped, LabControlError, OSError) as error:
-        print(error, file=sys.stderr)
-    except (KeyboardInterrupt, EOFError):
-        print("\n已取消", file=sys.stderr)
-    return 2
+def _problem(args: argparse.Namespace) -> str | None:
+    if math.isfinite(args.seconds) and 0 < args.seconds <= 3600:
+        return None
+    return "--seconds 須大於 0，且不超過 3600"
+
+
+def main(argv: Sequence[str] | None = None, ask: Ask = input) -> int:
+    return run_program(_parser(), argv, lambda args: _test(args, ask), _problem)
 
 
 if __name__ == "__main__":

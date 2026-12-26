@@ -737,6 +737,22 @@ def test_command_line_uses_the_board(folder, capsys, monkeypatch):
         board.unplug()
 
 
+def test_controller_output_can_be_recorded():
+    """示波器接到控制器的輸出：來源模組不由電腦執行，名稱仍和純模擬相同。"""
+    model, path = pi_loop()
+    output = model.node(path).block.output_ports[0].name
+    scope = model.add(SCOPE, "示波器")
+    model.connect((path, output), (scope, model.node(scope).block.input_ports[0].name))
+    lockstep, board = connected(model, path)
+    with board.connect(), Simulation(lockstep.plan, "0.01") as remote:
+        remote.run("2")
+    with Simulation(compile_model(model), "0.01") as pure:
+        pure.run("2")
+    (found,), (expected,) = (s.result["示波器"].series for s in (remote, pure))
+    assert found.name == expected.name and "控制器 › " in found.name
+    np.testing.assert_allclose(found.values, expected.values, rtol=0, atol=2e-6)
+
+
 def test_command_line_real_time(folder, capsys):
     from test_serial import Board as SerialBoard
 

@@ -16,7 +16,7 @@ from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import PortRef, Problem, Severity
 from labcontrol.core.signals import EnumSpec, SignalKind
 from labcontrol.core.units import Temperature, conversion
-from labcontrol.engine.compiler import Plan, Signal, Step
+from labcontrol.engine.compiler import Plan, Step
 
 _FIRST_CAPACITY = 1024
 
@@ -154,7 +154,7 @@ class Recorder:
         # 記錄模組的輸入都是必接，因此一定有來源。
         self._positions = tuple(i for i in step.sources if i is not None)
         self._signals = tuple(plan.signals[i] for i in self._positions)
-        self._labels = _labels(self._signals, plan)
+        self._labels = tuple(signal.label for signal in self._signals)
         # 連續模組每個主要時間步都是取樣時刻。
         self._period, self._offset = rate or (1, 0)
         self._continuous = rate is None
@@ -272,13 +272,3 @@ class RecordReader:
         with self._lock:
             data, self._run, self._row = self._recorder.since(self._run, self._row)
         return data
-
-
-def _labels(signals: tuple[Signal, ...], plan: Plan) -> tuple[str, ...]:
-    """訊號名稱：來源模組的名稱；來源有多個輸出時再加上埠的名稱。"""
-    blocks = {s.block_id: s.block for s in plan.steps}
-    return tuple(
-        blocks[s.ref.block_id].name
-        + (f"：{s.port.label}" if len(blocks[s.ref.block_id].output_ports) > 1 else "")
-        for s in signals
-    )

@@ -47,7 +47,7 @@ labcontrol devices  # 列出序列埠，不會連線
 labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用的子系統）
 ```
 
-第一次使用時，先照使用說明[建立第一個模型](docs/USER_GUIDE.md#建立第一個模型)。四個可直接執行的範例（RC 與 RLC 電路、質量－彈簧－阻尼、直流馬達速度控制）中，後兩個附有操作面板，開啟後就能拖動滑桿並看到曲線改變。說明見 [examples/](examples/README.md)。
+第一次使用時，先照使用說明[建立第一個模型](docs/USER_GUIDE.md#建立第一個模型)。五個可直接執行的範例中，質量－彈簧－阻尼與直流馬達速度控制附有操作面板，開啟後就能拖動滑桿並看到曲線改變。說明見 [examples/](examples/README.md)。
 
 ## 文件
 

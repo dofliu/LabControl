@@ -100,6 +100,6 @@
 
 把子系統轉成控制板的 C++ 程式（M7a-10a，`test_controller_code.py`），可以轉換的模組見[使用說明](USER_GUIDE.md#產生控制器程式)。韌體可以依電腦的要求計算控制器（M7a-10b，`test_firmware.py`），執行模型時可以由控制板以鎖步的方式計算（`apps/lockstep.py`，M7a-10c，`test_lockstep.py`），也可以配合實際時間執行並量測週期、抖動與逾時（M7a-10d），只能由命令列與 Python 使用。以上都尚未實機驗證。
 
-實機測試由使用者依[程序](hw_tests/README.md)執行（R1 是 M7a-9，`test_hw_check.py`），目前還沒有任何實機結果。
+實機測試由使用者依[程序](hw_tests/README.md)執行（R1 是 M7a-9，R2 是 M7a-10f，`test_hw_check.py`），目前還沒有任何實機結果。
 
 每個驅動都列出模擬裝置測試情形，並標示「尚未實機驗證」，或實機驗證的日期、設備型號與測試人員。

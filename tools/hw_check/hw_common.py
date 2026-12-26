@@ -1,0 +1,194 @@
+"""實機測試程式共用的部分：提問的中止、檢查結果、連接控制板與結果檔。"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import platform
+import re
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+from typing import Any
+
+from labcontrol import __version__
+from labcontrol.core.errors import LabControlError
+from labcontrol.engine.execution import Execution, RunStatus
+from labcontrol.io.device import Device
+from labcontrol.io.drivers import load_drivers
+from labcontrol.io.protocol import VERSION as PROTOCOL_VERSION
+
+RESULTS = Path(__file__).resolve().parents[2] / "docs" / "hw_tests" / "results"
+FORMAT_VERSION = 1
+
+Ask = Callable[[str], str]
+
+
+class Stopped(Exception):
+    """使用者決定不繼續，或輸入的內容不能使用。"""
+
+
+@dataclass
+class Report:
+    """每一項檢查的結果，完成一項就印出一項。"""
+
+    checks: list[dict[str, Any]] = field(default_factory=list)
+
+    def add(self, name: str, passed: bool, detail: str, **data: Any) -> bool:
+        self.checks.append({"name": name, "passed": passed, "detail": detail, "data": data})
+        print(f"[{'通過' if passed else '不通過'}] {name}：{detail}", flush=True)
+        return passed
+
+
+def open_board(port: str | None) -> Device:
+    """讀取控制板的通道，還沒有連線；沒有指定連接埠時列出目前的連接埠。"""
+    drivers = load_drivers()
+    for problem in drivers.problems:
+        print(problem)
+    driver = drivers.get("labcontrol.serial")
+    if port is None:
+        targets = "".join(f"\n  {t.address}  {t.description}" for t in driver.targets())
+        raise Stopped(
+            f"以 --port 指定控制板的連接埠，或以 --simulate 練習。目前的連接埠：{targets or '沒有'}"
+        )
+    print(f"正在讀取「{port}」的通道…", flush=True)
+    return driver.identify(port)
+
+
+def ask_details(ask: Ask) -> tuple[str, str]:
+    """控制板的型號與測試人員。"""
+    model = ask("控制板的型號，例如 Arduino Uno R3 相容板：").strip()
+    return model, ask("測試人員，會寫入結果檔；可以留白：").strip()
+
+
+def run_to_end(execution: Execution) -> RunStatus:
+    """執行到結束；執行中的錯誤在這裡丟出，按 Ctrl+C 時先停止再離開。"""
+    with execution:
+        execution.start()
+        while not execution.wait(0.2):  # Windows 上不限時的等待不能以 Ctrl+C 中斷
+            pass
+        status = execution.status
+    if status.error is not None:
+        raise status.error
+    return status
+
+
+def milliseconds(value: float | None) -> str:
+    return "—" if value is None else f"{value * 1000:.2f}"
+
+
+def attempt(action: Callable[[], None]) -> str | None:
+    """執行檢查；沒有完成時傳回原因，包含關閉時的錯誤，例如無法確認安全值。"""
+    try:
+        action()
+    except (Stopped, LabControlError) as error:
+        problem, text = error, str(error)
+    except (KeyboardInterrupt, EOFError) as error:
+        problem, text = error, "使用者中斷"
+    else:
+        return None
+    text = "\n".join([text, *getattr(problem, "__notes__", ())])
+    print(f"\n沒有完成：{text}")
+    return text
+
+
+def versions() -> dict[str, Any]:
+    try:
+        pyserial = version("pyserial")
+    except PackageNotFoundError:
+        pyserial = None
+    return {
+        "labcontrol": __version__,
+        "protocol": PROTOCOL_VERSION,
+        "python": platform.python_version(),
+        "pyserial": pyserial,
+        "system": f"{platform.system()} {platform.release()}",
+    }
+
+
+def save(path: Path, result: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8", newline="\n") as file:  # 不覆寫先前的結果
+        json.dump(result, file, ensure_ascii=False, indent=1, allow_nan=False)
+        file.write("\n")
+
+
+def finish(
+    test: str,
+    report: Report,
+    *,
+    expected: int,
+    problem: str | None,
+    device: Device,
+    details: tuple[str, str],
+    started: datetime,
+    path: Path | None,
+    folder: Path,
+    **settings: Any,
+) -> int:
+    """存檔並印出結論；傳回程式的結束代碼。
+
+    全部的 ``expected`` 項都做完才算完成。模擬裝置只有指定 ``path`` 時才存檔。
+    """
+    simulated = device.simulated
+    complete = problem is None and len(report.checks) == expected
+    passed = complete and all(check["passed"] for check in report.checks)
+    board = device.name
+    if not simulated:
+        welcome = device.welcome
+        board = f"{welcome.board}，韌體 {welcome.firmware}"
+        if path is None:
+            slug = re.sub(r"[^A-Za-z0-9]+", "-", welcome.board).strip("-") or "board"
+            path = folder / f"{test}-{slug}-{started:%Y%m%d-%H%M%S}.json"
+    if path is not None:
+        result = {
+            "format": "labcontrol.hw_test",
+            "format_version": FORMAT_VERSION,
+            "test": test,
+            "simulated": simulated,
+            "started": started.isoformat(timespec="seconds"),
+            "passed": passed,
+            "complete": complete,
+            "problem": problem,
+            "tester": details[1],
+            "board_model": details[0],
+            "board": board,
+            "driver": None if simulated else "labcontrol.serial",
+            "versions": versions(),
+            **settings,
+            "checks": report.checks,
+        }
+        save(path, result)
+        print(f"\n結果檔：{path}")
+    print(f"\n結果：{'全部通過' if passed else '沒有通過' if complete else '沒有完成'}")
+    if simulated:
+        print("這是模擬裝置的結果，不能當成實機驗證。")
+    return 0 if passed else 1
+
+
+def run_program(
+    parser: argparse.ArgumentParser,
+    argv: Sequence[str] | None,
+    test: Callable[[argparse.Namespace], int],
+    check: Callable[[argparse.Namespace], str | None],
+) -> int:
+    """解析引數並執行。``check`` 傳回引數的問題。"""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):  # 編碼不支援中文時不中斷
+            stream.reconfigure(errors="backslashreplace")
+    args = parser.parse_args(argv)
+    if (problem := check(args)) is not None:
+        parser.error(problem)
+    try:
+        if args.output is not None and args.output.exists():
+            raise Stopped(f"「{args.output}」已經存在，改用其他名稱")
+        return test(args)
+    except (Stopped, LabControlError, OSError) as error:
+        print(error, file=sys.stderr)
+    except (KeyboardInterrupt, EOFError):
+        print("\n已取消", file=sys.stderr)
+    return 2

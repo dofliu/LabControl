@@ -41,7 +41,7 @@ pio run -e uno -t upload    # 或 nano、esp32
 
 舊的 Nano 若無法上傳，在 Arduino IDE 的處理器選「ATmega328P (Old Bootloader)」。
 
-燒錄後關閉序列埠監控，再由電腦連線。韌體使用鮑率 115200。接著先做[板子自我迴路測試](hw_tests/R1.md)，再接上其他電路。
+燒錄後關閉序列埠監控，再由電腦連線。韌體使用鮑率 115200。接著先做[板子自我迴路測試](hw_tests/R1.md)，再接上其他電路。要由控制板計算控制器時，見[控制器在環測試](hw_tests/R2.md)。
 
 ## 加入控制器程式
 

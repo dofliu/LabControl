@@ -44,7 +44,7 @@ INTEGRATOR, DELAY = "labcontrol.continuous.integrator", "labcontrol.discrete.uni
 
 def group(model, chosen, name):
     """把 ``chosen`` 換成內容相同的子系統，回傳新的模型。只使用公開的方法，和展開的程式無關。"""
-    inner, outer = Model(LIBRARY), Model(LIBRARY)
+    inner, outer = Model(model.registry), Model(model.registry)
     inside, outside = {}, {}
     for node in model.nodes:
         target, ids = (inner, inside) if node.id in chosen else (outer, outside)

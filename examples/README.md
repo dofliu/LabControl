@@ -74,6 +74,14 @@ none：加上負載前的最高轉速 204.5 rad/s
 clamping：加上負載前的最高轉速 200.0 rad/s
 ```
 
+## 由控制板控制的馬達 `motor_on_board.lcmodel`
+
+`J dω/dt = K i − T − b ω`，`i = (V − K ω) / R`。控制器收在子系統「轉速控制器」中，每個輸入先經過零階保持，因此可以[轉成控制板的程式](../docs/USER_GUIDE.md#產生控制器程式)，也是 [R2 實機測試](../docs/hw_tests/R2.md)使用的模型。在電腦上執行時不需要控制板。
+
+- R、K、b 與電壓上下限和上一個範例相同。轉動慣量改為 5e-4 kg·m²，並忽略電感，因為電氣時間常數只有 0.5 ms，遠短於取樣週期 20 ms。
+- 離散 PI 的比例增益 0.2 V·s/rad、積分增益 0.5 V/rad。
+- 0.2 s 時目標轉速變成 200 rad/s，電壓先停在上限 24 V；2.5 s 時加上 0.1 N·m 的負載，轉速降低後逐漸恢復。
+
 ## 驗證
 
 `tests/test_examples.py` 把每個範例和解析解、矩陣指數精確解或 python-control 比對，結果見 [M1 驗收報告](../docs/reports/M1.md)。`tests/test_from_blank.py` 只用滑鼠與鍵盤，由空白畫面建立 RLC 電路與直流馬達，內容和範例檔相同，見 [M3 驗收報告](../docs/reports/M3.md)。`tests/test_example_panels.py` 在執行中拖動面板的滑桿，再和精確解比對，結果見 [M2 驗收報告](../docs/reports/M2.md)。

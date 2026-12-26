@@ -1,7 +1,8 @@
-"""實機測試程式：以模擬裝置、虛擬序列埠和 simavr 中的 Uno 韌體走完。沒有使用任何實際的控制板。"""
+"""實機測試程式 R1 與 R2：以模擬裝置、虛擬序列埠和 simavr 中的 Uno 韌體走完。沒有使用任何實際的控制板。"""
 
-import importlib.util
+import importlib
 import json
+import math
 import os
 import select
 import sys
@@ -9,12 +10,23 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
-from test_firmware import uno, uno_library  # noqa: F401
+from test_controller_code import PID_BASE, closed_loop, random_controller
+from test_controller_code import simulate as simulate_controller
+from test_firmware import burn, uno, uno_library  # noqa: F401
+from test_lockstep import PythonPI
 
+from labcontrol.apps.controller_code import generate_controller
+from labcontrol.apps.lockstep import Lockstep
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.core.modelfile import SimulationSettings, load_model, save_model
+from labcontrol.io.device import DeviceLostError
+from labcontrol.io.protocol import ControllerInfo
 from labcontrol.io.simulated import FaultKind, Operation
 
-ROOT = Path(__file__).parents[1]
+TOOLS = Path(__file__).parents[1] / "tools" / "hw_check"
 NAMES = [
     "連線後是低電位",
     "輸出關閉時送出命令，腳位不變",
@@ -31,15 +43,22 @@ RESISTORS = ["--r1", "10k", "--r2", "10k"]
 FAST = [*RESISTORS, "--seconds", "0.2"]
 
 
+def loaded(name, monkeypatch, folder):
+    monkeypatch.syspath_prepend(TOOLS)
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module(name)
+    monkeypatch.setattr(module, "RESULTS", folder / "results")
+    return module
+
+
 @pytest.fixture
 def r1(monkeypatch, tmp_path):
-    path = ROOT / "tools" / "hw_check" / "r1_loopback.py"
-    spec = importlib.util.spec_from_file_location("r1_loopback", path)
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, module)  # dataclass 需要
-    spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "RESULTS", tmp_path / "results")
-    return module
+    return loaded("r1_loopback", monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def r2(monkeypatch, tmp_path):
+    return loaded("r2_controller", monkeypatch, tmp_path)
 
 
 def answers(*items):
@@ -247,9 +266,9 @@ def test_single_wrong_reading_fails(r1, tmp_path, monkeypatch):
 
 def test_saving_never_overwrites(r1, tmp_path):
     path = tmp_path / "new" / "result.json"
-    r1._save(path, {"a": 1})
+    sys.modules["hw_common"].save(path, {"a": 1})
     with pytest.raises(FileExistsError):
-        r1._save(path, {"a": 2})
+        sys.modules["hw_common"].save(path, {"a": 2})
     assert json.loads(path.read_text()) == {"a": 1}
 
 
@@ -448,3 +467,257 @@ def test_with_the_uno_firmware(r1, uno):  # noqa: F811
     assert name.startswith("R1-Arduino-Uno-")
     assert result["wiring"]["output_pin"] == "D8" and result["wiring"]["input_pin"] == "A0"
     assert uno.pin(8) == 0
+
+
+# --- R2 控制器在環 ---
+
+R2_NAMES = [
+    "控制板上是同一個控制器",
+    "鎖步：控制器的輸入與輸出和純模擬相同",
+    "重送相同的步數時不重算",
+    "即時：結果和鎖步完全相同",
+]
+SHORT = ["--stop-time", "0.6"]
+
+
+def practise(r2, tmp_path, *arguments, ask=None):
+    path = tmp_path / "result.json"
+    code = r2.main(
+        ["--simulate", "--output", str(path), *(arguments or SHORT)], ask or answers("")
+    )
+    return code, json.loads(path.read_text(encoding="utf-8"))
+
+
+def pi_file(folder, solver="rk4"):
+    """一階受控體與 PI，控制器和 ``PythonPI`` 相同。"""
+    model, path = closed_loop(
+        {"numerator": [1.0], "denominator": [1.0, 1.0]},
+        {**PID_BASE, "kp": PythonPI.KP, "ki": PythonPI.KI},
+    )
+    model.set_params(model.nodes[0].id, {"step_time": 0.0})
+    file = folder / "迴路.lcmodel"
+    save_model(file, model, SimulationSettings(solver=solver, step="0.01", stop_time="1.5"))
+    return file, generate_controller(model, path)
+
+
+def pi_steps(count):
+    """手算的精確離散解：每個取樣時刻的（目標，量測，輸出）。"""
+    integral, y, rows = 0.0, 0.0, []
+    for _ in range(count):
+        error = 1 - y
+        u = PythonPI.KP * error + integral
+        rows.append([1.0, y, u])
+        integral += 0.1 * PythonPI.KI * error
+        y = u + (y - u) * math.exp(-0.1)
+    return np.array(rows)
+
+
+def test_r2_practice_completes(r2, tmp_path, capsys):
+    code, result = practise(r2, tmp_path)
+    assert code == 0 and result["passed"] and result["complete"] and result["simulated"]
+    assert [check["name"] for check in result["checks"]] == R2_NAMES
+    assert result["driver"] is None and result["controller"]["subsystem"] == "轉速控制器"
+    data = result["checks"][1]["data"]
+    assert data["columns"] == ["輸入「目標」", "輸入「量測」", "輸出「電壓」"]
+    # 0.2 秒開始目標是 200，誤差乘以 0.2 超過上限 24 V。
+    assert np.array(data["actual"])[:12, [0, 2]].tolist() == [[0, 0]] * 10 + [[200, 24]] * 2
+    timing = result["checks"][3]["data"]
+    assert timing["period"] == 0.02 and timing["cycles"] == len(timing["responses"]) == 31
+    output = capsys.readouterr().out
+    assert "不能當成實機驗證" in output and "不需要接任何電路" in output
+
+
+def test_r2_practice_is_not_saved_by_default(r2, tmp_path):
+    assert r2.main(["--simulate", *SHORT], answers("")) == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_r2_reference_is_the_exact_solution(r2, tmp_path):
+    file, _ = pi_file(tmp_path)
+    _, result = practise(r2, tmp_path, "--model", str(file))
+    data = result["checks"][1]["data"]
+    np.testing.assert_allclose(data["expected"], pi_steps(16), rtol=0, atol=1e-9)
+    np.testing.assert_allclose(data["actual"], pi_steps(16), rtol=0, atol=2e-6)
+    np.testing.assert_allclose(data["tolerance"], 1e-4 * pi_steps(16).max(axis=0), rtol=1e-6)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_r2_practice_board_computes_any_controller(r2, seed):
+    """練習用的控制器和整個模型的模擬相同，包含向量、布林與重設。"""
+    harness = random_controller(seed)
+    model, path = harness.build()
+    drive = harness.drive(np.random.default_rng(seed))
+    rows = simulate_controller(model, path, 30, drive=drive)
+    controller = r2.EngineController(model, generate_controller(model, path))
+    assert (controller.info.inputs, controller.info.outputs) == (len(rows[0][0]), len(rows[0][1]))
+    for _ in range(2):
+        controller.reset()
+        for u, y in rows:
+            np.testing.assert_allclose(controller.step(u), y, rtol=1e-12, atol=1e-12)
+
+
+def broken(r2, monkeypatch, name, change):
+    """``change(original, self, *引數)`` 取代練習用控制器的方法。"""
+    original = getattr(r2.EngineController, name)
+    monkeypatch.setattr(
+        r2.EngineController, name, lambda self, *a: change(original, self, *a), raising=True
+    )
+
+
+def test_r2_wrong_or_missing_controller_stops(r2, tmp_path, monkeypatch, capsys):
+    def another(original, self, model, code):
+        original(self, model, code)
+        self.info = ControllerInfo(self.info.inputs, self.info.outputs, code.id ^ 1)
+
+    broken(r2, monkeypatch, "__init__", another)
+    code, result = practise(r2, tmp_path)
+    assert code == 1 and failed(result) == R2_NAMES[:1] and not result["complete"]
+    assert len(result["checks"]) == 1 and result["problem"] is None  # 沒有繼續執行
+    assert "重新產生控制器程式" in capsys.readouterr().out
+
+    monkeypatch.setattr(r2.SimulatedBoard, "_controller", lambda self: None)
+    folder = tmp_path / "沒有"
+    folder.mkdir()
+    code, result = practise(r2, folder)
+    assert code == 1 and result["checks"][0]["data"]["found"] is None
+    assert not result["passed"] and "沒有控制器程式" in result["checks"][0]["detail"]
+
+
+def test_r2_small_calculation_error_fails(r2, tmp_path, monkeypatch):
+    """輸出只差 0.03%，超過單精度可以解釋的範圍。"""
+    broken(r2, monkeypatch, "step", lambda f, self, u: [y * 1.0003 for y in f(self, u)])
+    code, result = practise(r2, tmp_path)
+    assert code == 1 and failed(result) == [R2_NAMES[1]]
+    assert result["complete"] and not result["passed"]
+
+
+def test_r2_single_wrong_step_fails(r2, tmp_path, monkeypatch):
+    """每次重設後只有第 20 步不同。"""
+
+    def step(original, self, u):
+        self.count = 0 if self._simulation is None else self.count + 1
+        return [y + 0.01 * (self.count == 20) for y in original(self, u)]
+
+    broken(r2, monkeypatch, "step", step)
+    _, result = practise(r2, tmp_path)
+    assert failed(result) == [R2_NAMES[1]]
+    assert "第 20 步的輸出「電壓」" in result["checks"][1]["detail"]
+
+
+def test_r2_reset_that_keeps_the_state_fails(r2, tmp_path, monkeypatch):
+    broken(r2, monkeypatch, "reset", lambda f, self: None)
+    _, result = practise(r2, tmp_path)
+    assert failed(result) == [R2_NAMES[3]]
+    assert result["checks"][3]["data"]["different"] > 0
+
+
+def test_r2_recomputed_resend_fails(r2, tmp_path, monkeypatch):
+    original, seen = r2.SimulatedBoard._step_controller, []
+
+    def step(self, number, inputs, outputs):
+        results = original(self, number, inputs, outputs)
+        again = seen[-1:] == [number]
+        seen.append(number)
+        return tuple(y + 0.001 for y in results) if again else results
+
+    monkeypatch.setattr(r2.SimulatedBoard, "_step_controller", step)
+    _, result = practise(r2, tmp_path)
+    assert failed(result) == [R2_NAMES[2]]
+    data = result["checks"][2]["data"]
+    assert data == {"repeated": 4, "changed": [6, 13, 20, 27]}
+
+
+@pytest.mark.parametrize("error", [DeviceLostError("連線中斷", fix="檢查"), KeyboardInterrupt()])
+@pytest.mark.parametrize("calls", [12, 45])  # 鎖步（31 步與 4 次重送）與即時
+def test_r2_interruption_is_recorded(r2, tmp_path, monkeypatch, error, calls):
+    original, count = r2.SimulatedBoard._step_controller, iter(range(10**6))
+
+    def step(self, *arguments):
+        if next(count) == calls:
+            raise error
+        return original(self, *arguments)
+
+    monkeypatch.setattr(r2.SimulatedBoard, "_step_controller", step)
+    code, result = practise(r2, tmp_path)
+    assert code == 1 and not result["complete"] and not result["passed"]
+    assert len(result["checks"]) == (1 if calls == 12 else 3)
+    expected = "使用者中斷" if isinstance(error, KeyboardInterrupt) else "連線中斷"
+    assert expected in result["problem"]
+
+
+def test_r2_checks_the_model_before_connecting(r2, tmp_path, capsys):
+    """(引數, 訊息)；都在詢問與連線之前拒絕。"""
+    slow, _ = pi_file(tmp_path, solver="rk45")
+    code = Model(load_library())
+    code.add("labcontrol.custom.python_function", "自訂")
+    save_model(tmp_path / "自訂.lcmodel", code, SimulationSettings())
+    two = load_model(r2.MODEL, load_library()).model
+    (first,) = [node for node in two.nodes if node.inner is not None]
+    two.add_subsystem(first.inner, "第二個")
+    save_model(tmp_path / "兩個.lcmodel", two, SimulationSettings())
+    old = tmp_path / "old.json"
+    old.write_text("old")
+    cases = [
+        (["--model", str(slow)], "不能即時執行"),
+        (["--model", str(tmp_path / "自訂.lcmodel")], "自訂程式碼"),
+        (["--model", str(tmp_path / "兩個.lcmodel")], "以 --controller 指定控制器"),
+        (["--model", str(tmp_path / "沒有.lcmodel")], "無法讀取"),
+        (["--controller", "PI"], "「轉速控制器」"),
+        (["--stop-time", "0.007"], "0.007"),
+        (["--output", str(old)], "已經存在"),
+    ]
+    for arguments, message in cases:
+        assert r2.main(["--simulate", *arguments], answers()) == 2, arguments
+        assert message in capsys.readouterr().err
+    assert old.read_text() == "old"
+
+
+def test_r2_cancelling_before_the_connection(r2, monkeypatch, capsys):
+    monkeypatch.setattr(r2.SimulatedBoard, "_open", lambda *_: pytest.fail("不可連線"))
+    assert r2.main(["--simulate"], answers(KeyboardInterrupt())) == 2
+    assert "已取消" in capsys.readouterr().err
+
+
+def test_r2_port_is_never_chosen_automatically(r2, capsys):
+    pytest.importorskip("serial")
+    assert r2.main([], answers()) == 2
+    assert "--port" in capsys.readouterr().err
+
+
+def test_r2_over_a_serial_port(r2, tmp_path):
+    """控制板以手寫的差分方程計算，不經過產生的程式與引擎。"""
+    from test_serial import Board  # 沒有 pyserial 或虛擬序列埠時略過
+
+    file, code = pi_file(tmp_path)
+    board = Board(controller=PythonPI(code.id))
+    try:
+        ask = answers("測試用", "某人", "")
+        status = r2.main(["--port", board.port, "--model", str(file)], ask)
+    finally:
+        board.unplug()
+    name, result = saved(r2)
+    assert failed(result) == [] and status == 0 and ask.left == []
+    assert name.startswith("R2-board-") and not result["simulated"]
+    assert (result["board_model"], result["tester"]) == ("測試用", "某人")
+    assert result["driver"] == "labcontrol.serial"
+    np.testing.assert_allclose(
+        result["checks"][1]["data"]["actual"], pi_steps(16), rtol=0, atol=2e-6
+    )
+    assert board.firmware.outputs == {}  # 沒有驅動任何腳位
+
+
+def test_r2_with_the_uno_firmware(r2, burn):  # noqa: F811
+    """預設的模型：產生的程式和韌體一起編譯，在 simavr 中依實際時間執行。"""
+    import test_serial  # noqa: F401  沒有 pyserial 或虛擬序列埠時略過
+
+    model = load_model(r2.MODEL, load_library()).model
+    uno = burn(Lockstep(model, r2._subsystem(model, None)).code)  # noqa: F811
+    board = UnoBoard(uno)
+    try:
+        status = r2.main(["--port", board.port, "--stop-time", "3"], answers("simavr", "", ""))
+    finally:
+        board.unplug()
+    name, result = saved(r2)
+    assert failed(result) == [] and status == 0
+    assert name.startswith("R2-Arduino-Uno-")
+    assert all(uno.pin(pin) is None for pin in range(2, 14))  # 全部維持高阻抗

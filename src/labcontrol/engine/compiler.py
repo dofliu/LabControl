@@ -48,11 +48,16 @@ class CompileError(LabControlError):
 
 @dataclass(frozen=True)
 class Signal:
-    """一個輸出埠的訊號。引擎以它在 ``Plan.signals`` 的位置存取數值。"""
+    """一個輸出埠的訊號。引擎以它在 ``Plan.signals`` 的位置存取數值。
+
+    ``label`` 是來源模組的名稱，有多個輸出時再加上埠的名稱；由控制板計算的訊號，來源模組不在
+    ``Plan.steps`` 中，因此名稱記在這裡。
+    """
 
     ref: PortRef
     port: PortSpec
     shape: Shape
+    label: str
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,10 @@ class Plan:
     signals: tuple[Signal, ...]
 
 
+def _label(block: Block, port: PortSpec) -> str:
+    return f"{block.name}：{port.label}" if len(block.output_ports) > 1 else block.name
+
+
 def compile_model(model: Model) -> Plan:
     """編譯模型；有錯誤時丟出 ``CompileError``。
 
@@ -104,7 +113,7 @@ def compile_model(model: Model) -> Plan:
     times = _resolve_sample_times(blocks, links)
 
     signals = tuple(
-        Signal(ref, port, checked.shapes[ref])
+        Signal(ref, port, checked.shapes[ref], _label(blocks[block_id], port))
         for block_id in blocks
         for port in blocks[block_id].output_ports
         for ref in [PortRef(block_id, port.name)]

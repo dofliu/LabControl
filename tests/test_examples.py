@@ -16,6 +16,7 @@ from scipy.linalg import expm
 
 from labcontrol import cli
 from labcontrol.blocks.library import load_library
+from labcontrol.core.hierarchy import is_structure
 from labcontrol.core.modelfile import dump_model, load_model
 from labcontrol.core.registry import BUILTIN
 from labcontrol.engine.compiler import compile_model
@@ -24,7 +25,7 @@ from labcontrol.engine.simulation import Simulation
 LIBRARY = load_library()
 FOLDER = Path(__file__).parents[1] / "examples"
 FILES = sorted(FOLDER.glob("*.lcmodel"))
-NAMES = {"rc_circuit", "rlc_circuit", "mass_spring_damper", "dc_motor_speed"}
+NAMES = {"rc_circuit", "rlc_circuit", "mass_spring_damper", "dc_motor_speed", "motor_on_board"}
 
 
 def simulate(name, changes=None, **settings):
@@ -54,7 +55,8 @@ def test_file_uses_only_builtin_blocks_and_has_no_problems(path):
     opened = load_model(path, LIBRARY)
     assert opened.model.check().problems == ()
     assert opened.upgraded_from is None
-    assert {LIBRARY.source(node.type_id) for node in opened.model.nodes} == {BUILTIN}
+    types = {node.type_id for _, _, node in opened.model.walk() if not is_structure(node.block)}
+    assert {LIBRARY.source(type_id) for type_id in types} == {BUILTIN}
     assert not opened.model.pending_code  # 不用自訂程式碼補模組庫的不足
     # 內容是標準排版，之後以軟體修改時 git 只會顯示真正的差異。
     text = path.read_text(encoding="utf-8")
@@ -237,3 +239,28 @@ def test_motor_recovers_from_load_and_windup_makes_overshoot_larger():
     t, windup = simulate("dc_motor_speed", {"速度控制器": {"anti_windup": "none"}}, stop_time="1.2")
     before = t < 0.35
     assert found["轉速"][before].max() < windup["轉速"][before].max() - 1
+
+
+def test_motor_on_board_matches_exact_sampled_solution():
+    """忽略電感的馬達是一階系統，每個取樣週期內電壓與負載不變，因此有精確解。"""
+    ohms, torque, inertia, friction, h = 2, 0.05, 5e-4, 1e-5, 0.02
+    pole = (ohms * friction + torque**2) / (ohms * inertia)
+    decay = np.exp(-pole * h)
+    speed = integral = 0.0
+    rows = []
+    for k in range(251):
+        error = (200 if k >= 10 else 0) - speed
+        raw = 0.2 * error + integral
+        volts = min(max(raw, -24), 24)
+        rows.append((speed, volts))
+        if raw == volts or raw * error < 0:
+            integral += h * 0.5 * error
+        drive = torque * volts - ohms * (0.1 if k >= 125 else 0)
+        final = drive / (ohms * inertia) / pole
+        speed = final + (speed - final) * decay
+    expected = np.array(rows)
+    assert expected[:, 1].max() == 24  # 確實有飽和
+    t, found = simulate("motor_on_board")
+    np.testing.assert_allclose(t[::4], np.arange(251) * h, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(found["轉速"][::4], expected[:, 0], rtol=0, atol=2e-7)
+    np.testing.assert_allclose(found["轉速控制器 › PI"][::4], expected[:, 1], rtol=0, atol=1e-7)
