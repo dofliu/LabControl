@@ -208,6 +208,8 @@ class MainWindow(FilePrompts, QMainWindow):
         self.side_action.toggled.connect(self._show_side_by_side)
         self.workspace_action = action("工作區", "Ctrl+Shift+W", self.show_workspace)
         self.workspace_action.setToolTip("檢視、繪圖與儲存計算用的變數（Ctrl+Shift+W）")
+        self.console_action = action("Python 主控台", None, self.show_console)
+        self.console_action.setToolTip("在工作區視窗中執行 Python 程式與腳本")
         self.about_action = action("關於 LabControl", None, self.show_about)
         self.settings_action = action("模擬設定…", "Ctrl+E", self.diagram.edit_simulation)
         self.settings_action.setIconText("模擬設定")
@@ -239,7 +241,9 @@ class MainWindow(FilePrompts, QMainWindow):
         simulation.addActions([self.next_action, self.previous_action])
         simulation.addSeparator()
         simulation.addAction(self.clear_breakpoints_action)
-        self.menuBar().addMenu("檢視").addActions([self.side_action, self.workspace_action])
+        self.menuBar().addMenu("檢視").addActions(
+            [self.side_action, self.workspace_action, self.console_action]
+        )
         library = self.menuBar().addMenu("模組庫")
         library.addActions([self.store_action, self.update_action])
         library.addSeparator()
@@ -1433,6 +1437,10 @@ class MainWindow(FilePrompts, QMainWindow):
         self._workspace.raise_()
         self._workspace.activateWindow()
 
+    def show_console(self) -> None:
+        self.show_workspace()
+        self._workspace.console_action.setChecked(True)
+
     @property
     def _has_result(self) -> bool:
         """執行過，而且已經結束；修改模型後，先前的結果不再對應這個模型。"""
@@ -1467,12 +1475,12 @@ class MainWindow(FilePrompts, QMainWindow):
             event.ignore()
             return
         if self._workspace is not None:
-            if self._workspace.modified:
-                self.show_workspace()  # 讓使用者看到詢問的是哪些變數
-            if not self._workspace.may_discard():
+            if self._workspace.modified or self._workspace.console.busy:
+                self.show_workspace()  # 讓使用者看到詢問的是哪些變數與程式
+            if not self._workspace.may_close():
                 event.ignore()
                 return
-            self._workspace.close()
+            self._workspace.shut_down()
         self._recovery_timer.stop()
         if self._store is not None:
             with suppress(LabControlError):  # 刪不掉時，下次啟動會再詢問

@@ -32,6 +32,7 @@ from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint
 from labcontrol.core.units import Temperature
 from labcontrol.engine.recording import Result
+from labcontrol.gui.console_panel import ConsolePanel
 from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.import_dialog import ImportDialog
@@ -52,7 +53,7 @@ _MESSAGE_MS = 5000
 
 
 class WorkspaceWindow(FilePrompts, QMainWindow):
-    """關閉視窗只是隱藏，變數仍保留；程式結束前由主視窗呼叫 ``may_discard``。
+    """關閉視窗只是隱藏，變數仍保留；程式結束前由主視窗呼叫 ``may_close`` 與 ``shut_down``。
 
     ``result`` 取得目前可以使用的模擬結果，沒有時回傳 None。這個視窗可能蓋住主視窗，且主視窗的
     快速鍵在這裡沒有作用，因此也有緊急停止，按下時呼叫 ``emergency_stop``。
@@ -116,6 +117,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.choose_data,
             "把 CSV 等文字檔的內容加入工作區",
         )
+        # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
+        self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.console_action = action(
+            "Python 主控台", "主控台", "Ctrl+J", lambda: None, "顯示或隱藏 Python 主控台"
+        )
+        self.console_action.setCheckable(True)
+        self.console_action.toggled.connect(self._show_console)
         files = self.menuBar().addMenu("檔案")
         files.addActions([self.new_action, self.open_action])
         files.addSeparator()
@@ -127,6 +135,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
         self.menuBar().addMenu("資料").addActions([self.result_action, self.import_action])
+        self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
         bar.setMovable(False)
         bar.toggleViewAction().setEnabled(False)
@@ -136,6 +145,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.addSeparator()
         bar.addActions([self.edit_action, self.remove_action])
         bar.addActions([self.undo_action, self.redo_action])
+        bar.addSeparator()
+        bar.addAction(self.console_action)
 
     def _build_stop(self, press: Callable[[], None]) -> None:
         # 自成一列，視窗很窄時才不會被收進工具列的選單。
@@ -187,8 +198,23 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         splitter.addWidget(self.tabs)
         splitter.setSizes([480, 620])
         splitter.setChildrenCollapsible(False)
-        self.setCentralWidget(splitter)
+        self.console = ConsolePanel(self.selected)
+        self.console.fetched.connect(self.add_variables)
+        self.console.hide()
+        parts = QSplitter(Qt.Orientation.Vertical)
+        parts.addWidget(splitter)
+        parts.addWidget(self.console)
+        parts.setSizes([340, 300])
+        parts.setChildrenCollapsible(False)
+        self.setCentralWidget(parts)
         self.statusBar()
+
+    def _show_console(self, shown: bool) -> None:
+        """隱藏時程式繼續執行。"""
+        self.console.setVisible(shown)
+        if shown:
+            self.console.tabs.setCurrentIndex(0)
+            self.console.input.setFocus()
 
     # --- 變數 ---
 
@@ -421,6 +447,14 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             return self.save()
         return answer == QMessageBox.StandardButton.Discard
 
+    def may_close(self) -> bool:
+        """結束本軟體之前，詢問未儲存的變數與執行中的程式。"""
+        return self.may_discard() and self.console.may_close()
+
+    def shut_down(self) -> None:
+        self.console.shut_down()
+        self.close()
+
     # --- 更新畫面 ---
 
     def _show(self, select: set[str] = frozenset()) -> None:
@@ -444,6 +478,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         chosen = self.selected()
         self.edit_action.setEnabled(len(chosen) == 1)
         self.remove_action.setEnabled(bool(chosen))
+        self.console.set_selection(bool(chosen))
         self.plot.show_variables(tuple(self.workspace), chosen)
         self.values.show_variable(chosen[0] if chosen else None, max(0, len(chosen) - 1))
 

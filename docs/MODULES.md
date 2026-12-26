@@ -90,7 +90,7 @@
 | [工作區](USER_GUIDE.md#工作區)：變數、存檔、由模擬結果取得 | 完成 | `test_workspace.py`、`test_workspace_gui.py` | M4-1、M4-3a |
 | [繪圖](USER_GUIDE.md#在圖形介面操作工作區)：變數對時間、編號或另一個變數 | 完成 | `test_curves.py`、`test_workspace_gui.py` | M4-3a |
 | [資料匯入](USER_GUIDE.md#匯入資料)：CSV 等文字檔、單位、缺值與時間的檢查，以及匯入精靈 | 完成 | `test_importing.py`、`test_import_gui.py` | M4-2、M4-3b |
-| [主控台](USER_GUIDE.md#以-python-使用主控台)：在獨立的程序執行 Python 與腳本，可以中斷，和工作區交換變數 | 核心完成，還沒有介面 | `test_console.py` | M4-4a |
+| [主控台](USER_GUIDE.md#使用主控台)：在獨立的程序執行 Python 與腳本，可以中斷，和工作區交換變數 | 完成；Windows 尚未測試 | `test_console.py`、`test_console_gui.py` | M4-4a、M4-4b |
 
 ## 後續模組
 

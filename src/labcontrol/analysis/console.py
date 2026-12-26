@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import json
 import os
 import queue
@@ -15,6 +16,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -29,6 +31,10 @@ from labcontrol.core.errors import LabControlError
 _HEAD = struct.Struct(">IQ")  # JSON 與附加資料的長度
 _MAX_MESSAGE = 2**28
 _MAX_WAITING = 1_000_000  # 尚未取走的輸出字數；超過時子程序會停下來等待
+# 每一次 print 都是很短的訊息；連續處理會一直占用直譯器鎖，介面與緊急停止因此停頓約 0.4 秒。
+# 每處理一批就稍停，讓訊息累積在管道中，停頓降到約 0.01 秒（量測見 docs/TESTING.md）。
+_BATCH = 500
+_REST_SECONDS = 0.005
 _CLOSE_SECONDS = 3.0
 # 以附加的方式加入路徑，套件的檔案才不會蓋過標準函式庫。
 _START = (
@@ -243,14 +249,19 @@ class Console:
                     continue
                 write_message(stream, request, data)
             stream.close()
-        except OSError:
-            pass  # 子程序已經結束，由 _read 回報
+        except OSError:  # 子程序已經結束，由 _read 回報
+            with contextlib.suppress(OSError):  # 尚未送出的內容；不處理時會在回收時再次出錯
+                stream.close()
 
     def _read(self) -> None:
         broken = False
+        count = 0
         try:
             while (message := read_message(self._process.stdout)) is not None:
                 self._receive(*message)
+                count += 1
+                if count % _BATCH == 0:
+                    time.sleep(_REST_SECONDS)
         except Exception:  # 使用者的程式可能寫入通訊用的管道
             broken = True
             self._process.kill()
