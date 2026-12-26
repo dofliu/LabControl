@@ -259,8 +259,8 @@ class Connection:
         """允許輸出，只能由操作者明確要求。"""
         self._submit(_Job("啟用輸出中", self.outputs.enable, risky=True))
 
-    def disable(self) -> None:
-        self._submit(_Job("關閉輸出中", self.outputs.disable), cancel=True)
+    def disable(self, reason: str = "操作者關閉輸出") -> None:
+        self._submit(_Job("關閉輸出中", lambda: self.outputs.disable(reason)), cancel=True)
 
     def reset(self) -> None:
         """解除緊急停止；輸出仍然關閉。"""

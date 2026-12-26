@@ -592,8 +592,8 @@ def qtbot_window(request, monkeypatch, tmp_path):
         outputs.connect()
         outputs.enable()
 
-        # 介面還不能選擇裝置（M7a-8b），因此由測試換成即時執行。
-        def realtime(simulation, stop_time):
+        # 只檢查停止執行就會停用輸出，因此不經過裝置列；完整的流程在 test_device_gui.py。
+        def realtime(simulation, stop_time, **_):
             return Execution(simulation, stop_time, realtime=RealTime(outputs))
 
         monkeypatch.setattr(main_window, "Execution", realtime)

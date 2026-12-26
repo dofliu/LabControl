@@ -1,0 +1,361 @@
+"""視窗上方的裝置列：模擬與實機的標示、連線、啟用輸出與緊急停止。
+
+緊急停止必須隨時可以使用：不放在會收起按鈕的工具列；對話框擋住主視窗時，另外在旁邊顯示按鈕。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import shiboken6
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from labcontrol.apps.checking import Notice
+from labcontrol.apps.hardware import Connection, ConnectionStatus
+from labcontrol.core.errors import visible
+from labcontrol.core.model import Severity
+from labcontrol.gui.panel_item import Text
+from labcontrol.io.device import DeviceState
+from labcontrol.io.safety import OutputState, UnsafeStateError
+
+STOP_KEY = "F12"
+_REFRESH_MS = 50
+_PATIENCE = 10  # 剛送出的安全值還沒確認時，過了這麼多次更新才警告，避免每次停止都閃過警告
+_UNSURE_FIX = "先切斷設備的動力，再檢查接線與電源"
+_UNSURE = f"無法確認裝置已收到安全值，實際的輸出不明\n修正方式：{_UNSURE_FIX}"
+# 底色都夠深，可以使用白字；意義另外以文字表示，不只靠顏色。
+_GRAY, _BLUE, _ORANGE, _RED = "#616161", "#1565c0", "#b53d00", "#b71c1c"
+
+
+class _Badge(QLabel):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def show_text(self, text: str, color: str) -> None:
+        if (text, color) != (self.text(), self.property("color")):
+            self.setText(text)
+            self.setProperty("color", color)
+            self.setStyleSheet(
+                f"background: {color}; color: white; font-weight: bold;"
+                "border-radius: 4px; padding: 4px 8px;"
+            )
+
+
+def _stop_button(press: Callable[[], None]) -> QPushButton:
+    button = QPushButton(f"緊急停止（{STOP_KEY}）")
+    button.setToolTip("立即送出安全值並關閉輸出；不能取代實體急停")
+    button.setStyleSheet(
+        f"QPushButton {{ background: {_RED}; color: white; font-weight: bold;"
+        "border: 2px solid #7f0000; border-radius: 4px; padding: 6px 16px; }"
+        "QPushButton:pressed { background: #7f0000; }"
+    )
+    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # 不搶走編輯中的欄位
+    button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+    button.pressed.connect(press)  # 按下就動作，不等放開
+    return button
+
+
+class _FloatingStop(QWidget):
+    """對話框擋住主視窗時使用的按鈕。是對話框的子視窗，因此不會一起被擋住。"""
+
+    def __init__(self, dialog: QWidget, press: Callable[[], None]) -> None:
+        flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+        super().__init__(dialog, flags | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.button = _stop_button(press)
+        layout.addWidget(self.button)
+        self.adjustSize()
+        self.shortcut = QShortcut(QKeySequence(STOP_KEY), dialog)
+        self.shortcut.activated.connect(press)
+        self.follow()
+        self.show()
+
+    def follow(self) -> None:
+        """放在對話框的上方；放不下時留在螢幕內。"""
+        frame = self.parentWidget().frameGeometry()
+        screen = self.parentWidget().screen().availableGeometry()
+        x = min(frame.right() - self.width() + 1, screen.right() - self.width() + 1)
+        y = frame.top() - self.height() - 4
+        if y < screen.top():
+            y = min(frame.bottom() + 4, screen.bottom() - self.height() + 1)
+        place = QPoint(max(x, screen.left()), y)
+        if place != self.pos():
+            self.move(place)
+
+
+class DeviceBar(QWidget):
+    """目前的連線與它的按鈕。不認識模型；設定由主視窗開啟對話框後以 ``use`` 交給這裡。
+
+    同一時間只有一個連線。緊急停止保留到操作者解除，換成新的連線也一樣。
+    """
+
+    changed = Signal()  # 連線、輸出或錯誤有改變
+    setup_requested = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.connection: Connection | None = None
+        self._status: ConnectionStatus | None = None
+        self._pressed = False  # 按過緊急停止，還沒有解除
+        self._unsure = False  # 先前的連線結束時，輸出不明
+        self._waited = 0  # 等待裝置確認安全值時，已更新的次數
+        self._error: Exception | None = None  # 最近一次動作失敗的原因，下一個動作開始時清除
+        self._active = self._ready = False
+        self._floating: _FloatingStop | None = None
+
+        self.mode, self.output = _Badge(), _Badge()
+        self.detail = Text()
+        self.detail.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.link_button, self.output_button = QPushButton(), QPushButton()
+        self.reset_button = QPushButton("解除緊急停止")
+        self.reset_button.setToolTip("排除危險後才解除；輸出仍然關閉，須另外啟用")
+        self.stop_button = _stop_button(self.emergency_stop)
+        self.link_button.clicked.connect(self._toggle_link)
+        self.output_button.clicked.connect(self._toggle_output)
+        self.reset_button.clicked.connect(self.reset)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        for widget in (self.mode, self.link_button, self.output, self.output_button):
+            layout.addWidget(widget)
+        layout.addWidget(self.reset_button)
+        layout.addWidget(self.detail, 1)
+        layout.addWidget(self.stop_button)
+        self.shortcut = QShortcut(QKeySequence(STOP_KEY), self)
+        self.shortcut.activated.connect(self.emergency_stop)
+        self._timer = QTimer(self)
+        self._timer.setInterval(_REFRESH_MS)
+        self._timer.timeout.connect(self.refresh)
+        self._show()
+
+    # --- 狀態 ---
+
+    @property
+    def connected(self) -> bool:
+        """可以用來執行；連線中、關閉中與中斷都不算。"""
+        status = self._status
+        return status is not None and status.link is DeviceState.OPEN and not self._changing
+
+    @property
+    def idle(self) -> bool:
+        """沒有使用裝置，因此以模擬值執行。"""
+        return self._status is None
+
+    @property
+    def stopped(self) -> bool:
+        status = self._status
+        return self._pressed if status is None else status.output is OutputState.STOPPED
+
+    @property
+    def _changing(self) -> bool:
+        """正在連線或關閉連線；啟用與關閉輸出不算。"""
+        return self._status is not None and self._status.busy in ("連線中", "關閉連線中")
+
+    @property
+    def _alarmed(self) -> bool:
+        """輸出不明，須提醒使用者切斷動力。"""
+        return self._unsure or self._waited >= _PATIENCE
+
+    def notices(self) -> tuple[Notice, ...]:
+        """需要處理的問題；沒有連線成功時說明原因。"""
+        status, found = self._status, []
+        if self._alarmed:
+            found.append(Notice(Severity.ERROR, _UNSURE))
+        if status is not None and status.link is DeviceState.LOST:
+            text = "裝置連線中斷\n修正方式：按「中斷連線」，檢查後重新連接"
+            found.append(Notice(Severity.ERROR, text))
+        if self._error is not None and not (
+            self._alarmed and isinstance(self._error, UnsafeStateError)
+        ):
+            found.append(Notice(Severity.ERROR, visible(str(self._error))))
+        return tuple(found)
+
+    # --- 操作 ---
+
+    def use(self, connection: Connection) -> None:
+        """開始使用新的連線；先前的必須已經關閉。"""
+        if not self.idle:
+            raise RuntimeError("先前的連線還沒有關閉")
+        if self._pressed:
+            connection.emergency_stop()
+        self._error = None
+        self.connection = connection
+        connection.connect()
+        # 對話框有原生的版本時，會擋住定時器與緊急停止的按鈕。
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs, True)
+        self._timer.start()
+        self.refresh()
+
+    def release(self) -> None:
+        """送出安全值並關閉連線，不等待。"""
+        if self.connection is not None:
+            self.connection.close()
+            self.refresh()
+
+    def close_and_wait(self, timeout: float) -> bool:
+        """程式結束前使用；回傳裝置是否已確認收到安全值，沒有連線時是 True。"""
+        connection = self.connection
+        if connection is None:
+            return True
+        connection.close()
+        done = connection.wait(timeout)
+        self.refresh()
+        return done and not connection.status.uncertain
+
+    def emergency_stop(self) -> None:
+        self._pressed = True
+        if self.connection is not None:
+            self.connection.emergency_stop()
+        self.refresh()
+
+    def reset(self) -> None:
+        self._pressed = False
+        if self.connection is not None:
+            self.connection.reset()
+        self.refresh()
+
+    def disable(self, reason: str) -> None:
+        """輸出啟用中，或正要啟用時，改為關閉。"""
+        status = self._status
+        if status is not None and (status.output is OutputState.ENABLED or status.busy):
+            self.connection.disable(reason)
+            self.refresh()
+
+    def _toggle_link(self) -> None:
+        if self.idle:
+            self.setup_requested.emit()
+        else:
+            self.release()
+
+    def _toggle_output(self) -> None:
+        if self._status.output is OutputState.ENABLED:
+            self.connection.disable()
+        else:
+            self.connection.enable()
+        self.refresh()
+
+    # --- 更新畫面 ---
+
+    def set_running(self, active: bool, ready: bool) -> None:
+        """``active`` 是正在執行；``ready`` 是模型沒有錯誤，可以設定裝置。"""
+        if (active, ready) != (self._active, self._ready):
+            self._active, self._ready = active, ready
+            self._show()
+
+    def refresh(self) -> None:
+        status = None if self.connection is None else self.connection.status
+        alarmed = self._alarmed
+        waiting = status is not None and status.uncertain and not status.busy
+        if not waiting:
+            self._waited = 0
+        elif status.link is DeviceState.LOST:
+            self._waited = _PATIENCE
+        else:
+            self._waited += 1
+        if status is not None:
+            if status.error is not None:
+                self._error = status.error
+            elif status.busy:
+                self._error = None
+            if status.link is DeviceState.OPEN and not status.uncertain:
+                self._unsure = False
+            if status.link is DeviceState.CLOSED and not status.busy:  # 沒有連上，或已經關閉
+                self._unsure = self._unsure or status.uncertain
+                self._pressed = status.output is OutputState.STOPPED
+                self.connection = status = None
+                self._timer.stop()
+                QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs, False)
+        self._float()
+        if status != self._status or alarmed != self._alarmed or self.connection is None:
+            self._status = status
+            self._show()
+            self.changed.emit()
+
+    def _float(self) -> None:
+        """有連線且對話框擋住主視窗時，在它旁邊顯示緊急停止。"""
+        dialog = None if self.connection is None else QApplication.activeModalWidget()
+        floating = self._floating
+        if floating is not None and not shiboken6.isValid(floating):
+            floating = None  # 已和對話框一起刪除
+        if floating is not None and floating.parentWidget() is not dialog:
+            floating.shortcut.deleteLater()
+            floating.hide()
+            floating.deleteLater()
+            floating = None
+        if dialog is not None:
+            if floating is None:
+                floating = _FloatingStop(dialog, self.emergency_stop)
+            floating.follow()
+        self._floating = floating
+
+    def _show(self) -> None:
+        status, stopped = self._status, self.stopped
+        if status is None:
+            self.mode.show_text("模擬值", _GRAY)
+            self.mode.setToolTip("硬體 I/O 模組使用模型中的模擬值，不使用裝置")
+        else:
+            text = "模擬裝置" if status.simulated else f"實機（{status.verification}）"
+            self.mode.show_text(text, _BLUE if status.simulated else _ORANGE)
+            self.mode.setToolTip("不會輸出到任何硬體" if status.simulated else "會輸出到實際的硬體")
+        enabled = status is not None and status.output is OutputState.ENABLED
+        self.output.setVisible(status is not None or stopped or self._alarmed)
+        if self._alarmed:  # 命令已擋下，但不可標示成「輸出關閉」
+            self.output.show_text("緊急停止，輸出不明" if stopped else "輸出不明", _RED)
+        elif stopped:
+            self.output.show_text("緊急停止", _RED)
+        elif status is not None:
+            self.output.show_text(
+                f"● {status.output.label}" if enabled else status.output.label,
+                _ORANGE if enabled else _GRAY,
+            )
+        self.link_button.setText("連接裝置…" if status is None else "中斷連線")
+        self.link_button.setEnabled(
+            not self._active and (self._ready if status is None else not self._changing)
+        )
+        self.link_button.setToolTip(self._link_hint(status))
+        self.output_button.setVisible(status is not None)
+        self.output_button.setText("關閉輸出" if enabled else "啟用輸出")
+        writes = status is not None and bool(self.connection.outputs.channels)
+        self.output_button.setEnabled(
+            enabled or self.connected and writes and not stopped and not status.busy
+        )
+        self.output_button.setToolTip(
+            "" if writes or status is None else "模型沒有輸出模組，不會輸出"
+        )
+        self.reset_button.setVisible(stopped)
+        self.reset_button.setEnabled(status is None or not status.busy)
+        self._show_detail(status)
+
+    def _link_hint(self, status: ConnectionStatus | None) -> str:
+        if self._active:
+            return "先停止執行"
+        if status is not None:
+            return "送出安全值後關閉連線，之後以模擬值執行"
+        return "選擇通道與輸出的限制" if self._ready else "先開啟模型，並修正模型的錯誤"
+
+    def _show_detail(self, status: ConnectionStatus | None) -> None:
+        if self._alarmed:
+            self.detail.show_message(_UNSURE_FIX, problem=True)
+        elif status is None:
+            self.detail.show_message("")
+        elif status.busy:
+            self.detail.show_message(f"{status.busy}…")
+        elif status.link is DeviceState.LOST:
+            self.detail.show_message("連線中斷", problem=True)
+        elif status.uncertain:
+            self.detail.show_message("正在確認安全值…")
+        else:
+            self.detail.show_message(status.reason)

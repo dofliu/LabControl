@@ -36,8 +36,10 @@ from labcontrol.apps.checking import (
     describe,
     describe_error,
     examine,
+    plan_to_check,
     prepare,
 )
+from labcontrol.apps.hardware import needs
 from labcontrol.apps.levels import Moves, reversed_moves
 from labcontrol.apps.panelfile import SUFFIX as PANEL_SUFFIX
 from labcontrol.apps.panelfile import (
@@ -69,6 +71,8 @@ from labcontrol.core.modelfile import (
 )
 from labcontrol.engine.execution import Execution, RunState, RunStatus
 from labcontrol.gui.code_dialog import CodeDialog
+from labcontrol.gui.device_bar import DeviceBar
+from labcontrol.gui.device_dialog import DeviceDialog, Setup
 from labcontrol.gui.diagram_view import DiagramView
 from labcontrol.gui.message_panel import MessagePanel
 from labcontrol.gui.panel_view import PanelView
@@ -82,6 +86,8 @@ _REFRESH_MS = 50
 _SWITCH_INTERVAL = 0.0005
 # 關閉視窗時等待目前這一步算完的上限（秒）；算不完時執行緒隨程式結束。
 _CLOSE_TIMEOUT = 1.0
+# 關閉視窗時等待裝置確認安全值的上限（秒）；超過時提醒使用者切斷動力。
+_DEVICE_TIMEOUT = 5.0
 _UNTITLED = "未命名"
 _MODEL_FILTER = f"LabControl 模型檔 (*{SUFFIX});;所有檔案 (*)"
 _PANEL_FILTER = f"LabControl 面板檔 (*{PANEL_SUFFIX});;所有檔案 (*)"
@@ -110,6 +116,10 @@ class MainWindow(QMainWindow):
         self._model_modified = False
         self._opened: ModelFile | None = None
         self._execution: Execution | None = None
+        self._linked = None  # ``_execution`` 使用的連線；None 表示使用模擬值
+        self._device_setup: Setup | None = None  # 上次填寫的裝置設定，不存檔
+        self._device_problem: tuple[Notice, ...] = ()  # 已連線，但模型不能用它執行的原因
+        self._speed_before: int | None = None  # 連接裝置前選擇的倍速
         self._notices: tuple[Notice, ...] = ()
         self._file_notices: tuple[Notice, ...] = ()  # 開啟檔案時的說明，編輯模型後仍保留
         # 編輯模型前調整的參數，準備好模擬時套用
@@ -124,6 +134,7 @@ class MainWindow(QMainWindow):
         self._block_names: dict[str, str] = {}  # 面板綁定的模組，存檔或加入時的名稱
         self._breakpoint_notices: tuple[Notice, ...] = ()  # 沒有作用的斷點
         self._hit_notices: tuple[Notice, ...] = ()  # 目前觸發的斷點
+        self._outcome: tuple[Notice, ...] = ()  # 上次執行的結果，下次執行或編輯後清除
         self._hit_at: tuple = ()  # 上面的內容是哪些斷點、在哪一個時刻
         self._hold = False  # 使用者要求停在每一步，或斷點觸發；單步計算中也視為暫停，按鈕才不會閃爍
         self._stopping = False
@@ -303,7 +314,16 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(welcome)
         self.pages.addWidget(page)
-        self.setCentralWidget(self.pages)
+        self.device_bar = DeviceBar()
+        self.device_bar.setup_requested.connect(self._set_up_device)
+        self.device_bar.changed.connect(self._device_changed)
+        whole = QWidget()
+        outer = QVBoxLayout(whole)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self.device_bar)  # 沒有開啟模型時也看得到緊急停止
+        outer.addWidget(self.pages, 1)
+        self.setCentralWidget(whole)
 
     def _show_side_by_side(self, together: bool) -> None:
         """波形圖移到操作面板下方，方塊圖因此不會被它蓋住；取消時移回分頁。"""
@@ -383,7 +403,9 @@ class MainWindow(QMainWindow):
         return True
 
     def _use(self, path: Path | None, opened: ModelFile, digest: str | None = None) -> None:
-        """換成另一個模型。"""
+        """換成另一個模型。裝置的設定屬於原本的模型，因此中斷連線。"""
+        self.device_bar.release()
+        self._device_setup = None
         self._path, self._opened, self._digest = path, opened, digest
         self._moves = []
         self._notices = examine(opened.model, opened.settings)
@@ -434,9 +456,9 @@ class MainWindow(QMainWindow):
         已刪除的模組的調整也留著，復原刪除後才會一起回來；識別碼不重複使用，不會套用到其他模組。
         模型中的參數值改變時（修改、復原或重做），以模型的值為準，不再使用這個參數的調整。
         """
-        for item in self.panel.adjusted:
-            self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item
+        self._keep_adjusted()
         self._execution = None
+        self.device_bar.disable("模型已修改")  # 確認修改後，須由操作者重新啟用
         model = self._opened.model
         dropped = []
         for block_id in {path for path, _, _ in model.walk()} & self._adjusted.keys():
@@ -447,6 +469,11 @@ class MainWindow(QMainWindow):
         self._library_notices, self._update_notices = self._compared(), ()
         self._show_model()
         self._prepare_early()
+
+    def _keep_adjusted(self) -> None:
+        """重新建立模擬之前，留下操作面板調整過的參數。"""
+        for item in self.panel.adjusted:
+            self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item
 
     def _edit_block(self, block_id: str) -> None:
         # 包含模型不能執行、還沒套用的調整。
@@ -969,9 +996,16 @@ class MainWindow(QMainWindow):
             notice.severity is not Severity.ERROR for notice in self._notices
         )
 
+    @property
+    def _may_run(self) -> bool:
+        """模型沒有錯誤；連接裝置時，還須確實能使用裝置，不可改用模擬值執行。"""
+        bar = self.device_bar
+        return self._runnable and (bar.idle or bar.connected and not self._device_problem)
+
     def _show_model(self) -> None:
+        self._check_device()
         self._hold = self._stopping = False
-        self._breakpoint_notices = self._hit_notices = ()
+        self._breakpoint_notices = self._hit_notices = self._outcome = ()
         self._hit_at = ()
         if self._opened is not None:
             self._decimals = _decimals(self._opened.settings.step)
@@ -997,9 +1031,11 @@ class MainWindow(QMainWindow):
             )
         )
 
-    def _show_messages(self, *extra: Notice) -> None:
+    def _show_messages(self) -> None:
         found = [
             *self._hit_notices,
+            *self.device_bar.notices(),
+            *self._device_problem,
             *self._recovery_problem,
             *self._recovered,
             *self._file_notices,
@@ -1008,17 +1044,71 @@ class MainWindow(QMainWindow):
             *self._library_notices,
             *self._panel_notices,
             *self._breakpoint_notices,
-            *extra,
+            *self._outcome,
         ]
         if self._opened is not None and (codes := self._opened.model.pending_code):
             text = "含有自訂程式碼；執行前會先顯示全文，同意後才會執行"
             found.append(Notice(Severity.HINT, text, tuple(codes)))
-        self.messages.show_notices(found, "" if self._runnable else "模型有錯誤，修正後才能執行")
+        reason = "" if self._runnable else "模型有錯誤，修正後才能執行"
+        if self._runnable and self._device_problem:
+            reason = "模型不能使用裝置，修正或中斷連線後才能執行"
+        self.messages.show_notices(found, reason)
 
     def _reveal(self, blocks: tuple[str, ...]) -> None:
         """在方塊圖顯示訊息所指的模組。"""
         self.views.setCurrentWidget(self.diagram)
         self.diagram.canvas.reveal(blocks)
+
+    # --- 裝置 ---
+
+    def _set_up_device(self) -> None:
+        """選擇通道與限制後連線。"""
+        if self._active or not self._runnable:
+            return
+        plan = plan_to_check(self._opened.model)
+        if plan is None:
+            return
+        dialog = DeviceDialog(needs(plan), self._device_setup, self)
+        accepted = dialog.exec() == DeviceDialog.DialogCode.Accepted
+        self._device_setup = dialog.setup
+        dialog.deleteLater()
+        if accepted:
+            self.device_bar.use(dialog.connection)
+
+    def _device_changed(self) -> None:
+        """連線改變時，重新檢查模型能否使用裝置，並固定倍速。"""
+        idle = self.device_bar.idle
+        if idle and self._speed_before is not None:
+            index, self._speed_before = self._speed_before, None
+            self.speed_box.setCurrentIndex(index)
+        elif not idle and self._speed_before is None:
+            self._speed_before = self.speed_box.currentIndex()
+            self.speed_box.setCurrentIndex(SPEEDS.index(1.0))
+        self.speed_box.setEnabled(idle)
+        self.speed_box.setToolTip(
+            "1 倍與實際時間相同；不影響計算結果"
+            if idle
+            else "使用裝置時依實際時間執行，固定為 1 倍；中斷連線後恢復原本的倍速"
+        )
+        if not self._active:
+            self._check_device()
+        self._show_messages()
+        self._refresh()
+
+    def _check_device(self) -> None:
+        """已連線時，在執行前就指出模型不能使用裝置的原因。"""
+        self._device_problem = ()
+        model = None if self._opened is None else self._opened.model
+        if model is None or not self.device_bar.connected or not self._runnable:
+            return
+        if model.pending_code:
+            return  # 同意之後才能建立模擬，執行時再檢查
+        try:
+            simulation = prepare(model, self._opened.settings)
+            self.device_bar.connection.realtime(simulation.plan).link(simulation)
+        except LabControlError as error:
+            found = describe_error(model, error)
+            self._device_problem = (replace(found, text=f"不能使用裝置執行：{found.text}"),)
 
     # --- 執行控制 ---
 
@@ -1056,13 +1146,17 @@ class MainWindow(QMainWindow):
         self._refresh()
 
     def _start(self, *, paused: bool) -> None:
-        if not self._runnable or not self._approved():
+        if not self._may_run or not self._approved():
             return
+        if self._linked is not self.device_bar.connection:  # 上次準備後，改成使用或不使用裝置
+            self._keep_adjusted()
+            self._execution = None
         if self._execution is None:
             self._prepare()
-        if self._execution is None:
-            return
+        if self._execution is None or self._linked is not self.device_bar.connection:
+            return  # 詢問期間連線中斷時，不可改用模擬值執行
         self._hold, self._stopping, self._hit_notices = paused, False, ()
+        self._outcome = ()
         self._hit_at = ()
         self._execution.set_speed(self.speed_box.currentData())
         self._show_messages()
@@ -1074,7 +1168,12 @@ class MainWindow(QMainWindow):
         settings = self._opened.settings
         try:
             simulation = prepare(self._opened.model, settings)
-            self._execution = Execution(simulation, self._stop_time)
+            bar = self.device_bar
+            # 模型不能使用裝置時，仍準備模擬供檢視與調整參數；``_may_run`` 不允許執行。
+            linked = bar.connection if bar.connected and not self._device_problem else None
+            realtime = None if linked is None else linked.realtime(simulation.plan)
+            self._execution = Execution(simulation, self._stop_time, realtime=realtime)
+            self._linked = linked
         except LabControlError as error:
             self._show_error("無法執行", error)
             return
@@ -1146,7 +1245,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _change_speed(self) -> None:
-        if self._execution is not None:
+        if self._execution is not None and self._linked is None:
             self._execution.set_speed(self.speed_box.currentData())
 
     @property
@@ -1175,10 +1274,11 @@ class MainWindow(QMainWindow):
         self.diagram.set_editable(not active)
         self.clear_breakpoints_action.setEnabled(bool(self.diagram.canvas.diagram.breakpoints))
         self._show_library_actions()
-        self.run_action.setEnabled(halted if active else self._runnable)
+        self.device_bar.set_running(active, self._runnable)
+        self.run_action.setEnabled(halted if active else self._may_run)
         self.run_action.setText("繼續" if active else "執行")
         self.pause_action.setEnabled(active and not self._hold and not self._stopping)
-        self.step_action.setEnabled(halted if active else self._runnable)
+        self.step_action.setEnabled(halted if active else self._may_run)
         self.stop_action.setEnabled(active and not self._stopping)
         self._show_status(status)
         self.panel.show_hint(self._panel_hint(active))
@@ -1233,7 +1333,8 @@ class MainWindow(QMainWindow):
                 "修正方式：由終端機執行 labcontrol，重現後把完整訊息回報給開發者"
             )
             notices.append(Notice(Severity.ERROR, text))
-        self._show_messages(*notices)
+        self._outcome = tuple(notices)
+        self._show_messages()
 
     def _show_error(self, title: str, error: LabControlError) -> None:
         box = QMessageBox(QMessageBox.Icon.Warning, title, visible(str(error)), parent=self)
@@ -1249,6 +1350,15 @@ class MainWindow(QMainWindow):
             f"LabControl {__version__}\n科學運算、模型建立、控制設計與計算模擬",
         )
 
+    def _warn_unsafe(self) -> None:
+        text = (
+            "無法確認裝置已收到安全值，實際的輸出不明。\n"
+            "修正方式：先切斷設備的動力，再檢查接線與電源"
+        )
+        box = QMessageBox(QMessageBox.Icon.Critical, "輸出不明", text, parent=self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.exec()
+
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._may_discard():
             event.ignore()
@@ -1260,6 +1370,8 @@ class MainWindow(QMainWindow):
         self._timer.stop()
         if self._execution is not None:
             self._execution.stop(_CLOSE_TIMEOUT)
+        if not self.device_bar.close_and_wait(_DEVICE_TIMEOUT):
+            self._warn_unsafe()
         super().closeEvent(event)
 
 
