@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, replace
 from keyword import iskeyword
 from typing import Any
@@ -186,6 +186,20 @@ def checked_name(name: str) -> str:
             fix="只用文字、數字與底線，不可以數字開頭、含空白，或使用 Python 保留字",
         )
     return normal
+
+
+def usable_name(text: str, used: Container[str] = ()) -> str:
+    """由任意的文字產生變數名稱：不能使用的字元換成底線，和 ``used`` 重複時加上編號。"""
+    normal = unicodedata.normalize("NFKC", text)
+    letters = (c if f"a{c}".isidentifier() else " " for c in normal)
+    base = "_".join("".join(letters).split()).strip("_")
+    if not base.isidentifier() or iskeyword(base):  # 空白、以數字開頭，或 Python 保留字
+        base = f"_{base}"
+    base = name = checked_name(base)
+    number = 2
+    while name in used:
+        name, number = f"{base}_{number}", number + 1
+    return name
 
 
 class Workspace:

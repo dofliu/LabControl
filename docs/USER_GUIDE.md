@@ -727,7 +727,7 @@ print(f"{record.time[-1]:g} s：{record.series[0].values[-1]:.4f}")
 
 ## 工作區
 
-工作區以名稱存放計算用的變數，包含純量、向量、矩陣與時間序列，並記住單位。**目前只能由 Python 使用**；圖形介面、資料匯入與主控台會在 0.4 版陸續加入。
+工作區以名稱存放計算用的變數，包含純量、向量、矩陣與時間序列，並記住單位。**目前只能由 Python 使用**；圖形介面與主控台會在 0.4 版陸續加入。
 
 ```python
 from labcontrol.analysis.workspace import Variable, Workspace
@@ -772,6 +772,66 @@ print(workspace["半徑"].to("m").values)
 - **由模擬結果取得**：「記錄到工作區」模組使用指定的變數名稱；「示波器資料」的每個訊號取名為「模組_訊號」，不能使用的字元換成底線。達到筆數上限而不完整的紀錄，會寫在變數的 `note`。
 - 整數存成浮點數；超過 2 的 53 次方、無法完整表示的整數會被拒絕。
 - 工作區檔（`.lcwork`）和模型檔分開存放，數值完全相同地還原，包含 NaN 與無限大。開啟時不執行任何程式碼。陣列以 NumPy 的格式存放，也可以用 `numpy.load` 讀取。
+
+## 匯入資料
+
+把 CSV 等文字檔換成[工作區](#工作區)的變數。**目前只能由 Python 使用**，精靈式的介面在之後的版本加入。
+
+例如儀器存成 Big5 編碼的 `量測.csv`：
+
+```text
+儀器,溫度記錄器
+時間(毫秒),溫度(°C),狀態
+0,25.0,加熱
+100,25.5,加熱
+200,-,加熱
+400,26.5,保溫
+```
+
+```python
+from dataclasses import replace
+
+from labcontrol.analysis.importing import TimeAxis, fields, import_table
+from labcontrol.analysis.textfile import read_table
+from labcontrol.analysis.workspace import Workspace
+from labcontrol.core.units import Temperature
+
+table = read_table("量測.csv")
+print(table.format.describe())  # 推測的格式，不正確時自行指定
+
+time, temperature, state = fields(table)
+temperature = replace(temperature, temperature=Temperature.ABSOLUTE)  # 是溫度，不是溫差
+result = import_table(table, TimeAxis("時間"), [temperature, state])
+print(result.timing.describe())
+for note in result.notes:
+    print("注意：", note)
+
+workspace = Workspace(result.variables)
+for variable in workspace:
+    print(variable.name, variable.unit, variable.time, variable.values)
+```
+
+輸出：
+
+```text
+Big5（繁體中文），以逗號分隔，小數點是「.」，標題在第 2 行，資料由第 3 行開始
+4 筆，由 0 到 0.4 秒，間隔不固定：0.1 到 0.2 秒，中位數 0.1 秒；可能缺少資料：第 6 行之前
+注意： 編碼推測為 Big5；標題或單位不正確時改用其他編碼
+注意： 「溫度(°C)」有 1 個缺值
+溫度 °C [0.  0.1 0.2 0.4] [25.  25.5  nan 26.5]
+狀態 None [0.  0.1 0.2 0.4] [0 0 0 1]
+```
+
+- **格式**由內容推測：編碼（UTF-8、UTF-16、Big5）、分隔字元（逗號、分號、Tab、直線、空白）、小數點，以及標題、單位與資料開始的行號。推測錯誤時，把 `TextFormat` 傳給 `read_table`；只修正其中一部分時，使用 `detect_format(data, encoding="cp1252")` 再推測其餘的部分。西歐、簡體中文與日文的編碼須自行指定。
+- **單位**取自標題，例如 `轉速 [rpm]`、`轉速(rpm)`，或標題下方的單位列；也認得秒、毫秒、度等中文單位。推測的單位可以用 `replace(field, unit=...)` 更改。`C` 是庫侖、`g` 是公克，攝氏須寫成 `°C`。單位是 °C、K 等溫度時，和工作區一樣須指明是溫度或溫差。
+- **時間**須指定是哪一欄，換成秒。檔案沒有寫單位時以 `TimeAxis("t", unit="ms")` 指定，不會自動當成秒。也可以是日期或時刻，例如 `2026-12-26 10:00:01.5`、`2026/12/26 上午 10:00:01`、`10:00:01`，由第一筆起算；`12/26/2026` 這種順序不明的寫法不接受。省略時間欄時，各欄成為一般的陣列。
+- **缺值**：空白、`NaN`、`N/A`、`-` 等成為 NaN，並回報個數。用 `-999` 等數字代表缺值的檔案，以 `missing=["-999"]` 指定，這時會取代預設的清單。
+- **不能解讀的內容**（文字、欄數不符、超過範圍）預設拒絕匯入，錯誤訊息指出第幾行，全部的行號在 `error.problems`。確認可以略過時，指定 `bad=BadData.SKIP`。千分位的逗號不接受，因為可能是小數點。
+- **時間重複或倒退**預設也拒絕，並指出行號。`TimeAxis` 的 `repeated` 可以保留最先或最後的一筆，`backward` 可以排序或略過。記錄器重新開始或時刻跨過午夜時，資料應分成不同的檔案，不要排序。
+- **間隔不固定**時仍可匯入；`result.timing` 列出最短、最長與中位數，以及可能缺少資料的位置。
+- **LabControl 輸出的 CSV** 可以直接匯入，數值逐位元相同，向量與矩陣會合成一個變數。以下的資訊沒有寫在 CSV 中：布林是 0 與 1，預設成為數值；列舉的名稱相同，但整數值依出現的順序重新編號；長度 1 的向量成為純量；溫度須再次指明。
+- 很大的整數時間（例如以奈秒表示的日期）須指定 `from_zero=True`，否則會損失精確度而被拒絕。
+- 不能直接匯入 Excel 活頁簿，先在 Excel 中另存為「CSV UTF-8」。
 
 ## 在命令列檢查與執行
 

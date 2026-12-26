@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
@@ -16,6 +17,13 @@ from labcontrol.core.errors import LabControlError
 
 _ANGLE = re.compile(r"radian|degree(?!_)|turn|revolution|grade|arcminute|arcsecond")
 _CYCLE = re.compile(r"hertz")
+_MAX_LENGTH = 100
+_SUPERSCRIPT = re.compile("[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+")
+# 次方須是最多兩位的整數、小數或分數，且後面不可再接次方。
+_POWER = re.compile(
+    r"\*\*\s*(\(\s*[-+]?\d{1,2}(\.\d+|\s*/\s*\d{1,2})?\s*\)|[-+]?\d{1,2}(\.\d+)?)"
+    r"(?![\d._]|[eE][-+]?\d|\s*\*\*)"
+)
 _EPSILON = sys.float_info.epsilon
 
 
@@ -51,6 +59,10 @@ def _registry() -> Any:
 def _parse(unit: str) -> Any:
     if not isinstance(unit, str) or not unit.strip():
         raise UnitError("單位是空白的", fix="填入單位；沒有單位時填 1")
+    if not _reasonable(unit):
+        raise UnitError(
+            f"單位「{unit[:_MAX_LENGTH]}」太長或次方太複雜", fix="改用簡單的寫法，例如 m/s**2"
+        )
     try:
         # pint 不認得單一字元的 ℃ 與 ℉。
         return _registry().parse_units(unit.replace("℃", "°C").replace("℉", "°F"))
@@ -58,6 +70,16 @@ def _parse(unit: str) -> Any:
         raise UnitError(
             f"無法辨識單位「{unit}」", fix="確認單位的拼法與大小寫，例如 ms、rad/s、N*m"
         ) from error
+
+
+def _reasonable(unit: str) -> bool:
+    """pint 會實際計算次方；``2**9**9`` 這種單位能讓程式停住，而檔案可能來自別人。"""
+    if len(unit) > _MAX_LENGTH:
+        return False
+    text = _SUPERSCRIPT.sub(lambda m: "**" + unicodedata.normalize("NFKC", m[0]), unit)
+    text = text.replace("^", "**").replace("\u2212", "-")
+    powers = text.count("**")
+    return len(_POWER.findall(text)) == powers and len(re.findall(r"\)\s*\*\*", text)) <= 1
 
 
 @dataclass(frozen=True)
@@ -126,7 +148,9 @@ def _to_base(unit: str, parsed: Any, temperature: Temperature | None) -> tuple[f
     try:
         zero, one = (float(ureg.Quantity(x, parsed).to_base_units().magnitude) for x in (0.0, 1.0))
     except Exception as error:  # 分貝與其他單位相乘時，不同版本的 pint 丟出不同例外
-        raise UnitError(f"單位「{unit}」不能換算為 SI 單位", fix="改用可直接相乘換算的單位") from error
+        raise UnitError(
+            f"單位「{unit}」不能換算為 SI 單位", fix="改用可直接相乘換算的單位"
+        ) from error
     thermal = _is_temperature(parsed)
     if zero == 0.0:
         if thermal and temperature is Temperature.ABSOLUTE and "delta_" in str(parsed):

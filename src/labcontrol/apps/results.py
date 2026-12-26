@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import re
-
-from labcontrol.analysis.workspace import Variable, checked_name
+from labcontrol.analysis.workspace import Variable, checked_name, usable_name
 from labcontrol.engine.recording import Record, Result, Series
-
-_UNUSABLE = re.compile(r"\W+")
 
 
 def result_variables(result: Result) -> tuple[Variable, ...]:
@@ -24,21 +20,10 @@ def result_variables(result: Result) -> tuple[Variable, ...]:
             if record.variable is not None:
                 name = record.variable
             else:
-                name = _unused(f"{record.name}_{series.name}", used)
+                name = usable_name(f"{record.name}_{series.name}", used)
                 used.add(name)
             variables.append(_variable(name, record, series))
     return tuple(variables)
-
-
-def _unused(text: str, used: set[str]) -> str:
-    base = _UNUSABLE.sub("_", text).strip("_")
-    if not base.isidentifier():  # 以數字開頭，或只有符號
-        base = f"_{base}"
-    base = checked_name(base)
-    name, number = base, 2
-    while name in used:
-        name, number = f"{base}_{number}", number + 1
-    return name
 
 
 def _variable(name: str, record: Record, series: Series) -> Variable:

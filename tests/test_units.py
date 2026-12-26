@@ -125,3 +125,41 @@ def test_is_si():
 def test_is_temperature():
     assert all(is_temperature(u) for u in ("K", "degC", "delta_degC", "degF"))
     assert not any(is_temperature(u) for u in ("K/W", "K**2", "s", "1"))
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "2**9**9",
+        "2^9^9**9",
+        "9⁹⁹⁹⁹⁹⁹⁹⁹⁹",
+        "9**999999999",
+        "9**1e9",
+        "9**9.0**9**9",
+        "((((9*m)**99)**99)**99)**99",
+        "9**(9**9*9**9)",
+        "m*" * 60 + "m",
+    ],
+)
+def test_huge_powers_are_refused_without_computing(unit):
+    """pint 會實際計算次方，這些寫法能讓程式停住；檔案可能來自別人。"""
+    with pytest.raises(UnitError, match="太長或次方太複雜"):
+        conversion(unit)
+
+
+@pytest.mark.parametrize(
+    ("unit", "factor"),
+    [
+        ("kg*m**2/s**2", 1),
+        ("kg m^2 s^-3 A^-1", 1),
+        ("m²", 1),
+        ("s⁻¹", 1),
+        ("cm**-3", 1e6),
+        ("(km/h)**2", 1 / 3.6**2),
+        ("m**0.5", 1),
+        ("m**(1/2)", 1),
+        ("m ** (-2)", 1),
+    ],
+)
+def test_ordinary_powers_still_work(unit, factor):
+    assert conversion(unit).factor == pytest.approx(factor, rel=1e-12)

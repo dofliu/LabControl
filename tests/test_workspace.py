@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError
+from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, usable_name
 from labcontrol.analysis.workspacefile import (
     WorkspaceFileError,
     dump_workspace,
@@ -539,3 +539,18 @@ def test_user_guide_example(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     exec(compile(code, "USER_GUIDE.md", "exec"), {})
     assert capsys.readouterr().out == section.split("```text\n")[1].split("```")[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [("示波器_y", "示波器_y"), ("a➓b", "a_b"), ("㈱ 1", "株_1"), ("1", "_1"), ("class", "_class")],
+)
+def test_any_text_becomes_a_usable_name(text, name):
+    assert usable_name(text) == name
+    assert usable_name(text, {name, f"{name}_2"}) == f"{name}_3"
+
+
+def test_every_character_gives_a_valid_name():
+    for code in range(0x20000):
+        name = usable_name(chr(code))
+        assert Variable(name, 0).name == name
