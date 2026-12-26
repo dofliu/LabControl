@@ -16,6 +16,10 @@ if not hasattr(os, "openpty"):
     pytest.skip("這個作業系統沒有虛擬序列埠", allow_module_level=True)
 
 from labcontrol import cli
+from labcontrol.apps.hardware import Choice, check, needs, suggested_timeout
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.engine.compiler import compile_model
 from labcontrol.io import serial_port
 from labcontrol.io.client import ProtocolVersionError
 from labcontrol.io.device import (
@@ -425,3 +429,33 @@ def test_connection_for_the_interface_over_a_serial_port(plug):
     connection.close()
     assert connection.wait(10)
     assert connection.status.error is None
+
+
+def test_longest_command_timeout_is_checked_before_connecting(plug):
+    """看門狗最長約 65.5 秒；檢查通過的設定一定可以連線，太長時在連線之前就說明。"""
+    board = plug()
+    device = identify(board)
+    longest = device.max_command_timeout
+    outputs = SafeOutputs(device, {"AO0": OutputLimit(0.0, rate=FREE)}, command_timeout=longest)
+    with outputs:
+        outputs.connect()
+        assert board.firmware._watchdog == pytest.approx(longest + 0.25)
+    with pytest.raises(DeviceError, match="65.001 秒太長.*最長只能配合 65 秒"):
+        SafeOutputs(device, {}, command_timeout=65.001)
+
+    def problems(period, timeout=None):
+        model = Model(load_library())
+        source = model.add("labcontrol.sources.constant", "命令")
+        block = model.add("labcontrol.hardware.analog_output", "輸出", {"period": period})
+        model.connect((source, "y"), (block, "u"))
+        found = needs(compile_model(model))
+        choices = {"AO0": Choice("AO0", OutputLimit(0.0, rate=FREE))}
+        return [str(x) for x in check(found, device, choices, timeout or suggested_timeout(found))]
+
+    assert problems(20.0) == [] == problems(32.5, 65)
+    (text,) = problems(30.0)  # 建議值是 90 秒
+    assert "90 秒太長" in text and "取樣週期也須在它的一半以內" in text
+    (text,) = problems(30.0, 40)
+    assert "把時限加長到 65 秒" in text
+    (text,) = problems(33.0, 65)
+    assert "縮短取樣週期" in text and "加長" not in text

@@ -420,11 +420,16 @@ def test_unplugging_over_a_serial_port(r1, board, monkeypatch):
 # --- Uno 的執行檔 ---
 
 
-class UnoBoard:
-    """在 simavr 中依實際時間執行的 Uno，D8 經兩個相同的電阻接到 A0，由虛擬序列埠連線。"""
+def divider(uno):  # noqa: F811
+    """D8 經兩個相同的電阻接到 A0。"""
+    uno.analog(0, 2.5 if uno.pin(8) else 0.0)
 
-    def __init__(self, uno):  # noqa: F811
-        self.uno = uno
+
+class UnoBoard:
+    """在 simavr 中依實際時間執行的 Uno，由虛擬序列埠連線；``circuit`` 是接在腳位上的電路。"""
+
+    def __init__(self, uno, circuit=divider):  # noqa: F811
+        self.uno, self._circuit = uno, circuit
         self.behind = 0.0
         self._master, self._slave = os.openpty()
         self.port = os.ttyname(self._slave)
@@ -443,7 +448,7 @@ class UnoBoard:
                 continue
             self.behind = max(self.behind, now - self.uno.clock())
             data = self.uno.receive(0.0005)
-            self.uno.analog(0, 2.5 if self.uno.pin(8) else 0.0)
+            self._circuit(self.uno)
             if data:
                 os.write(self._master, data)
 

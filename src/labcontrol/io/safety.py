@@ -126,6 +126,13 @@ class SafeOutputs:
             raise self._error(
                 DeviceError, f"命令的時限「{command_timeout}」不合規定", "使用大於 0 的秒數"
             )
+        if command_timeout > device.max_command_timeout:
+            raise self._error(
+                DeviceError,
+                f"命令的時限 {command_timeout:g} 秒太長，"
+                f"這個裝置的看門狗最長只能配合 {device.max_command_timeout:g} 秒",
+                f"改成 {device.max_command_timeout:g} 秒以下；輸出的取樣週期也須在它的一半以內",
+            )
         self.command_timeout = float(command_timeout)
         self._clock = clock
         available = self.available

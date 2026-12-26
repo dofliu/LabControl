@@ -250,6 +250,8 @@ class Device(ABC):
 
     simulated: ClassVar[bool] = False
     verification: ClassVar[Verification | None] = None
+    max_command_timeout: ClassVar[float] = math.inf
+    """``Fallback`` 的命令時限最長幾秒，由看門狗能設定的時間決定；安全管理會先檢查。"""
 
     def __init__(self, name: str, channels: Iterable[ChannelSpec], *, timeout: float = 1.0) -> None:
         if not isinstance(name, str) or not name.strip():

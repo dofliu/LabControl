@@ -45,6 +45,9 @@ CONNECT_TIMEOUT = 5.0
 WATCHDOG_MARGIN = 0.25
 """看門狗比電腦端的命令時限多幾秒，讓電腦先處理。"""
 
+MAX_COMMAND_TIMEOUT = 65.0
+"""協定以 16 位元的毫秒數設定看門狗，最長約 65.5 秒，須包含上面多出的時間。"""
+
 MAX_CHANNELS = 25
 """一個封包能設定的通道數，見 ``docs/PROTOCOL.md``。"""
 
@@ -115,6 +118,8 @@ class SerialDevice(Device):
 
     通道以先前讀到的為準。重新連線時若控制板不同就拒絕，否則限制與安全值可能用在別的腳位。
     """
+
+    max_command_timeout = MAX_COMMAND_TIMEOUT
 
     def __init__(
         self,

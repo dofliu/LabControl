@@ -201,7 +201,10 @@ def check(
         period = need.points[0].time.period  # 一個通道只能由一個輸出模組使用
         if timed and 2 * period > command_timeout:
             text = f"取樣週期 {float(period):g} 秒太長，略過一次就會超過命令的時限"
-            fix = f"縮短取樣週期，或把時限加長到 {suggested_timeout([need]):g} 秒"
+            fix = "縮短取樣週期"
+            if 2 * period <= device.max_command_timeout:
+                longer = min(suggested_timeout([need]), device.max_command_timeout)
+                fix += f"，或把時限加長到 {longer:g} 秒"
             issues.append(Issue(f"{text} {command_timeout:g} 秒", fix, need))
     return tuple(issues)
 
