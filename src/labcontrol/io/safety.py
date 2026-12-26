@@ -159,6 +159,16 @@ class SafeOutputs:
         return {name: output.channel for name, output in self._outputs.items()}
 
     @property
+    def limits(self) -> Mapping[str, OutputLimit]:
+        """實際使用的限制；省略的上下限已換成裝置的範圍。數位通道只有安全值。"""
+        return {
+            name: OutputLimit(output.safe)
+            if output.channel.kind is ChannelKind.DIGITAL
+            else OutputLimit(output.safe, output.minimum, output.maximum, output.rate)
+            for name, output in self._outputs.items()
+        }
+
+    @property
     def available(self) -> Mapping[str, ChannelSpec]:
         """裝置的所有通道，包含輸入與沒有設定限制的輸出。"""
         return {channel.name: channel for channel in self._device.channels}

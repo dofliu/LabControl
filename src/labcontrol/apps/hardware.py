@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from labcontrol.core.errors import LabControlError
 from labcontrol.engine.compiler import Plan
 from labcontrol.engine.realtime import Point, RealTime, mismatch, points_of
 from labcontrol.engine.simulation import SimulationError
-from labcontrol.io.device import ChannelSpec, Device, DeviceState
+from labcontrol.io.device import ChannelKind, ChannelSpec, Device, DeviceState
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs
 
 DEFAULT_TIMEOUT = 0.5
@@ -39,6 +40,11 @@ class Need:
     @property
     def blocks(self) -> tuple[str, ...]:
         return tuple(point.block_id for point in self.points)
+
+    def usable_kind(self, channel: ChannelSpec) -> bool:
+        """種類與方向相同；單位與範圍仍可能不合。"""
+        wanted = self.points[0].wanted
+        return (channel.kind, channel.direction) == (wanted.kind, wanted.direction)
 
     def problem(self, name: str, found: ChannelSpec | None) -> tuple[str, str] | None:
         """不能使用裝置的通道 ``name`` 時，回傳原因與修正方式。"""
@@ -101,6 +107,38 @@ class Issue:
         return f"{where}{self.reason}\n修正方式：{self.fix}"
 
 
+class Lookup[T]:
+    """在背景執行的查詢，例如列出連接埠或讀取控制板的通道。結果由介面的定時器查看。
+
+    不能中途取消；不再需要時直接丟棄。``after`` 是前一個查詢，等它結束後才開始，避免兩個查詢
+    同時開啟同一個連接埠。
+    """
+
+    def __init__(self, action: Callable[[], T], after: Lookup | None = None) -> None:
+        self.result: T | None = None
+        self.error: Exception | None = None
+        self._done = threading.Event()
+
+        def work() -> None:
+            if after is not None:
+                after.wait()
+            try:
+                self.result = action()
+            except Exception as error:  # 驅動的缺陷也要交給使用者
+                self.error = error
+            finally:
+                self._done.set()
+
+        threading.Thread(target=work, name="LabControl 查詢裝置", daemon=True).start()
+
+    @property
+    def done(self) -> bool:
+        return self._done.is_set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        return self._done.wait(timeout)
+
+
 class SetupError(LabControlError):
     """通道的選擇或限制不合規定；``issues`` 是全部的原因。"""
 
@@ -135,7 +173,11 @@ def check(
     for need in found:
         choice = choices.get(need.name)
         if choice is None:
-            issues.append(Issue("還沒有選擇裝置的通道", f"選擇{need.label}通道", need))
+            if any(need.usable_kind(channel) for channel in device.channels):
+                issues.append(Issue("還沒有選擇裝置的通道", f"選擇{need.label}通道", need))
+            else:
+                fix = "改用有這種通道的裝置，或在模型改用其他的硬體 I/O 模組"
+                issues.append(Issue(f"裝置沒有{need.label}通道", fix, need))
             continue
         channel = available.get(choice.channel)
         problem = need.problem(choice.channel, channel)
@@ -240,6 +282,25 @@ class Connection:
                 self._busy or (self._jobs[0].label if self._jobs else ""),
                 self._error,
             )
+
+    def describe_outputs(self) -> tuple[str, ...]:
+        """每個輸出的通道與限制，供操作者在啟用前核對。"""
+        lines = []
+        names = {channel: name for name, channel in self._wiring.items()}
+        channels = self.outputs.channels
+        for name, limit in self.outputs.limits.items():
+            unit = channels[name].unit
+            unit = "" if unit in (None, "1") else f" {unit}"
+            if channels[name].kind is ChannelKind.DIGITAL:
+                text = f"安全值{'真' if limit.safe else '假'}"
+            else:
+                rate = "不限制" if math.isinf(limit.rate) else f"{limit.rate:g}{unit}"
+                text = (
+                    f"{limit.minimum:g} 到 {limit.maximum:g}{unit}，"
+                    f"安全值 {limit.safe:g}{unit}，每秒最多改變：{rate}"
+                )
+            lines.append(f"{name}（模型的「{names[name]}」）：{text}")
+        return tuple(lines)
 
     def realtime(self, plan: Plan) -> RealTime:
         """供 ``Execution`` 使用的設定。連線後模型又加入其他通道時丟出錯誤。"""

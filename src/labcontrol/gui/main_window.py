@@ -70,6 +70,7 @@ from labcontrol.core.modelfile import (
     save_model,
 )
 from labcontrol.engine.execution import Execution, RunState, RunStatus
+from labcontrol.engine.pacing import CycleStats
 from labcontrol.gui.code_dialog import CodeDialog
 from labcontrol.gui.device_bar import DeviceBar
 from labcontrol.gui.device_dialog import DeviceDialog, Setup
@@ -1302,6 +1303,7 @@ class MainWindow(QMainWindow):
         return "模型無法執行，修正後才能使用操作面板"
 
     def _show_status(self, status: RunStatus | None) -> None:
+        tip = ""
         if self._opened is None:
             texts = ("尚未開啟模型", "", "")
         elif status is None:
@@ -1311,7 +1313,9 @@ class MainWindow(QMainWindow):
             if status.state is RunState.PAUSED and status.hits:
                 state += "（斷點）"
             speed = "" if status.actual_speed is None else f"實際 {status.actual_speed:.3g} 倍"
-            if status.behind:
+            if status.timing is not None:
+                speed, tip = _timing_text(status.timing, status.behind)
+            elif status.behind:
                 speed += "，計算追不上設定的倍速"
             time = f"時間 {status.time:.{self._decimals}f}"
             stop_time = self._stop_time
@@ -1320,6 +1324,7 @@ class MainWindow(QMainWindow):
         labels = (self.state_label, self.time_label, self.speed_label)
         for label, text in zip(labels, texts, strict=True):
             label.setText(text)
+        self.speed_label.setToolTip(tip)
 
     def _show_outcome(self, status: RunStatus) -> None:
         notices = [describe(p) for p in self._execution.simulation.result.problems]
@@ -1389,6 +1394,28 @@ def _dropped(item: Adjustment) -> Notice:
         f"（{describe_param(item.spec, item.current)}）"
     )
     return Notice(Severity.HINT, visible(text), (item.block_id,))
+
+
+def _timing_text(stats: CycleStats, behind: bool) -> tuple[str, str]:
+    """即時執行的週期與逾時：狀態列的文字，以及詳細的提示。"""
+
+    def ms(seconds: float | None) -> str:
+        return "—" if seconds is None else f"{seconds * 1000:.3g} ms"
+
+    text = f"週期 {ms(stats.mean_period)}（設定 {ms(stats.period)}），逾時 {stats.overruns} 次"
+    if stats.skipped:
+        text += f"，略過 {stats.skipped} 個週期"
+    if behind:
+        text += "，趕不上設定的週期"
+    tip = (
+        f"這次執行共 {stats.cycles} 個週期\n"
+        f"週期：最短 {ms(stats.min_period)}，最長 {ms(stats.max_period)}，"
+        f"抖動（標準差）{ms(stats.jitter)}\n"
+        f"每個週期的通訊與計算：平均 {ms(stats.mean_work)}，最長 {ms(stats.max_work)}\n"
+        f"略過的週期不會補算，模擬時間因此比實際時間慢 {stats.lag:.3g} 秒\n"
+        "時刻由作業系統安排，不保證準時"
+    )
+    return text, tip
 
 
 def _decimals(step: str) -> int:

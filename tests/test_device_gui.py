@@ -415,7 +415,7 @@ def test_real_device_is_marked_as_unverified(opened, qtbot, monkeypatch):
     monkeypatch.setattr(device_dialog, "SimulatedDevice", Real)
     connect(qtbot, opened)
     assert opened.device_bar.mode.text() == "實機（尚未實機驗證）"
-    assert opened.device_bar.mode.toolTip() == "會輸出到實際的硬體"
+    assert "會輸出到實際的硬體" in opened.device_bar.mode.toolTip()
 
 
 def test_inputs_only_cannot_enable(window, qtbot, tmp_path):

@@ -5,8 +5,9 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import ClassVar
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -25,6 +27,7 @@ from labcontrol.apps.hardware import (
     Choice,
     Connection,
     Issue,
+    Lookup,
     Need,
     check,
     propose,
@@ -33,7 +36,8 @@ from labcontrol.apps.hardware import (
 from labcontrol.apps.paramtext import exact_number, normalized, parse_number
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.gui.labels import Hint, plain_label
-from labcontrol.io.device import ChannelKind, ChannelSpec
+from labcontrol.io.device import ChannelKind, ChannelSpec, Device
+from labcontrol.io.drivers import Driver, DriverRegistry, Target, load_drivers
 from labcontrol.io.safety import OutputLimit
 from labcontrol.io.simulated import SimulatedDevice
 
@@ -42,6 +46,15 @@ _ABOUT = (
     "模擬裝置在這台電腦中執行，不會輸出到任何硬體，用來在接上實機之前確認設定與操作。\n"
     "連線後輸出保持關閉，按「啟用輸出」才會送出命令。軟體的緊急停止不能取代實體急停。"
 )
+_ABOUT_REAL = (
+    "讀取通道與連線時，資料會送到所選的連接埠，並可能使控制板重新開機，因此只選擇確定是控制板的"
+    "連接埠。開機時腳位是高阻抗，會動作的電路須以外接電阻決定電位。\n"
+    "連線後控制板收到安全值，輸出保持關閉，按「啟用輸出」並確認後才會送出命令。"
+    "軟體的緊急停止不能取代實體急停。"
+)
+_SIMULATED = ""
+_DISABLED = "停用："
+_POLL_MS = 50
 _HEADERS = ("模型的通道", "裝置的通道", "安全值", "下限", "上限", "每秒最多改變")
 _TIMEOUT = "命令時限"
 
@@ -53,12 +66,15 @@ class Setup:
     channels: Mapping[str, str] = field(default_factory=dict)
     fields: Mapping[tuple[str, str], str] = field(default_factory=dict)
     timeout: str | None = None  # 使用者沒有改過時是 None，改用建議值
+    driver: str = _SIMULATED  # 驅動的代號
+    address: str = ""
+    device: Device | None = None  # 讀取過通道的實機；重新連線時由驅動確認仍是同一塊
 
 
 class _Row:
-    """模型的一個通道。輸入沒有限制，改為設定模擬裝置的讀值。"""
+    """模型的一個通道。輸入沒有限制；使用模擬裝置時改為設定它的讀值。"""
 
-    def __init__(self, need: Need, channels: tuple[ChannelSpec, ...]) -> None:
+    def __init__(self, need: Need, channels: tuple[ChannelSpec, ...], simulated: bool) -> None:
         self.need = need
         wanted = need.points[0].wanted
         self.digital = wanted.kind is ChannelKind.DIGITAL
@@ -70,14 +86,14 @@ class _Row:
         self.channel = QComboBox()
         self.channel.addItem("請選擇", None)
         # 種類相同但範圍不合的也列出，選擇後會說明原因。
-        self.channels = {
-            c.name: c for c in channels if (c.kind, c.direction) == (wanted.kind, wanted.direction)
-        }
+        self.channels = {c.name: c for c in channels if need.usable_kind(c)}
         for name in self.channels:
             self.channel.addItem(name, name)
         self.channel.setAccessibleName(f"{need.name} 的裝置通道")
         self.fields: dict[str, QWidget] = {}
-        if self.digital:
+        if not (need.writes or simulated):
+            pass  # 讀值由控制板傳回
+        elif self.digital:
             box = QComboBox()
             if need.writes:
                 box.addItem("請選擇", "")
@@ -162,30 +178,230 @@ class _Row:
         return text == "true" if self.digital else parse_number(text, self.titles["reading"])
 
 
-class DeviceDialog(QDialog):
-    """選擇通道與限制；按「連線」後由 ``connection`` 取得還沒連線的 ``Connection``。
+class _Sources(QWidget):
+    """選擇裝置：模擬裝置，或某個驅動的位置（例如連接埠）；實機須先讀取通道。
 
-    只有模擬裝置。全部的問題都列出，沒有問題時才能連線。
+    列出位置與讀取通道都在背景進行。不會自動讀取：選錯連接埠時，資料會送到別的設備。
+    """
+
+    changed = Signal()  # ``device`` 或說明有改變
+    _latest: ClassVar[Lookup | None] = None  # 最近一次讀取，可能屬於已關閉的對話框
+
+    def __init__(self, drivers: DriverRegistry, simulated: Device, setup: Setup) -> None:
+        super().__init__()
+        self._drivers = drivers
+        self._simulated = simulated
+        self._device: Device | None = None  # 讀取過通道的實機
+        self._read_from: tuple[str, str] | None = None
+        self._listing: tuple[str, Lookup[tuple[Target, ...]]] | None = None
+        self._reading: Lookup[Device] | None = None
+        self._failure: Exception | None = None  # 最近一次讀取失敗的原因
+        self._list_failure: Exception | None = None
+        self.issue: Issue | None = None  # 還不能使用裝置的原因
+
+        self.kind = QComboBox()
+        self.kind.setAccessibleName("裝置的種類")
+        self.kind.addItem("模擬裝置", _SIMULATED)
+        for driver in drivers:
+            label = driver.device.verification_label()
+            self.kind.addItem(visible(f"{driver.name}（{label}）"), driver.type_id)
+        self._disabled = {}
+        for problem in drivers.problems:
+            key = f"{_DISABLED}{problem.plugin}"
+            self._disabled[key] = problem
+            self.kind.addItem(visible(f"{problem.plugin}（驅動已停用）"), key)
+        self.address = QComboBox()
+        self.address.setAccessibleName("連接埠")
+        self.address.setEditable(True)
+        self.address.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.address.setCompleter(None)  # 自動補完可能把 COM1 變成 COM10
+        self.address.lineEdit().setPlaceholderText("選擇或輸入連接埠")
+        self.address.setMinimumWidth(260)
+        self.list_button = QPushButton("重新列出")
+        self.read_button = QPushButton("讀取通道")
+        self.read_button.setToolTip("連接控制板並讀取它有哪些通道，不會輸出")
+        for button in (self.list_button, self.read_button):
+            button.setAutoDefault(False)
+        self._place = QWidget()
+        place = QHBoxLayout(self._place)
+        place.setContentsMargins(0, 0, 0, 0)
+        place.addWidget(QLabel("連接埠"))
+        place.addWidget(self.address, 1)
+        place.addWidget(self.list_button)
+        place.addWidget(self.read_button)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("裝置"))
+        layout.addWidget(self.kind)
+        layout.addWidget(self._place, 1)
+        layout.addStretch(0)
+
+        index = self.kind.findData(setup.driver)
+        if index >= 0:
+            self.kind.setCurrentIndex(index)
+            self.address.setEditText(setup.address)
+            if setup.device is not None:
+                self._device, self._read_from = setup.device, (setup.driver, setup.address)
+        self._timer = QTimer(self)
+        self._timer.setInterval(_POLL_MS)
+        self._timer.timeout.connect(self._poll)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
+        self.address.editTextChanged.connect(self._update)
+        self.list_button.clicked.connect(self._list)
+        self.read_button.clicked.connect(self._read)
+        self._update()
+        self._list()
+
+    @property
+    def simulated(self) -> bool:
+        return self.kind.currentData() == _SIMULATED
+
+    @property
+    def busy(self) -> str:
+        """正在讀取通道時的說明；其他時候是空的。"""
+        if self._reading is None:
+            return ""
+        return f"正在讀取「{self._read_from[1]}」的通道，可能需要數秒，期間控制板可能重新開機…"
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """驅動與位置。清單中的項目含有說明，因此須換回位置。"""
+        text = self.address.currentText()
+        index = self.address.findText(text, Qt.MatchFlag.MatchExactly)
+        address = text.strip() if index < 0 else self.address.itemData(index)
+        return self.kind.currentData(), "" if self.simulated else address
+
+    @property
+    def device(self) -> Device | None:
+        """可以設定的裝置；實機還沒有讀取通道，或之後改選別的位置時是 None。"""
+        if self.simulated:
+            return self._simulated
+        same = self._reading is None and self.key == self._read_from
+        return self._device if same else None
+
+    @property
+    def _driver(self) -> Driver | None:
+        kind = self.kind.currentData()
+        return None if self.simulated or kind in self._disabled else self._drivers.get(kind)
+
+    def _kind_changed(self) -> None:
+        self.address.clear()
+        self.address.setEditText("")
+        self._list()
+        self._update()
+
+    def _list(self) -> None:
+        driver = self._driver
+        if driver is not None:
+            self._listing = driver.type_id, Lookup(driver.targets)
+            self._timer.start()
+            self._update()
+
+    def _read(self) -> None:
+        driver, (_, address) = self._driver, self.key
+        self._read_from = self.key
+        # 關閉對話框時還在進行的讀取也要等，否則連接埠仍被佔用。
+        _Sources._latest = self._reading = Lookup(lambda: driver.identify(address), self._latest)
+        self._timer.start()
+        self._update()
+
+    def _poll(self) -> None:
+        if self._listing is not None and self._listing[1].done:
+            (type_id, lookup), self._listing = self._listing, None
+            if type_id == self.kind.currentData():
+                self._show_targets(lookup)
+        if self._reading is not None and self._reading.done:
+            lookup, self._reading = self._reading, None
+            self._device = lookup.result
+            self._failure = lookup.error
+            self._update()
+        if self._listing is None and self._reading is None:
+            self._timer.stop()
+
+    def _show_targets(self, lookup: Lookup[tuple[Target, ...]]) -> None:
+        address = self.key[1]
+        self._list_failure = lookup.error
+        with QSignalBlocker(self.address):
+            self.address.clear()
+            for target in lookup.result or ():
+                text = "：".join(filter(None, (target.address, target.description)))
+                self.address.addItem(visible(text), target.address)
+            index = self.address.findData(address) if address else -1
+            self.address.setCurrentIndex(index)
+            if index < 0:
+                self.address.setEditText(address)
+        self._update()
+
+    def _update(self) -> None:
+        reading, driver = self._reading is not None, self._driver
+        self._place.setVisible(driver is not None)
+        self.kind.setEnabled(not reading)
+        self.address.setEnabled(not reading)
+        self.list_button.setEnabled(not reading and self._listing is None)
+        self.read_button.setEnabled(not reading and bool(self.key[1]))
+        self.read_button.setText("讀取中…" if reading else "讀取通道")
+        self.issue = None if self.device is not None else self._reason()
+        self.changed.emit()
+
+    def _reason(self) -> Issue:
+        disabled = self._disabled.get(self.kind.currentData())
+        if disabled is not None:
+            return Issue(disabled.error.reason, disabled.error.fix)
+        if self._failure is not None and self.key == self._read_from:
+            return _issue_of(self._failure)
+        if self._list_failure is not None and not self.key[1]:
+            return _issue_of(self._list_failure)
+        if self._listing is None and not self.address.count() and not self.key[1]:
+            return Issue("沒有找到連接埠", "接上控制板後按「重新列出」；已知名稱時可以直接輸入")
+        return Issue("還沒有讀取控制板的通道", "選擇控制板的連接埠，再按「讀取通道」")
+
+
+def _issue_of(error: Exception) -> Issue:
+    if isinstance(error, LabControlError):
+        reason, _, fix = str(error).partition("\n修正方式：")
+        return Issue(reason, fix)
+    return Issue(f"發生未預期的錯誤：{type(error).__name__}：{error}", "把這段訊息回報給開發者")
+
+
+class DeviceDialog(QDialog):
+    """選擇裝置、通道與限制；按「連線」後由 ``connection`` 取得還沒連線的 ``Connection``。
+
+    全部的問題都列出，沒有問題時才能連線。改用其他裝置時，填寫的限制保留，但通道須重新選擇，
+    因為相同名稱的通道可能接到不同的電路。
     """
 
     def __init__(
-        self, found: tuple[Need, ...], setup: Setup | None = None, parent: QWidget | None = None
+        self,
+        found: tuple[Need, ...],
+        setup: Setup | None = None,
+        parent: QWidget | None = None,
+        *,
+        drivers: DriverRegistry | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("連接模擬裝置")
-        self.resize(820, 520)
+        self.setWindowTitle("連接裝置")
+        self.resize(860, 560)
+        setup = setup or Setup()
         self._found = found
-        self._device = SimulatedDevice()
+        self._simulated = SimulatedDevice()
+        self.sources = _Sources(
+            load_drivers() if drivers is None else drivers, self._simulated, setup
+        )
         self.connection: Connection | None = None
-        self.rows = {need.name: _Row(need, self._device.channels) for need in found}
+        self._device: Device | None = None  # 表格目前使用的裝置
+        self._fields = dict(setup.fields)
+        self._chosen: dict[_Identity, Mapping[str, str]] = {}  # 各個裝置選過的通道
+        if self.sources.device is not None:
+            self._chosen[_identity(self.sources.device)] = setup.channels
+        self.rows: dict[str, _Row] = {}
         self._suggested = exact_number(suggested_timeout(found))
-        self.timeout = QLineEdit(self._suggested)
+        self.timeout = QLineEdit(self._suggested if setup.timeout is None else setup.timeout)
         self.timeout.setMaximumWidth(120)
         self.timeout.setAccessibleName(_TIMEOUT)
         self.timeout.setToolTip("啟用輸出後，超過這個時間沒有新的命令，就送出安全值並關閉輸出")
+        self.about = plain_label()
         self.message = Hint()
         self.message.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self._restore(setup or Setup())
 
         buttons = QDialogButtonBox()
         self.connect_button = buttons.addButton("連線", QDialogButtonBox.ButtonRole.AcceptRole)
@@ -194,18 +410,18 @@ class DeviceDialog(QDialog):
         buttons.rejected.connect(self.reject)
         times = QFormLayout()
         times.addRow(f"{_TIMEOUT}（秒）", self.timeout)
+        self._area = self._scrolled(QWidget())
         layout = QVBoxLayout(self)
-        layout.addWidget(plain_label(_ABOUT))
-        layout.addWidget(self._scrolled(self._table()), 3)
+        layout.addWidget(self.sources)
+        layout.addWidget(self.about)
+        layout.addWidget(self._area, 3)
         layout.addLayout(times)
         layout.addWidget(self._scrolled(self.message), 2)
         layout.addWidget(buttons)
 
         self.timeout.textEdited.connect(self._explain)
-        for row in self.rows.values():
-            for box in (row.channel, *row.fields.values()):
-                signal = box.activated if isinstance(box, QComboBox) else box.textEdited
-                signal.connect(self._explain)
+        self.sources.changed.connect(self._source_changed)
+        self._build()
         self._explain()
 
     def _scrolled(self, content: QWidget) -> QScrollArea:
@@ -215,6 +431,40 @@ class DeviceDialog(QDialog):
         area.setWidget(content)
         return area
 
+    def _source_changed(self) -> None:
+        if self.sources.device is not self._device or self._simulating != self.sources.simulated:
+            self._keep()
+            self._build()
+        self._explain()
+
+    def _keep(self) -> None:
+        """記住表格的內容，改用其他裝置後再填回。"""
+        self._fields = self._all_fields()
+        if self._device is not None:
+            self._chosen[_identity(self._device)] = self._channels()
+
+    def _build(self) -> None:
+        """依目前的裝置建立表格。"""
+        device = self._device = self.sources.device
+        self._simulating = self.sources.simulated
+        channels = () if device is None else device.channels
+        self.rows = {need.name: _Row(need, channels, self._simulating) for need in self._found}
+        chosen = {} if device is None else self._chosen.get(_identity(device), {})
+        proposed = {name: choice.channel for name, choice in propose(self._found, channels).items()}
+        for name, row in self.rows.items():
+            channel = chosen.get(name, proposed.get(name))
+            row.channel.setCurrentIndex(max(row.channel.findData(channel), 0))
+            for field_name in row.fields:
+                if (name, field_name) in self._fields:
+                    row.fill(field_name, self._fields[name, field_name])
+            for box in (row.channel, *row.fields.values()):
+                signal = box.activated if isinstance(box, QComboBox) else box.textEdited
+                signal.connect(self._explain)
+        table = self._table()
+        table.setEnabled(device is not None)
+        self._area.setWidget(table)
+        self.about.setText(_ABOUT if self._simulating else _ABOUT_REAL)
+
     def _table(self) -> QWidget:
         table = QWidget()
         grid = QGridLayout(table)
@@ -223,10 +473,13 @@ class DeviceDialog(QDialog):
         for number, row in enumerate(self.rows.values(), 1):
             grid.addWidget(row.label, number, 0)
             grid.addWidget(row.channel, number, 1)
-            if "reading" in row.fields:
+            if not row.need.writes:
                 line = QHBoxLayout()
-                line.addWidget(QLabel("模擬裝置固定傳回"))
-                line.addWidget(row.fields["reading"])
+                if "reading" in row.fields:
+                    line.addWidget(QLabel("模擬裝置固定傳回"))
+                    line.addWidget(row.fields["reading"])
+                else:
+                    line.addWidget(QLabel("由裝置讀取"))
                 line.addStretch(1)
                 grid.addLayout(line, number, 2, 1, len(_HEADERS) - 2)
             for column, name in enumerate(("safe", "minimum", "maximum", "rate"), 2):
@@ -236,39 +489,38 @@ class DeviceDialog(QDialog):
         grid.setColumnStretch(len(_HEADERS) - 1, 1)
         return table
 
-    def _restore(self, setup: Setup) -> None:
-        proposed = {
-            name: choice.channel
-            for name, choice in propose(self._found, self._device.channels).items()
-        }
-        for name, row in self.rows.items():
-            channel = setup.channels.get(name, proposed.get(name))
-            row.channel.setCurrentIndex(max(row.channel.findData(channel), 0))
-            for field_name in row.fields:
-                if (name, field_name) in setup.fields:
-                    row.fill(field_name, setup.fields[name, field_name])
-        if setup.timeout is not None:
-            self.timeout.setText(setup.timeout)
+    def _channels(self) -> dict[str, str]:
+        return {name: row.chosen.name for name, row in self.rows.items() if row.chosen is not None}
+
+    def _all_fields(self) -> dict[tuple[str, str], str]:
+        shown = {(name, f): row.text(f) for name, row in self.rows.items() for f in row.fields}
+        return self._fields | shown
 
     @property
     def setup(self) -> Setup:
         timeout = self.timeout.text()
+        driver, address = self.sources.key
         return Setup(
-            {name: row.chosen.name for name, row in self.rows.items() if row.chosen is not None},
-            {(name, f): row.text(f) for name, row in self.rows.items() for f in row.fields},
+            self._channels(),
+            self._all_fields(),
             None if timeout == self._suggested else timeout,
+            driver,
+            address,
+            None if self._simulating else self._device,
         )
 
     def _examine(self) -> tuple[dict[str, Choice], float, list[Issue]]:
         """選擇、命令時限與全部的問題。"""
+        if self._device is None:
+            return {}, 0.0, [self.sources.issue]
         problems: list[Issue] = []
         choices = {}
         for name, row in self.rows.items():
             limit = row.limit(problems) if row.need.writes else None
-            if not row.need.writes:
+            if "reading" in row.fields:
                 try:
                     if row.chosen is not None:
-                        self._device.set_input(row.chosen.name, row.reading())
+                        self._simulated.set_input(row.chosen.name, row.reading())
                 except LabControlError as error:
                     problems.append(
                         Issue(f"模擬的讀值不合規定：{error.reason}", error.fix, row.need)
@@ -290,9 +542,13 @@ class DeviceDialog(QDialog):
             row.show_range()
         problems = self._examine()[2]
         self.connect_button.setEnabled(not problems)
-        self.message.show_text(
-            "\n\n".join(map(str, problems)) or "設定沒有問題，可以連線。", problem=bool(problems)
-        )
+        if self.sources.busy:
+            self.message.show_text(self.sources.busy)
+            return
+        ready = "設定沒有問題，可以連線。"
+        if self._device is not None and not self._simulating:
+            ready = f"已讀取「{self._device.name}」的通道。{ready}"
+        self.message.show_text("\n\n".join(map(str, problems)) or ready, problem=bool(problems))
 
     def accept(self) -> None:
         choices, timeout, problems = self._examine()
@@ -301,3 +557,10 @@ class DeviceDialog(QDialog):
             return
         self.connection = Connection(self._device, self._found, choices, command_timeout=timeout)
         super().accept()
+
+
+type _Identity = tuple[str, tuple[ChannelSpec, ...]]
+
+
+def _identity(device: Device) -> _Identity:
+    return device.name, device.channels

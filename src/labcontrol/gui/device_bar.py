@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -165,6 +166,15 @@ class DeviceBar(QWidget):
         return self._status is not None and self._status.busy in ("連線中", "關閉連線中")
 
     @property
+    def _may_enable(self) -> bool:
+        return (
+            self.connected
+            and bool(self.connection.outputs.channels)
+            and not self.stopped
+            and not self._status.busy
+        )
+
+    @property
     def _alarmed(self) -> bool:
         """輸出不明，須提醒使用者切斷動力。"""
         return self._unsure or self._waited >= _PATIENCE
@@ -243,9 +253,35 @@ class DeviceBar(QWidget):
     def _toggle_output(self) -> None:
         if self._status.output is OutputState.ENABLED:
             self.connection.disable()
-        else:
+        elif self._status.simulated or self._confirmed():
             self.connection.enable()
         self.refresh()
+
+    def _confirmed(self) -> bool:
+        """實機啟用輸出前，請操作者核對；詢問期間情形改變時，視為沒有同意。"""
+        connection, status = self.connection, self._status
+        outputs = "\n".join(f"・{line}" for line in connection.describe_outputs())
+        text = (
+            f"啟用後，命令會送到實際的硬體「{status.device}」（{status.verification}）。\n\n"
+            f"{outputs}\n\n"
+            "確認以下各項後才啟用：\n"
+            "・接線、電源與上列的限制都已由人員檢查\n"
+            "・設備的動作範圍內沒有人\n"
+            "・可以立即切斷動力；軟體的緊急停止不能取代實體急停"
+        )
+        box = QMessageBox(
+            QMessageBox.Icon.Warning, "啟用實機的輸出", visible(text), parent=self.window()
+        )
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        accept = box.addButton("啟用輸出", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        agreed = box.clickedButton() is accept
+        box.deleteLater()
+        self.refresh()
+        return agreed and self.connection is connection and self._may_enable
 
     # --- 更新畫面 ---
 
@@ -309,7 +345,9 @@ class DeviceBar(QWidget):
         else:
             text = "模擬裝置" if status.simulated else f"實機（{status.verification}）"
             self.mode.show_text(text, _BLUE if status.simulated else _ORANGE)
-            self.mode.setToolTip("不會輸出到任何硬體" if status.simulated else "會輸出到實際的硬體")
+            tip = "不會輸出到任何硬體" if status.simulated else "會輸出到實際的硬體"
+            name = visible(status.device).replace("&", "&amp;").replace("<", "&lt;")
+            self.mode.setToolTip(f"{name}：{tip}")
         enabled = status is not None and status.output is OutputState.ENABLED
         self.output.setVisible(status is not None or stopped or self._alarmed)
         if self._alarmed:  # 命令已擋下，但不可標示成「輸出關閉」
@@ -329,9 +367,7 @@ class DeviceBar(QWidget):
         self.output_button.setVisible(status is not None)
         self.output_button.setText("關閉輸出" if enabled else "啟用輸出")
         writes = status is not None and bool(self.connection.outputs.channels)
-        self.output_button.setEnabled(
-            enabled or self.connected and writes and not stopped and not status.busy
-        )
+        self.output_button.setEnabled(enabled or self._may_enable)
         self.output_button.setToolTip(
             "" if writes or status is None else "模型沒有輸出模組，不會輸出"
         )
