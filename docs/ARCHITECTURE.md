@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台核心（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -555,6 +555,20 @@
 - 變數不可修改，因此復原只需記住清單，未儲存的判斷只需比較是否為同一個物件，都不複製陣列。
 - 決定橫軸、拆開元素與檢查能否對應在 `analysis/curves.py`，不依賴 Qt。波形圖與工作區共用 `gui/plotting.py` 的外觀與取點；存檔的詢問共用 `gui/file_prompts.py`。
 - 獨立的視窗收不到主視窗的快速鍵，也可能蓋住它，因此**每個獨立視窗都必須有自己的緊急停止按鈕與 F12**。對話框由 `DeviceBar` 處理。
+
+### 主控台（核心已實作，還沒有介面）
+
+`analysis/console.py` 啟動並操作子程序，`analysis/console_worker.py` 在子程序中執行使用者的程式。
+
+- **使用獨立的程序**：同一個程序的執行緒無法強制停止，當掉時會一起結束，計算時也會占用直譯器鎖而延後緊急停止。
+- 本軟體的方法都不等待子程序：讀、寫各用一個背景執行緒，結果依發生的順序由 `take` 取得，介面以定時器查看。輸出太多時讓子程序等待，不無限占用記憶體。
+- **通訊**：訊息是 JSON，變數是工作區檔的格式，因此不使用 pickle，型別與單位也沿用相同的檢查。使用者的程式無法用 `print` 或 C 函式庫的輸出破壞通訊；刻意寫入管道時結束子程序並說明。
+- **中斷**：要求帶有工作的編號，只影響該工作；訊息寫到一半時延後到寫完。POSIX 對主執行緒送出 SIGINT；Windows 使用 `signal.raise_signal`，**尚未在 Windows 測試**。
+- 本軟體當掉時，子程序由輸入的管道關閉得知，並在約 1 秒內結束，不留下執行中的程式。
+- 子程序以 `-P` 啟動，不由工作資料夾載入模組；執行腳本時才加入腳本的資料夾。
+- 送入的變數保持為 `Variable`，不自動換成陣列：否則單位與時間會悄悄遺失，取回時也無法判斷計算後的單位。
+- 程式碼的權限和本軟體相同，因此只執行使用者明確要求的內容，開啟檔案不可觸發執行。
+- 以 `sys.executable` 啟動，包裝成單一執行檔時（M10）須另外處理。
 
 ### 匯入文字檔（已實作）
 

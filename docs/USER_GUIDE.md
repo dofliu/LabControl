@@ -727,7 +727,7 @@ print(f"{record.time[-1]:g} s：{record.series[0].values[-1]:.4f}")
 
 ## 工作區
 
-工作區以名稱存放計算用的變數，包含純量、向量、矩陣與時間序列，並記住單位。可以在圖形介面或 Python 使用；主控台會在 0.4 版加入。
+工作區以名稱存放計算用的變數，包含純量、向量、矩陣與時間序列，並記住單位。可以在圖形介面或 Python 使用。主控台的核心目前只能[由 Python 使用](#以-python-使用主控台)，介面會在 0.4 版加入。
 
 ### 在圖形介面操作工作區
 
@@ -798,6 +798,68 @@ print(workspace["半徑"].to("m").values)
 - **由模擬結果取得**：「記錄到工作區」模組使用指定的變數名稱；「示波器資料」的每個訊號取名為「模組_訊號」，不能使用的字元換成底線。達到筆數上限而不完整的紀錄，會寫在變數的 `note`。
 - 整數存成浮點數；超過 2 的 53 次方、無法完整表示的整數會被拒絕。
 - 工作區檔（`.lcwork`）和模型檔分開存放，數值完全相同地還原，包含 NaN 與無限大。開啟時不執行任何程式碼。陣列以 NumPy 的格式存放，也可以用 `numpy.load` 讀取。
+
+### 以 Python 使用主控台
+
+`Console` 在另一個程序執行 Python 程式，程式卡住或當掉時不影響 LabControl。**目前還沒有圖形介面。**
+
+```python
+import numpy as np
+
+from labcontrol.analysis.console import Console, Finished, Output
+from labcontrol.analysis.workspace import Variable, Workspace
+
+
+def wait(console):
+    """顯示輸出，直到目前的工作結束。"""
+    while True:
+        for event in console.take(timeout=1.0):
+            if isinstance(event, Output):
+                print(event.text, end="")
+            else:
+                return event
+
+
+t = np.linspace(0, 1, 101)
+workspace = Workspace([Variable("current", 2 * t, "A", t)])
+console = Console()
+console.send(workspace)
+wait(console)
+console.run("power = Variable('power', current.values**2 * 5, 'W', current.time)\npower.values.max()")
+wait(console)
+console.fetch(["power"])
+result = wait(console)
+workspace.add(*result.variables)
+print(workspace["power"].describe(), workspace["power"].unit)
+
+console.run("a = 1\na / 0")
+failure = wait(console).failure
+print(f"第 {failure.line} 行：{failure.reason}")
+
+console.run("while True: pass")
+console.interrupt()
+print("已中斷：", wait(console).interrupted)
+console.close()
+```
+
+輸出：
+
+```text
+np.float64(20.0)
+數值，時間序列 101 筆，純量 W
+第 2 行：除以零
+已中斷： True
+```
+
+- 主控台已經準備好 `np` 與 `Variable`。最後一行是運算式時顯示它的值，語法有錯時全部不執行。
+- **送入的變數仍是 `Variable`**，以 `.values`、`.time`、`.unit` 取用，因此單位不會悄悄遺失，計算時須自行注意單位。數值、陣列與數字的清單也可以取回工作區，但沒有單位；需要單位時建立 `Variable`。
+- 主控台和工作區各有一份變數。只有 `fetch` 取得並自行加入後，工作區才會改變。
+- `run_script(路徑)` 執行腳本：以腳本所在的資料夾為工作資料夾，結束後恢復；變數留在主控台。腳本匯入的其他檔案修改後，須重新啟動主控台才會生效。
+- `interrupt` 停止程式並保留變數。單一的長時間計算（例如分解很大的矩陣）要等它結束才會停；不理會中斷的程式以 `kill` 強制結束，主控台的變數會遺失。重新啟動就是建立新的 `Console`。
+- 使用 Python 3.12 時，如果 `try` 的第一個敘述就是迴圈，中斷後不會執行它的 `finally`；在迴圈前先寫一個敘述即可避免。
+- 須持續以 `take` 取走輸出；累積約 100 萬字後，程式會停下來等待。
+- 不支援 `input()`。程式另外啟動的其他程式，強制結束時不會一起結束。
+- **獨立的程序不是安全隔離**：程式可以讀寫你的檔案，只執行你信任的內容。
 
 ## 匯入資料
 
