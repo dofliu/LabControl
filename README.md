@@ -57,6 +57,7 @@ labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用�
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架構、規格與套件選擇 |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | 和控制板的通訊協定（尚未實機驗證） |
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | Arduino 與 ESP32 韌體的燒錄與腳位（尚未實機驗證） |
+| [docs/hw_tests/](docs/hw_tests/README.md) | 由使用者執行的實機測試與結果（目前還沒有結果） |
 | [docs/MODULES.md](docs/MODULES.md) | 模組目錄與驗證情形 |
 | [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[自訂](docs/blocks/custom.md)、[硬體 I/O](docs/blocks/hardware.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
 | [docs/TESTING.md](docs/TESTING.md) | 測試方法 |
