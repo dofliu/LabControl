@@ -18,7 +18,7 @@ import numpy as np
 
 from labcontrol import __version__
 from labcontrol.core.errors import LabControlError
-from labcontrol.core.files import replacing
+from labcontrol.core.files import replace_file
 from labcontrol.core.units import Quantity
 
 Upgrades = Mapping[int, Callable[[dict[str, Any]], dict[str, Any]]]
@@ -43,15 +43,19 @@ class DocumentFormat:
 
     def write(self, path: str | os.PathLike[str], text: str) -> None:
         """先寫到暫存檔再取代，中途失敗時原有的檔案不受影響。"""
-        path = Path(path)
         try:
             data = text.encode("utf-8")
-            with replacing(path) as file:
-                file.write(data)
         except UnicodeEncodeError as error:
             raise self.error(
-                f"無法儲存「{path.name}」：文字含有無法編碼的字元", fix="重新輸入含有特殊字元的文字"
+                f"無法儲存「{Path(path).name}」：文字含有無法編碼的字元",
+                fix="重新輸入含有特殊字元的文字",
             ) from error
+        self.write_bytes(path, data)
+
+    def write_bytes(self, path: str | os.PathLike[str], data: bytes) -> None:
+        """和 ``write`` 相同，內容不是文字時使用。"""
+        try:
+            replace_file(path, data)
         except OSError as error:
             raise self.error(
                 f"無法寫入「{path}」：{error.strerror or error}",
@@ -83,7 +87,11 @@ class DocumentFormat:
     # --- 載入 ---
 
     def read[T](self, path: str | os.PathLike[str], parse: Callable[[str], T]) -> T:
-        """讀取檔案並以 ``parse`` 解讀；錯誤訊息會指出檔名。"""
+        """讀取文字檔並以 ``parse`` 解讀；錯誤訊息會指出檔名。"""
+        return self.read_bytes(path, lambda data: parse(self.text(data)))
+
+    def read_bytes[T](self, path: str | os.PathLike[str], parse: Callable[[bytes], T]) -> T:
+        """和 ``read`` 相同，``parse`` 收到的是檔案原本的內容。"""
         path = Path(path)
         try:
             data = path.read_bytes()
@@ -92,20 +100,22 @@ class DocumentFormat:
                 f"無法讀取「{path}」：{error.strerror or error}", fix="確認檔案存在且有讀取權限"
             ) from error
         try:
-            try:
-                text = data.decode("utf-8-sig")  # 有些編輯器會在開頭加上 BOM
-            except UnicodeDecodeError as error:
-                raise self.error(
-                    "檔案不是 UTF-8 文字",
-                    fix=f"確認選擇的是{self.label}；用其他編輯器改過時，以 UTF-8 重新儲存",
-                ) from error
-            return parse(text)
+            return parse(data)
         except LabControlError as error:
             raise self.error(
                 f"無法開啟「{path.name}」：{error.reason}",
                 fix=error.fix,
                 block=error.block,
                 port=error.port,
+            ) from error
+
+    def text(self, data: bytes) -> str:
+        try:
+            return data.decode("utf-8-sig")  # 有些編輯器會在開頭加上 BOM
+        except UnicodeDecodeError as error:
+            raise self.error(
+                "檔案不是 UTF-8 文字",
+                fix=f"確認選擇的是{self.label}；用其他編輯器改過時，以 UTF-8 重新儲存",
             ) from error
 
     def parse(self, text: str) -> tuple[dict[str, Any], int]:

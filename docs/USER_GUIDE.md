@@ -725,6 +725,54 @@ print(f"{record.time[-1]:g} s：{record.series[0].values[-1]:.4f}")
 
 > 自訂程式碼沒有隔離保護，擁有與 LabControl 相同的權限。不清楚用途的程式碼不要同意。
 
+## 工作區
+
+工作區以名稱存放計算用的變數，包含純量、向量、矩陣與時間序列，並記住單位。**目前只能由 Python 使用**；圖形介面、資料匯入與主控台會在 0.4 版陸續加入。
+
+```python
+from labcontrol.analysis.workspace import Variable, Workspace
+from labcontrol.analysis.workspacefile import load_workspace, save_workspace
+from labcontrol.apps.results import result_variables
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.simulation import Simulation
+
+model = Model(load_library())
+ramp = model.add("labcontrol.sources.ramp", "轉速命令", {"slope": 50})
+store = model.add("labcontrol.output.to_workspace", "記錄", {"variable": "w"})
+model.connect((ramp, "y"), (store, "u"))
+with Simulation(compile_model(model), "0.5") as simulation:
+    simulation.run(2)
+
+workspace = Workspace([Variable("半徑", 30, "mm")])
+workspace.add(*result_variables(simulation.result))  # 由模擬結果取得
+workspace.add(workspace["w"].with_unit("rad/s"), replace=True)  # 斜坡沒有單位，由使用者指定
+workspace.rename("w", "轉速")
+save_workspace("motor.lcwork", workspace)
+
+for variable in load_workspace("motor.lcwork"):
+    print(variable.name, variable.unit, variable.describe())
+print(workspace["轉速"].to("rpm").values.round(1))
+print(workspace["半徑"].to("m").values)
+```
+
+輸出：
+
+```text
+半徑 mm 數值，純量
+轉速 rad/s 數值，時間序列 5 筆，純量
+[  0.  238.7 477.5 716.2 954.9]
+0.03
+```
+
+- **單位**保留輸入時的寫法，不自動換成 SI；`to` 換算數值，`with_unit` 只改標示。沒有指定單位時不能換算。單位是 °C、K 等溫度時，須以 `temperature` 指明是溫度或溫差（`labcontrol.core.units.Temperature`）。
+- **時間序列**的時間以秒為單位且必須遞增。數值的第一個維度是時間。
+- **變數不能直接修改**，要改變時以 `add(..., replace=True)` 取代。沒有加上 `replace` 時，不會蓋掉同名的變數。
+- **由模擬結果取得**：「記錄到工作區」模組使用指定的變數名稱；「示波器資料」的每個訊號取名為「模組_訊號」，不能使用的字元換成底線。達到筆數上限而不完整的紀錄，會寫在變數的 `note`。
+- 整數存成浮點數；超過 2 的 53 次方、無法完整表示的整數會被拒絕。
+- 工作區檔（`.lcwork`）和模型檔分開存放，數值完全相同地還原，包含 NaN 與無限大。開啟時不執行任何程式碼。陣列以 NumPy 的格式存放，也可以用 `numpy.load` 讀取。
+
 ## 在命令列檢查與執行
 
 以上一節存成的 `first_order.lcmodel` 為例：
