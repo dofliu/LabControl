@@ -620,6 +620,95 @@ def test_waiting_emergency_stop_is_handled_by_whoever_has_the_lock(outputs, devi
         assert outputs.state is not ENABLED
 
 
+def test_requested_stop_is_handled_by_the_next_action(outputs, device):
+    """``request_stop`` 不等待；不論接著是什麼動作，都先送出安全值。"""
+    actions = {
+        "write": lambda: outputs.write({"PWM0": 0.5}),
+        "read": outputs.read,
+        "check": outputs.check,
+        "reset": outputs.reset,
+    }
+    outputs.connect("AI0")
+    for name, action in actions.items():
+        outputs.reset()
+        outputs.enable()
+        outputs.write({"PWM0": 0.9})
+        outputs.request_stop()
+        assert outputs.state is STOPPED
+        assert device.output("PWM0") == 0.9  # 還沒有使用裝置
+        assert outputs.uncertain
+        action()
+        assert values(device) == SAFE
+        assert outputs.reason == "緊急停止"
+        assert outputs.state is (DISABLED if name == "reset" else STOPPED)
+        assert not outputs.uncertain
+
+
+def test_requested_stop_wakes_the_background_check():
+    """背景檢查平常每 0.1 秒一次；要求緊急停止時不必等到下一次。"""
+    device = SimulatedDevice()
+    outputs = SafeOutputs(device, LIMITS, command_timeout=100.0).connect()
+    slowest = 0.0
+    try:
+        for _ in range(20):
+            outputs.enable()
+            outputs.write({"PWM0": 0.9})
+            begun = time.monotonic()
+            outputs.request_stop()
+            while device.output("PWM0") != 0.0:
+                assert time.monotonic() - begun < 5
+                time.sleep(0.0005)
+            slowest += time.monotonic() - begun
+            outputs.reset()
+        assert slowest / 20 < 0.04  # 沒有喚醒時，平均約 0.05 秒
+        begun = time.monotonic()
+        for _ in range(20):
+            outputs.close()  # 等待背景執行緒結束
+            outputs.connect()
+        assert time.monotonic() - begun < 20 * 0.04
+    finally:
+        outputs.close()
+
+
+def test_requested_stop_repeats_the_safe_values_when_already_disabled(outputs, device):
+    outputs.connect()
+    device._outputs["PWM0"] = 0.3  # 裝置的輸出因其他原因改變
+    outputs.request_stop()
+    outputs.check()
+    assert values(device) == SAFE
+    assert outputs.reason == "緊急停止"
+
+
+def test_requested_stop_without_a_connection(outputs):
+    outputs.request_stop()
+    assert outputs.state is STOPPED and not outputs.uncertain
+    outputs.connect()
+    with pytest.raises(DeviceStateError, match="緊急停止"):
+        outputs.enable()
+    assert outputs.state is STOPPED
+    outputs.reset()
+    outputs.enable()
+    assert outputs.state is ENABLED
+
+
+def test_request_during_reset_is_kept(outputs):
+    started(outputs)
+    trip = outputs._trip
+
+    def pressed(*args, **options):
+        result = trip(*args, **options)
+        outputs._trip = trip
+        outputs.request_stop()  # reset 已處理完先前的要求，還沒解除
+        return result
+
+    outputs.request_stop()
+    outputs._trip = pressed
+    outputs.reset()
+    assert outputs.state is STOPPED
+    with pytest.raises(DeviceStateError, match="緊急停止"):
+        outputs.enable()
+
+
 def test_reset_cannot_cancel_a_later_emergency_stop(outputs):
     """按下之後、取得鎖之前，另一個執行緒解除並重新啟用。"""
     started(outputs)

@@ -17,8 +17,8 @@ from labcontrol.io.safety import SafeOutputs
 
 
 @dataclass(frozen=True)
-class _Point:
-    """一個硬體 I/O 模組。``signal`` 是它的輸出在 ``Plan.signals`` 中的位置。"""
+class Point:
+    """模型中的一個硬體 I/O 模組。``signal`` 是它的輸出在 ``Plan.signals`` 中的位置。"""
 
     block_id: str
     name: str
@@ -31,12 +31,39 @@ class _Point:
         return self.wanted.direction is Direction.INPUT
 
 
-def _points(plan: Plan) -> list[_Point]:
+def points_of(plan: Plan) -> list[Point]:
+    """模型中的硬體 I/O 模組，包含子系統內的。"""
     return [
-        _Point(s.block_id, s.block.name, s.block.channel, s.sample_time, s.outputs[0])
+        Point(s.block_id, s.block.name, s.block.channel, s.sample_time, s.outputs[0])
         for s in plan.steps
         if isinstance(s.block, HardwareBlock)
     ]
+
+
+def mismatch(wanted: ChannelSpec, name: str, found: ChannelSpec | None) -> tuple[str, str] | None:
+    """模型需要的通道不能使用裝置的通道 ``name`` 時，回傳原因與修正方式。"""
+    fix = f"把「{wanted.name}」對應到裝置的{wanted.label}通道"
+    if found is None:
+        return f"裝置沒有通道「{name}」", fix
+    if (found.kind, found.direction) != (wanted.kind, wanted.direction):
+        return f"需要{wanted.label}，但裝置的通道「{name}」是{found.label}", fix
+    if found.unit != wanted.unit:
+        return (
+            f"單位是 {wanted.unit}，但裝置的通道「{name}」是 {found.unit}",
+            "改用單位相同的通道",
+        )
+    if wanted.minimum is not None and not (
+        found.minimum <= wanted.minimum and wanted.maximum <= found.maximum
+    ):
+        unit = wanted.unit
+        return (
+            (
+                f"範圍 {wanted.minimum:g} 到 {wanted.maximum:g} {unit} 超出裝置通道「{name}」"
+                f"的 {found.minimum:g} 到 {found.maximum:g} {unit}，結果會和模擬不同"
+            ),
+            "把模組的上下限改成裝置的範圍以內",
+        )
+    return None
 
 
 class RealTime:
@@ -64,7 +91,7 @@ class RealTime:
 
     def inputs(self, plan: Plan) -> tuple[str, ...]:
         """模型要讀取的裝置通道，供 ``SafeOutputs.connect`` 使用。"""
-        return tuple(dict.fromkeys(self._channel(p) for p in _points(plan) if p.reads))
+        return tuple(dict.fromkeys(self._channel(p) for p in points_of(plan) if p.reads))
 
     def link(self, simulation: Simulation) -> Link:
         """檢查這個模擬能否即時執行，並把輸入模組改接到裝置；開始之前就指出問題。"""
@@ -72,7 +99,7 @@ class RealTime:
             raise SimulationError(
                 "變步長求解器的計算時間不固定，不能即時執行", fix="求解器改用 rk4 或 euler"
             )
-        points = _points(simulation.plan)
+        points = points_of(simulation.plan)
         # 所有 I/O 的取樣時刻都落在這個間隔的整數倍上；沒有 I/O 模組時每一步都等待。
         period = simulation.step
         if points:
@@ -81,10 +108,10 @@ class RealTime:
             self._check(points)
         return Link(simulation, self._outputs, points, self._channel, period)
 
-    def _channel(self, point: _Point) -> str:
+    def _channel(self, point: Point) -> str:
         return self._wiring.get(point.wanted.name, point.wanted.name)
 
-    def _check(self, points: list[_Point]) -> None:
+    def _check(self, points: list[Point]) -> None:
         if not points:
             raise SimulationError(
                 "模型沒有硬體 I/O 模組，不會使用裝置", fix="加入硬體 I/O 模組，或改用模擬"
@@ -117,43 +144,12 @@ class RealTime:
                     block=point.name,
                 )
 
-    def _check_channel(self, point: _Point, name: str) -> None:
-        wanted = point.wanted
-        found = self._outputs.available.get(name)
-        if found is None:
-            raise SimulationError(
-                f"裝置沒有通道「{name}」",
-                fix=f"在 wiring 把「{wanted.name}」對應到裝置的{wanted.label}通道",
-                block=point.name,
-            )
-        if (found.kind, found.direction) != (wanted.kind, wanted.direction):
-            raise SimulationError(
-                f"需要{wanted.label}，但裝置的通道「{name}」是{found.label}",
-                fix=f"在 wiring 把「{wanted.name}」對應到裝置的{wanted.label}通道",
-                block=point.name,
-            )
-        if found.unit != wanted.unit:
-            raise SimulationError(
-                f"單位是 {wanted.unit}，但裝置的通道「{name}」是 {found.unit}",
-                fix="改用單位相同的通道",
-                block=point.name,
-            )
-        if wanted.minimum is not None and not (
-            found.minimum <= wanted.minimum and wanted.maximum <= found.maximum
-        ):
-            unit = wanted.unit
-            raise SimulationError(
-                f"範圍 {wanted.minimum:g} 到 {wanted.maximum:g} {unit} 超出裝置通道「{name}」"
-                f"的 {found.minimum:g} 到 {found.maximum:g} {unit}，結果會和模擬不同",
-                fix="把模組的上下限改成裝置的範圍以內",
-                block=point.name,
-            )
-        if not point.reads and name not in self._outputs.channels:
-            raise SimulationError(
-                f"裝置的輸出通道「{name}」沒有設定限制",
-                fix="在 limits 填入安全值與上下限",
-                block=point.name,
-            )
+    def _check_channel(self, point: Point, name: str) -> None:
+        problem = mismatch(point.wanted, name, self._outputs.available.get(name))
+        if problem is None and not point.reads and name not in self._outputs.channels:
+            problem = f"裝置的輸出通道「{name}」沒有設定限制", "在 limits 填入安全值與上下限"
+        if problem is not None:
+            raise SimulationError(problem[0], fix=problem[1], block=point.name)
 
 
 class Link:
@@ -167,8 +163,8 @@ class Link:
         self,
         simulation: Simulation,
         outputs: SafeOutputs | None,
-        points: list[_Point],
-        channel: Callable[[_Point], str],
+        points: list[Point],
+        channel: Callable[[Point], str],
         period: Fraction,
     ) -> None:
         self.period = float(period)

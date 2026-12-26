@@ -137,7 +137,10 @@ class SafeOutputs:
         self._state = OutputState.CLOSED
         # 緊急停止不等待鎖就設定，因此和 _state 分開。
         self._stopped = False
+        self._requested = False  # 有 request_stop 還沒處理
+        self._wake = threading.Event()  # 讓背景執行緒立即檢查
         self._confirmed = False
+        self._touched = False  # 曾經連線成功，因此輸出可能不是安全值
         self._reason = ""
         self._last: dict[str, tuple[float | bool, float]] = {}
         self._commanded: float | None = None
@@ -148,7 +151,7 @@ class SafeOutputs:
     @property
     def state(self) -> OutputState:
         """緊急停止會一直保留到 ``reset``，關閉與重新連線都不會解除。"""
-        return OutputState.STOPPED if self._stopped else self._state
+        return OutputState.STOPPED if self._stopped or self._requested else self._state
 
     @property
     def channels(self) -> Mapping[str, ChannelSpec]:
@@ -168,6 +171,11 @@ class SafeOutputs:
     def safe_confirmed(self) -> bool:
         """裝置是否已確認收到安全值，且之後沒有送出其他命令。"""
         return self._confirmed
+
+    @property
+    def uncertain(self) -> bool:
+        """應該已是安全值但還沒有確認，實際的輸出不明；關閉連線後仍然保留。"""
+        return self._touched and not self._confirmed and self.state is not OutputState.ENABLED
 
     @property
     def reason(self) -> str:
@@ -193,7 +201,7 @@ class SafeOutputs:
         with self._lock:
             fallback = Fallback(MappingProxyType(self._safe), self.command_timeout)
             self._device.connect(*inputs, *self._outputs, fallback=fallback)
-            self._confirmed = False
+            self._confirmed, self._touched = False, True
             try:
                 self._device.write(self._safe)
             except BaseException as error:
@@ -249,6 +257,16 @@ class SafeOutputs:
             else:
                 self._trip("緊急停止")
             return self._confirmed
+
+    def request_stop(self) -> None:
+        """和 ``emergency_stop`` 相同，但不等待，供介面使用。
+
+        之後的命令立即擋下；安全值由目前使用裝置的執行緒或背景執行緒送出，是否送達看
+        ``safe_confirmed``。沒有連線時同樣保留到 ``reset``。
+        """
+        self._stopped = True
+        self._requested = True
+        self._wake.set()
 
     def reset(self) -> None:
         """解除緊急停止。輸出仍然關閉，須另外啟用。"""
@@ -327,6 +345,7 @@ class SafeOutputs:
                 watching, self._watching = self._watching, None
                 if watching is not None:
                     watching[1].set()
+                    self._wake.set()
                 atexit.unregister(self._at_exit)
                 try:
                     self._device.close()
@@ -358,8 +377,14 @@ class SafeOutputs:
     # 內部；都在取得鎖之後呼叫
 
     def _settle(self) -> None:
-        """緊急停止還在等待鎖時，由目前取得鎖的執行緒先送出安全值。"""
-        if self._stopped and self._state is OutputState.ENABLED:
+        """緊急停止還沒處理時，由目前取得鎖的執行緒先送出安全值。"""
+        requested, self._requested = self._requested, False
+        if requested:
+            self._stopped = True  # 要求之後可能被進行中的 reset 解除
+        if self._state is OutputState.CLOSED:
+            if requested:
+                self._reason = "緊急停止"
+        elif requested or self._stopped and self._state is OutputState.ENABLED:
             self._trip("緊急停止")
 
     def _expire(self) -> None:
@@ -477,7 +502,11 @@ class SafeOutputs:
         interval = min(self.command_timeout / 4, 0.1)
 
         def watch() -> None:
-            while not done.wait(interval):
+            while True:
+                self._wake.wait(interval)
+                self._wake.clear()
+                if done.is_set():
+                    return
                 self.check()
 
         thread = threading.Thread(target=watch, name=f"安全管理：{self._device.name}", daemon=True)

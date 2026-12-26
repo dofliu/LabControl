@@ -395,3 +395,33 @@ def test_ports_are_listed_without_opening(monkeypatch, capsys):
     ]
     assert cli.main(["info"]) == 0
     assert "[驅動] 序列埠控制板：尚未實機驗證" in capsys.readouterr().out
+
+
+def test_connection_for_the_interface_over_a_serial_port(plug):
+    """介面使用的連線：由模型的通道、即時執行到緊急停止，都經過序列埠。"""
+    from test_connection import CHOICES, loop
+
+    from labcontrol.apps.hardware import Connection, needs
+    from labcontrol.engine.execution import Execution
+    from labcontrol.engine.simulation import Simulation
+
+    board = plug()
+    board.firmware.inputs["AI1"] = 4.0
+    plan = loop(period=0.05)
+    connection = Connection(identify(board), needs(plan), CHOICES)
+    connection.connect()
+    assert connection.wait(10)
+    assert connection.status.error is None
+    assert connection.status.verification == "尚未實機驗證" and not connection.status.simulated
+    realtime = connection.realtime(plan)
+    with Execution(Simulation(plan, 0.05, "rk4"), realtime=realtime) as execution:
+        execution.start()
+        connection.enable()
+        until(lambda: board.firmware.outputs.get("PWM1") == pytest.approx(0.4))
+        connection.emergency_stop()
+        until(lambda: board.firmware.outputs["PWM1"] == 0.0)
+        until(lambda: not connection.status.uncertain)
+        assert connection.status.output is OutputState.STOPPED
+    connection.close()
+    assert connection.wait(10)
+    assert connection.status.error is None
