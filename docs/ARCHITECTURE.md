@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -646,6 +646,19 @@
 - 提醒的界線是選定的：間隔超過中位數的 5 倍視為缺少資料；樣條超出相鄰兩點達全部變化範圍的 10% 視為不自然的起伏；原本的筆數超過新的 1.1 倍時提醒可能遺失變化。間隔的檢查只用於時間，校正點的間隔本來就可以不同。
 - 間隔變大時只提醒，不自動濾波：濾波會改變訊號並造成延遲，應由使用者以 M4-8 的濾波器決定。
 - 不修正各裝置時間起點的差異，這屬於 M9 的時間對齊。
+
+### 常微分方程式（已實作）
+
+`analysis/ode.py` 的 `solve_ode` 以算式定義方程式，和模擬引擎無關；引擎處理方塊圖、取樣與事件，這裡只處理連續的初始值問題。
+
+- **準確度是結果的誤差，不是每一步的容許誤差。** 求解器的容許誤差只控制單一步，累積後的誤差可能大很多。因此以更嚴格的容許誤差重算，直到前後兩次在全部輸出時刻的差距小於要求。差距反映的是較寬鬆的那一次的誤差，所以估計偏大。代價是至少計算兩次。
+- 容許誤差縮到 10⁻¹³ 仍不能達到時，結果照樣傳回並寫在 `notes`：差距超過 10⁻³ 視為誤差被方程式放大（混沌），指出由幾秒開始不可靠；否則是要求已接近捨入誤差。
+- **先用 DOP853，僵硬時改用 Radau。** 每 20 步以導數矩陣的特徵值檢查，連續三次「步長 × 最快的衰減速度」超過 4 時更換。不使用 LSODA，因為它的誤差控制較寬鬆，部分版本也會直接輸出訊息到主控台。
+- 絕對容許誤差以各變數的最大值為準，因此和單位無關。由平衡點開始時，各項抵銷後只剩捨入誤差，求解器會追逐它而停不下來。因此由導數估計變化率的捨入誤差，加入每一步的絕對容許誤差；大小不到累積捨入誤差 1 萬倍的變數不要求準確度，並寫在 `notes`。
+- **計算使用 SI，結果換回初始值的單位。** 這和 `fit_expression` 直接使用數值不同：擬合的係數要對應使用者寫的算式與資料，這裡則沒有這個限制，換算後就不會有 ms 與 s 混用的錯誤。
+- **單位的檢查**和擬合使用相同的方法（`core/units.py` 的 `rescaled`），只提醒，不拒絕。檢查的位置在結果附近，各變數乘以不同的倍數，因為在平衡點上各項會互相抵銷。
+- 算式含有時間時，步長不超過時段的 1/100；否則步長變大後會跳過短暫的變化，而且重算時同樣會跳過，無法由差距發現。
+- 一次計算最多 10 萬步。
 
 ## 6. 模組註冊與外掛（模組部分已實作）
 

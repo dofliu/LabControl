@@ -31,7 +31,7 @@ from labcontrol.analysis.fitting import (
 from labcontrol.analysis.linear import EPSILON, ILL_CONDITIONED, exponents, scale
 from labcontrol.analysis.workspace import Variable, checked_name
 from labcontrol.core.expression import Expression, is_variable_name
-from labcontrol.core.units import Temperature, conversion, dimensions
+from labcontrol.core.units import Temperature, conversion, rescaled
 
 _ROUNDS = 30  # 最後修正的次數上限；接近答案時通常只需要 2 到 5 次
 _CLOSE = 1e-3  # 和答案的距離小於標準誤差的千分之一時，視為收斂
@@ -511,24 +511,17 @@ def _unit_notes(
         return []
     if missing:
         return [f"「{'、'.join(missing)}」沒有指定單位，因此沒有檢查算式的單位"]
-    kinds: dict[str, float] = {}
-    powers, factors, shifted = {}, {}, []
+    factors, shifted = {}, []
     for name, unit, temperature in given:
         assert unit is not None
         change = conversion(unit, temperature=temperature)
         if change.offset:
             shifted.append(name)
         factors[name] = change.factor
-        powers[name] = dimensions(unit)
-        for kind in powers[name]:
-            kinds.setdefault(kind, 1.1 + 0.07 * len(kinds))
     if shifted:
         return [f"「{'、'.join(shifted)}」的零點不是絕對零度，因此沒有檢查算式的單位"]
-    other = {
-        name: math.prod(kinds[kind] ** power for kind, power in one.items())
-        for name, one in powers.items()
-    }
     names = [name for name, _, _ in given]
+    other = dict(zip(names, rescaled(str(unit) for _, unit, _ in given), strict=True))
     before, raw = problem.values(at), problem.raw(at)
     size = float(np.abs(before).max())
 

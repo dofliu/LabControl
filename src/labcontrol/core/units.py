@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
@@ -198,6 +200,21 @@ def combined_unit(*terms: tuple[str, float]) -> str:
 def dimensions(unit: str) -> dict[str, float]:
     """單位的因次與次方，例如 ``N`` 是質量 1、長度 1、時間 -2；角度沒有因次。"""
     return {str(name): float(power) for name, power in _parse(unit).dimensionality.items()}
+
+
+def rescaled(units: Iterable[str]) -> list[float]:
+    """假設每一種因次都改用另一種大小的基本單位，各單位的數值會變成幾倍。
+
+    用來檢查算式的單位：全部的量都換成另一組單位後，正確的算式兩邊的倍數必定相同。
+    """
+    kinds: dict[str, float] = {}
+    result = []
+    for unit in units:
+        powers = dimensions(unit)
+        for kind in powers:
+            kinds.setdefault(kind, 1.1 + 0.07 * len(kinds))
+        result.append(math.prod(kinds[kind] ** power for kind, power in powers.items()))
+    return result
 
 
 def is_si(unit: str) -> bool:

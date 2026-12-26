@@ -189,7 +189,7 @@ def resample(
                 "不在全部變數共同的時段，沒有使用"
             )
     else:
-        time = _even_times(start, stop, step)
+        time = even_times(start, stop, step)
 
     results = []
     for points in series:
@@ -208,7 +208,8 @@ def resample(
     return Resampled(tuple(results), shared, tuple(notes))
 
 
-def _even_times(start: float, stop: float, step: float | None) -> np.ndarray:
+def even_times(start: float, stop: float, step: float | None) -> np.ndarray:
+    """由 ``start`` 開始、間隔 ``step`` 秒，不超過 ``stop`` 的時刻。"""
     number = isinstance(step, (int, float, np.integer, np.floating)) and not isinstance(step, bool)
     if not number or not math.isfinite(step) or step <= 0:  # type: ignore[arg-type,operator]
         raise InterpolationError(f"間隔 {step!r} 不合規定", fix="使用大於 0 的秒數")
