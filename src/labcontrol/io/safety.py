@@ -29,6 +29,7 @@ from labcontrol.io.device import (
     DeviceStateError,
     DeviceTimeoutError,
     Direction,
+    Fallback,
     Reading,
     is_number,
 )
@@ -190,7 +191,8 @@ class SafeOutputs:
                     channel.name,
                 )
         with self._lock:
-            self._device.connect(*inputs, *self._outputs)
+            fallback = Fallback(MappingProxyType(self._safe), self.command_timeout)
+            self._device.connect(*inputs, *self._outputs, fallback=fallback)
             self._confirmed = False
             try:
                 self._device.write(self._safe)

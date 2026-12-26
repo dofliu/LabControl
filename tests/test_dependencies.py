@@ -103,8 +103,12 @@ def test_non_gui_layers_do_not_load_qt_at_runtime():
                 modules.append(".".join(("labcontrol", *parts)).removesuffix(".__init__"))
     code = (
         "import importlib, sys\n"
+        "from labcontrol.core.errors import MissingDependencyError\n"
         f"for name in {modules!r}:\n"
-        "    importlib.import_module(name)\n"
+        "    try:\n"
+        "        importlib.import_module(name)\n"
+        "    except MissingDependencyError:\n"
+        "        assert name in ('labcontrol.io.serial_port',), name\n"
         "loaded = {'PySide6', 'pyqtgraph', 'labcontrol.gui'} & set(sys.modules)\n"
         "assert not loaded, loaded\n"
     )
@@ -140,7 +144,8 @@ def direct_writes(source: str, package: str) -> list[int]:
 
 def test_only_the_safety_layer_writes_to_devices():
     # 其他檔案改為呼叫 SafeOutputs.write 時，逐一確認對象後列在這裡。
-    reviewed = {Path("io/safety.py"), Path("engine/realtime.py")}
+    # serial_port.py 是驅動本身，由 Device.write 呼叫，寫入的是傳輸層。
+    reviewed = {Path("io/safety.py"), Path("io/serial_port.py"), Path("engine/realtime.py")}
     found = {}
     for path in ROOT.rglob("*.py"):
         relative = path.relative_to(ROOT)

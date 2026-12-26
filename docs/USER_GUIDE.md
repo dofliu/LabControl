@@ -713,7 +713,7 @@ labcontrol check tank.lcmodel --show-code
 | 代碼 | 意義 |
 |---|---|
 | 0 | 完成；`check` 沒有發現錯誤（可能有警告） |
-| 1 | `check` 發現錯誤，模型不能模擬；`library` 發現無法使用的檔案 |
+| 1 | `check` 發現錯誤，模型不能模擬；`library` 發現無法使用的檔案；`devices` 有停用的驅動 |
 | 2 | 檔案無法開啟、選項錯誤，或模擬中途停止 |
 | 130 | 以 Ctrl+C 中斷 |
 
@@ -780,9 +780,23 @@ py-modules = ["my_blocks"]
 |---|---|
 | 顯示「沒有安裝圖形介面套件」 | 在專案目錄執行 `pip install -e ".[gui]"` |
 | Linux 顯示「圖形介面套件無法載入」，原因是找不到 `libEGL.so.1` | Ubuntu 執行 `sudo apt install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1` |
-| `labcontrol info` 顯示 `[停用]` | 依該行下方的「修正方式」處理；不需要該外掛時以 `pip uninstall` 移除 |
+| 顯示「pyserial 無法使用」 | 不使用序列埠時可以忽略；要使用時執行 `pip install pyserial` |
+| 更新程式後，`labcontrol info` 沒有列出序列埠驅動 | 在專案目錄重新執行安裝指令，讓新的驅動完成註冊 |
+| `labcontrol info` 顯示其他的 `[停用]` | 依該行下方的「修正方式」處理；不需要該外掛時以 `pip uninstall` 移除 |
 | 將輸出存成檔案後，中文變成 `\u5167` 這類代碼 | 系統編碼不支援中文；先設定環境變數 `PYTHONUTF8=1` 再執行 |
+
+## 序列埠
+
+> 尚未實機驗證。控制板的韌體還沒有完成，因此目前只能列出連接埠，還不能控制任何實際的板子。
+
+需要選用套件 pyserial，在專案目錄執行 `pip install -e ".[gui,serial]"`。沒有安裝時，`labcontrol info` 會說明原因，其他功能不受影響。
+
+`labcontrol devices` 列出電腦的序列埠與說明，不會連線。插拔控制板前後各執行一次，多出來的就是它，例如 Windows 的 `COM3`，或 Linux 的 `/dev/ttyUSB0`、`/dev/ttyACM0`。列出的連接埠不一定是控制板。
+
+- Linux 開啟序列埠須有權限，通常是執行 `sudo usermod -aG dialout $USER` 後重新登入。
+- 同一個連接埠一次只能由一個程式使用，連線前先關閉 Arduino IDE 的序列埠監控。
+- 有些控制板在連線時會重新啟動，因此不要假設連線前的輸出會保持不變。
 
 ## 硬體安全
 
-目前還不能連接任何實際的硬體。[硬體 I/O 模組](blocks/hardware.md)可以在方塊圖使用，但介面與命令列一律使用模擬值；只有 Python 可以接上供開發與測試使用的模擬裝置，並經過[安全管理](ARCHITECTURE.md#安全管理已實作)。這些功能都尚未實機驗證。可以先執行 `python tools/realtime_check.py`，量測自己的電腦依實際時間執行時的週期與抖動；它不會輸出到任何硬體。日後加入時，軟體的緊急停止按鈕**不能取代實體急停開關**；會動作或通電的設備都必須另外裝設可直接切斷動力的實體急停。
+目前還不能連接任何實際的硬體。[硬體 I/O 模組](blocks/hardware.md)可以在方塊圖使用，但介面與命令列一律使用模擬值；只有 Python 可以接上供開發與測試使用的模擬裝置與序列埠驅動，並經過[安全管理](ARCHITECTURE.md#安全管理已實作)。這些功能都尚未實機驗證。可以先執行 `python tools/realtime_check.py`，量測自己的電腦依實際時間執行時的週期與抖動；它不會輸出到任何硬體。日後加入時，軟體的緊急停止按鈕**不能取代實體急停開關**；會動作或通電的設備都必須另外裝設可直接切斷動力的實體急停。

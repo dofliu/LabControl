@@ -46,6 +46,7 @@ def _show_info() -> int:
     if missing:
         return 1  # 載入模組庫需要全部的必要套件
     _show_library()
+    _show_drivers()
     return 0
 
 
@@ -61,6 +62,31 @@ def _show_library() -> None:
             print(f"[模組] 外掛「{source}」：{sources.count(source)} 個")
     for problem in registry.problems:
         print(f"[停用] {problem}")
+
+
+def _show_drivers() -> None:
+    from labcontrol.io.drivers import load_drivers
+
+    registry = load_drivers()
+    for driver in registry:
+        print(visible(f"[驅動] {driver.name}：{driver.device.verification_label()}"))
+    for problem in registry.problems:
+        print(visible(f"[停用] {problem}"))
+
+
+def _show_devices() -> int:
+    from labcontrol.io.drivers import load_drivers
+
+    registry = load_drivers()
+    for driver in registry:
+        targets = driver.targets()
+        print(visible(f"{driver.name}（{driver.device.verification_label()}）：{len(targets)} 個"))
+        for target in targets:
+            detail = f"：{target.description}" if target.description else ""
+            print(visible(f"  {target.address}{detail}"))
+    for problem in registry.problems:
+        print(visible(f"[停用] {problem}"))
+    return 1 if registry.problems else 0
 
 
 def _run_gui(model: str | None) -> int:
@@ -239,6 +265,8 @@ def build_parser() -> argparse.ArgumentParser:
     gui.add_argument("model", metavar="模型檔", nargs="?", help="開啟後直接載入")
     commands.add_parser("info", help="顯示版本、套件安裝情形與外掛狀態")
 
+    commands.add_parser("devices", help="列出可以嘗試連線的位置，例如序列埠；不會連線")
+
     check = commands.add_parser("check", help="檢查模型檔，不執行模擬")
     check.add_argument("model", metavar="模型檔")
     check.add_argument("--show-code", action="store_true", help="顯示自訂程式碼的全文")
@@ -275,6 +303,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         match args.command:
             case "info":
                 return _show_info()
+            case "devices":
+                return _show_devices()
             case "library":
                 return _show_user_library(args.folder)
             case "check":

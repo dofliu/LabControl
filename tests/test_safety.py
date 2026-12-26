@@ -961,3 +961,19 @@ def test_threads_with_random_faults_end_in_the_safe_state():
         assert all(entry == SAFE for entry in device.log[mark:])
         outputs.close()
         assert values(device) == SAFE
+
+
+def test_device_receives_the_safe_values_and_the_command_timeout():
+    seen = []
+
+    class Spy(SimulatedDevice):
+        def _open(self, channels, fallback):
+            seen.append(fallback)
+            super()._open(channels, fallback)
+
+    limits = {"AO0": OutputLimit(0.5, rate=math.inf), "DO0": OutputLimit(True)}
+    with SafeOutputs(Spy(), limits, command_timeout=0.3).connect("AI0"):
+        pass
+    (fallback,) = seen
+    assert dict(fallback.values) == {"AO0": 0.5, "DO0": True}
+    assert fallback.command_timeout == 0.3

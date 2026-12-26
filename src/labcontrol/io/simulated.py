@@ -18,6 +18,7 @@ from labcontrol.io.device import (
     Device,
     DeviceError,
     Direction,
+    Fallback,
     Reading,
     is_number,
 )
@@ -157,7 +158,7 @@ class SimulatedDevice(Device):
 
     # 驅動
 
-    def _open(self, channels: tuple[ChannelSpec, ...]) -> None:
+    def _open(self, channels: tuple[ChannelSpec, ...], fallback: Fallback | None) -> None:
         if not self._plugged:
             raise ConnectionError("找不到裝置")
         self._link = True

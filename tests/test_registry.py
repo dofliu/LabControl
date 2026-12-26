@@ -214,7 +214,7 @@ def test_program_starts_and_reports_disabled_plugins(install):
     )
     assert result.returncode == 0, result.stderr
     assert "外掛「lcp_good：main」：1 個" in result.stdout
-    disabled = [line for line in result.stdout.splitlines() if line.startswith("[停用]")]
+    disabled = [line for line in result.stdout.splitlines() if line.startswith("[停用] 外掛「lcp_")]
     assert len(disabled) == 3
     assert "RuntimeError：壞掉了" in disabled[0]
     assert "缺少 Python 套件「lcp_absent」" in disabled[1]

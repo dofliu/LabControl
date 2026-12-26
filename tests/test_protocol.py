@@ -758,7 +758,7 @@ class Board(Device):
         self.client = Client(Loopback(firmware, sleep=clock.sleep), clock=clock, timeout=0.1)
         self.safe = safe
 
-    def _open(self, channels):
+    def _open(self, channels, fallback):
         self.client.open()
         self.client.setup(0.2, {INDEX[c.name]: self.safe.get(c.name, 0) for c in channels})
 

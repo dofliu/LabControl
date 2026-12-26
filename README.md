@@ -29,7 +29,7 @@ python -m venv .venv
 pip install -e ".[gui]"
 ```
 
-不需要圖形介面時改用 `pip install -e .`。
+不需要圖形介面時改用 `pip install -e .`。序列埠驅動另外需要 pyserial，以 `pip install -e ".[gui,serial]"` 安裝；沒有安裝時其他功能不受影響。以 `git pull` 更新後，再執行一次安裝指令。
 
 ## 使用
 
@@ -39,6 +39,7 @@ labcontrol gui 模型檔      # 開啟圖形介面並載入模型檔
 labcontrol info     # 顯示版本、套件安裝情形與外掛狀態
 labcontrol check 模型檔    # 檢查模型檔
 labcontrol run 模型檔      # 執行模型檔，輸出 CSV
+labcontrol devices  # 列出序列埠，不會連線
 labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用的子系統）
 ```
 

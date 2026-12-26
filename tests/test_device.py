@@ -22,6 +22,7 @@ from labcontrol.io.device import (
     DeviceStateError,
     DeviceTimeoutError,
     Direction,
+    Fallback,
     Reading,
     Verification,
 )
@@ -490,7 +491,7 @@ class Scripted(Device):
         self.results = list(results)
         self.closed = 0
 
-    def _open(self, channels):
+    def _open(self, channels, fallback):
         pass
 
     def _read(self, channels):
@@ -572,7 +573,7 @@ def test_drivers_get_each_channel_once_and_no_empty_writes():
 
 def test_half_open_connection_is_cleaned_up():
     class Broken(Scripted):
-        def _open(self, channels):
+        def _open(self, channels, fallback):
             raise ValueError("缺陷")
 
     device = Broken()
@@ -594,13 +595,13 @@ def test_bad_devices():
 
 
 def test_drivers_are_unverified_unless_recorded():
-    assert SimulatedDevice().verification_label == "模擬裝置"
-    assert Scripted().verification_label == "尚未實機驗證"
+    assert SimulatedDevice().verification_label() == "模擬裝置"
+    assert Scripted().verification_label() == "尚未實機驗證"
 
     class Checked(Scripted):
         verification = Verification(date(2027, 1, 2), "型號", "人員")
 
-    assert Checked().verification_label == "已實機驗證（2027-01-02，型號，人員）"
+    assert Checked().verification_label() == "已實機驗證（2027-01-02，型號，人員）"
 
 
 def test_threads_take_turns():
@@ -624,3 +625,15 @@ def test_threads_take_turns():
     for thread in threads:
         thread.join()
     assert not device.overlapped
+
+
+@pytest.mark.parametrize(
+    ("values", "reason"), [({}, "沒有安全值"), ({"AO0": 6.0}, "超出範圍"), ({"AO0": True}, "需要一個數值")]
+)
+def test_unusable_fallback_is_rejected_before_connecting(values, reason):
+    device = SimulatedDevice()
+    with pytest.raises(ChannelError, match=reason) as caught:
+        device.connect("AI0", "AO0", fallback=Fallback(values, 0.5))
+    assert caught.value.channel == "AO0"
+    assert device.state is DeviceState.CLOSED
+    device.connect("AI0", "AO0", fallback=Fallback({"AO0": 1.0}, 0.5)).close()

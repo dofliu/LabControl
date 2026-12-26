@@ -216,6 +216,18 @@ class Verification:
     tester: str
 
 
+@dataclass(frozen=True)
+class Fallback:
+    """電腦停止控制時，裝置應該自行回到的狀態；由安全管理提供。
+
+    ``values`` 是選用的每個輸出通道的安全值。``command_timeout`` 是電腦端兩次命令之間最長的秒數，
+    裝置的看門狗須比它長，讓電腦先處理。
+    """
+
+    values: Mapping[str, float | bool]
+    command_timeout: float
+
+
 class Device(ABC):
     """一個裝置。驅動實作 ``_open``、``_read``、``_write`` 與 ``_close``。
 
@@ -223,8 +235,11 @@ class Device(ABC):
 
     - ``_open`` 不可改變輸出；失敗時基底類別會呼叫 ``_close``，因此 ``_close`` 必須能處理
       只完成一半的連線。
-    - 等待不可超過 ``self.timeout`` 秒。逾時丟出 ``TimeoutError``，連線中斷丟出其他
-      ``OSError``，由基底類別換成有說明的錯誤；也可以直接丟出 ``DeviceError``。
+    - ``fallback`` 是 None 代表沒有經過安全管理。會驅動實際硬體的驅動，此時必須拒絕選用輸出；
+      裝置有看門狗時，須以 ``fallback`` 設定。
+    - 讀寫的等待不可超過 ``self.timeout`` 秒；連線可以較久，例如等待控制板開機。
+      逾時丟出 ``TimeoutError``，連線中斷丟出其他 ``OSError``，由基底類別換成有說明的錯誤；
+      也可以直接丟出 ``DeviceError``。
     - 其他例外視為驅動的缺陷，原樣丟出，並把狀態改為連線中斷，因為無法確定裝置的情形。
 
     同一時間只有一個執行緒能使用裝置，另一個執行緒最多等待進行中的動作完成。
@@ -256,7 +271,7 @@ class Device(ABC):
     # 驅動實作的方法
 
     @abstractmethod
-    def _open(self, channels: tuple[ChannelSpec, ...]) -> None:
+    def _open(self, channels: tuple[ChannelSpec, ...], fallback: Fallback | None) -> None:
         """建立連線並設定選用的通道。"""
 
     @abstractmethod
@@ -282,18 +297,18 @@ class Device(ABC):
         """目前連線所選用的通道。"""
         return tuple(self._selected.values())
 
-    @property
-    def verification_label(self) -> str:
+    @classmethod
+    def verification_label(cls) -> str:
         """介面與文件標示的驗證情形。"""
-        if self.simulated:
+        if cls.simulated:
             return "模擬裝置"
-        if self.verification is None:
+        if cls.verification is None:
             return "尚未實機驗證"
-        v = self.verification
+        v = cls.verification
         return f"已實機驗證（{v.day.isoformat()}，{v.model}，{v.tester}）"
 
-    def connect(self, *names: str) -> Self:
-        """連線並選用這些通道；沒有選用的通道不能讀寫。"""
+    def connect(self, *names: str, fallback: Fallback | None = None) -> Self:
+        """連線並選用這些通道；沒有選用的通道不能讀寫。``fallback`` 由安全管理填入。"""
         with self._lock:
             if self._state is not DeviceState.CLOSED:
                 lost = self._state is DeviceState.LOST
@@ -304,8 +319,10 @@ class Device(ABC):
                 )
             chosen = {name: self._find(name, self._available) for name in names}
             self._check_pins(chosen.values())
+            if fallback is not None:
+                self._check_fallback(chosen.values(), fallback)
             try:
-                self._run(lambda: self._open(tuple(chosen.values())), "連線")
+                self._run(lambda: self._open(tuple(chosen.values()), fallback), "連線")
             except BaseException:
                 # 連線失敗的原因比清理時的錯誤重要。
                 with contextlib.suppress(Exception):
@@ -462,6 +479,20 @@ class Device(ABC):
                     f"和通道「{other.name}」使用同一支腳位「{channel.pin}」",
                     "只選用其中一個，或改接其他腳位",
                     channel=channel.name,
+                )
+
+    def _check_fallback(self, channels: Iterable[ChannelSpec], fallback: Fallback) -> None:
+        for channel in channels:
+            if channel.direction is not Direction.OUTPUT:
+                continue
+            if channel.name not in fallback.values:
+                raise self._error(
+                    ChannelError, "沒有安全值", "在 Fallback 填入安全值", channel=channel.name
+                )
+            problem = channel.problem(fallback.values[channel.name])
+            if problem is not None:
+                raise self._error(
+                    ChannelError, f"的安全值不合規定：{problem[0]}", problem[1], channel.name
                 )
 
     def _checked(self, reading: Reading, channels: tuple[ChannelSpec, ...]) -> Reading:
