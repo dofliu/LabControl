@@ -27,6 +27,7 @@ from labcontrol.engine.compiler import Plan, Step, compile_model
 from labcontrol.engine.pacing import Spread
 from labcontrol.engine.realtime import RealTime
 from labcontrol.io.device import Device, DeviceStateError, DeviceTimeoutError
+from labcontrol.io.protocol import ControllerInfo
 
 RETRIES = 2
 """一步逾時後最多重送幾次。控制板以步數分辨重送，不會重算，因此不影響結果。"""
@@ -77,17 +78,9 @@ class BoardController(Block):
 
     def _check_program(self) -> None:
         """先說明不相符的原因；識別碼相同時，輸入與輸出的個數也相同。"""
-        info = self.device.controller()
-        fix = "由目前的模型重新產生控制器程式，和韌體一起燒錄後再執行"
-        if info is None:
-            raise LabControlError("控制板上沒有控制器程式", fix=fix, block=self.name)
-        if info.id != self.code.id:
-            raise LabControlError(
-                f"控制板上是另一個控制器（識別碼 {info.id:08x}，模型是 {self.code.id:08x}）；"
-                "修改模型的參數後也會不同",
-                fix=fix,
-                block=self.name,
-            )
+        problem = program_problem(self.code, self.device.controller())
+        if problem is not None:
+            raise problem
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         number = round(t / float(self.code.period))
@@ -113,6 +106,21 @@ class BoardController(Block):
                     raise
                 self.retries += 1
         raise AssertionError
+
+
+def program_problem(code: ControllerCode, info: ControllerInfo | None) -> LabControlError | None:
+    """控制板上的程式 ``info`` 和模型產生的 ``code`` 不相符時的原因；相符時是 None。"""
+    fix = "由目前的模型重新產生控制器程式，和韌體一起燒錄後再執行"
+    if info is None:
+        return LabControlError("控制板上沒有控制器程式", fix=fix, block=code.name)
+    if info.id != code.id:
+        return LabControlError(
+            f"控制板上是另一個控制器（識別碼 {info.id:08x}，模型是 {code.id:08x}）；"
+            "修改模型的參數後也會不同",
+            fix=fix,
+            block=code.name,
+        )
+    return None
 
 
 def _shaped(results: tuple[float, ...], port: ControllerPort) -> Any:
@@ -207,6 +215,7 @@ def _replaced(plan: Plan, remote: Step) -> Plan:
             for step in steps
         ),
         tuple(plan.signals[i] for i in kept),
+        remote.block_id,
     )
 
 

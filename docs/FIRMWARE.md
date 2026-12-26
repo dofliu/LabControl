@@ -45,7 +45,7 @@ pio run -e uno -t upload    # 或 nano、esp32
 
 ## 加入控制器程式
 
-1. 以 [`labcontrol controller`](USER_GUIDE.md#產生控制器程式) 產生 `controller.cpp`，放進 `firmware/labcontrol/`。
+1. 以 [`labcontrol controller`](USER_GUIDE.md#產生控制器程式)，或圖形介面的[「儲存控制器程式…」](USER_GUIDE.md#由控制板計算控制器)產生 `controller.cpp`，放進 `firmware/labcontrol/`。
 2. 重新編譯與燒錄。不需要修改其他檔案；沒有 `controller.cpp` 時使用 `no_controller.cpp`，韌體的其他功能不變。
 3. 換成別的控制器時覆寫 `controller.cpp`，不再使用時刪除它，兩者都要重新燒錄。
 

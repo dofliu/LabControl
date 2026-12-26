@@ -28,11 +28,14 @@ class Adjustment:
 
 
 def adjustments(execution: Execution, model: Model) -> tuple[Adjustment, ...]:
-    """``execution`` 中和 ``model`` 不同的參數，包含還沒有套用的調整。"""
+    """``execution`` 中和 ``model`` 不同的參數，包含還沒有套用的調整。
+
+    由控制板計算的模組不能調整，因此不列入。
+    """
     found = []
     for path, name, node in model.walk():
         tunable = [spec for spec in node.block.spec.params if spec.tunable]
-        if not tunable:
+        if not tunable or execution.simulation.plan.is_external(path):
             continue
         current = execution.params(path)
         for spec in tunable:

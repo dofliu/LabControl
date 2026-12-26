@@ -35,10 +35,12 @@ _PATIENCE = 10  # 剛送出的安全值還沒確認時，過了這麼多次更�
 _UNSURE_FIX = "先切斷設備的動力，再檢查接線與電源"
 _UNSURE = f"無法確認裝置已收到安全值，實際的輸出不明\n修正方式：{_UNSURE_FIX}"
 # 底色都夠深，可以使用白字；意義另外以文字表示，不只靠顏色。
-_GRAY, _BLUE, _ORANGE, _RED = "#616161", "#1565c0", "#b53d00", "#b71c1c"
+_GRAY, BLUE, _ORANGE, _RED = "#616161", "#1565c0", "#b53d00", "#b71c1c"
 
 
-class _Badge(QLabel):
+class Badge(QLabel):
+    """有底色的狀態文字。"""
+
     def __init__(self) -> None:
         super().__init__()
         self.setTextFormat(Qt.TextFormat.PlainText)
@@ -116,9 +118,10 @@ class DeviceBar(QWidget):
         self._waited = 0  # 等待裝置確認安全值時，已更新的次數
         self._error: Exception | None = None  # 最近一次動作失敗的原因，下一個動作開始時清除
         self._active = self._ready = False
+        self._blocked = ""  # 不能連接裝置的原因
         self._floating: _FloatingStop | None = None
 
-        self.mode, self.output = _Badge(), _Badge()
+        self.mode, self.output = Badge(), Badge()
         self.detail = Text()
         self.detail.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.link_button, self.output_button = QPushButton(), QPushButton()
@@ -285,10 +288,13 @@ class DeviceBar(QWidget):
 
     # --- 更新畫面 ---
 
-    def set_running(self, active: bool, ready: bool) -> None:
-        """``active`` 是正在執行；``ready`` 是模型沒有錯誤，可以設定裝置。"""
-        if (active, ready) != (self._active, self._ready):
-            self._active, self._ready = active, ready
+    def set_running(self, active: bool, ready: bool, blocked: str = "") -> None:
+        """``active`` 是正在執行；``ready`` 是模型沒有錯誤，可以設定裝置。
+
+        ``blocked`` 是另有原因不能連接裝置時的說明。
+        """
+        if (active, ready, blocked) != (self._active, self._ready, self._blocked):
+            self._active, self._ready, self._blocked = active, ready, blocked
             self._show()
 
     def refresh(self) -> None:
@@ -344,7 +350,7 @@ class DeviceBar(QWidget):
             self.mode.setToolTip("硬體 I/O 模組使用模型中的模擬值，不使用裝置")
         else:
             text = "模擬裝置" if status.simulated else f"實機（{status.verification}）"
-            self.mode.show_text(text, _BLUE if status.simulated else _ORANGE)
+            self.mode.show_text(text, BLUE if status.simulated else _ORANGE)
             tip = "不會輸出到任何硬體" if status.simulated else "會輸出到實際的硬體"
             name = visible(status.device).replace("&", "&amp;").replace("<", "&lt;")
             self.mode.setToolTip(f"{name}：{tip}")
@@ -361,7 +367,9 @@ class DeviceBar(QWidget):
             )
         self.link_button.setText("連接裝置…" if status is None else "中斷連線")
         self.link_button.setEnabled(
-            not self._active and (self._ready if status is None else not self._changing)
+            not self._active and (
+                self._ready and not self._blocked if status is None else not self._changing
+            )
         )
         self.link_button.setToolTip(self._link_hint(status))
         self.output_button.setVisible(status is not None)
@@ -380,6 +388,8 @@ class DeviceBar(QWidget):
             return "先停止執行"
         if status is not None:
             return "送出安全值後關閉連線，之後以模擬值執行"
+        if self._blocked:
+            return self._blocked
         return "選擇通道與輸出的限制" if self._ready else "先開啟模型，並修正模型的錯誤"
 
     def _show_detail(self, status: ConnectionStatus | None) -> None:

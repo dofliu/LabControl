@@ -227,7 +227,7 @@ class ItemDialog(QDialog):
 
     def _suitable_type(self, block_id: str, port: str | None) -> str:
         """指定輸出時用來顯示它；否則先看模組有沒有可以調整的參數，沒有時顯示第一個輸出。"""
-        block = self._execution.simulation.block(block_id)
+        block = self._model.find(block_id).block
         if port is None:
             for spec in block.spec.params:
                 if spec.tunable:
@@ -294,14 +294,19 @@ class ItemDialog(QDialog):
         for path, name, node in self._model.walk():
             if is_structure(node.block):  # 展開後不存在，沒有參數與訊號可用
                 continue
-            block = self._execution.simulation.block(path)
+            plan = self._execution.simulation.plan
             if self._is_control:
+                if plan.is_external(path):  # 參數在控制板上，不能調整
+                    continue
+                block = self._execution.simulation.block(path)
                 found = [(p.label, p.name) for p in block.spec.params if self._accepts(p)]
             else:
+                present = {signal.ref for signal in plan.signals}
                 found = [
                     (port.label, port.name)
-                    for port in block.output_ports
-                    if port.kind is not SignalKind.ENUM or self._class.accepts_text
+                    for port in node.block.output_ports
+                    if (path, port.name) in present
+                    and (port.kind is not SignalKind.ENUM or self._class.accepts_text)
                 ]
             if found:
                 targets[path] = (name, found)

@@ -15,7 +15,7 @@ import numpy as np
 from labcontrol.blocks.hardware import HardwareBlock
 from labcontrol.core.block import Block, InitContext
 from labcontrol.core.errors import LabControlError
-from labcontrol.core.hierarchy import expand
+from labcontrol.core.hierarchy import SEPARATOR, expand
 from labcontrol.core.model import Connection, Model, PortRef, Problem, Severity
 from labcontrol.core.signals import Shape
 from labcontrol.core.spec import PortSpec, SampleTime
@@ -50,13 +50,14 @@ class CompileError(LabControlError):
 class Signal:
     """一個輸出埠的訊號。引擎以它在 ``Plan.signals`` 的位置存取數值。
 
-    ``label`` 是來源模組的名稱，有多個輸出時再加上埠的名稱；由控制板計算的訊號，來源模組不在
-    ``Plan.steps`` 中，因此名稱記在這裡。
+    ``block_name`` 是來源模組的名稱；``label`` 在有多個輸出時再加上埠的名稱。由控制板計算的訊號，
+    來源模組不在 ``Plan.steps`` 中，因此名稱記在這裡。
     """
 
     ref: PortRef
     port: PortSpec
     shape: Shape
+    block_name: str
     label: str
 
 
@@ -83,10 +84,24 @@ class Step:
 
 @dataclass(frozen=True)
 class Plan:
-    """依 ``steps`` 的順序計算輸出，每個直接饋通的輸入都已先算好。"""
+    """依 ``steps`` 的順序計算輸出，每個直接饋通的輸入都已先算好。
+
+    ``external`` 是由外部（例如控制板）計算的子系統的路徑，沒有時是 None。它內層的模組不在
+    ``steps`` 中，因此沒有參數可以調整；內層的訊號只有接到子系統外的才在 ``signals`` 中。
+    """
 
     steps: tuple[Step, ...]
     signals: tuple[Signal, ...]
+    external: str | None = None
+
+    def is_external(self, block_id: str) -> bool:
+        """這個模組是否由外部計算。"""
+        return self.external is not None and block_id.startswith(self.external + SEPARATOR)
+
+    @property
+    def sample_times(self) -> dict[PortRef, SampleTime]:
+        """各訊號的取樣時間；由外部計算的，是交換資料的時間。"""
+        return {self.signals[i].ref: step.sample_time for step in self.steps for i in step.outputs}
 
 
 def _label(block: Block, port: PortSpec) -> str:
@@ -113,7 +128,9 @@ def compile_model(model: Model) -> Plan:
     times = _resolve_sample_times(blocks, links)
 
     signals = tuple(
-        Signal(ref, port, checked.shapes[ref], _label(blocks[block_id], port))
+        Signal(
+            ref, port, checked.shapes[ref], blocks[block_id].name, _label(blocks[block_id], port)
+        )
         for block_id in blocks
         for port in blocks[block_id].output_ports
         for ref in [PortRef(block_id, port.name)]

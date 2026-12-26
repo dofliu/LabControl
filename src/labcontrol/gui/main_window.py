@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from labcontrol import __version__
 from labcontrol.apps.adjustments import Adjustment, relocated, unchanged
+from labcontrol.apps.board import examine_lockstep, prepare_lockstep
 from labcontrol.apps.checking import (
     Notice,
     blocks_named,
@@ -40,7 +41,8 @@ from labcontrol.apps.checking import (
     prepare,
 )
 from labcontrol.apps.hardware import needs
-from labcontrol.apps.levels import Moves, reversed_moves
+from labcontrol.apps.levels import Moves, relocate, reversed_moves
+from labcontrol.apps.lockstep import program_problem
 from labcontrol.apps.panelfile import SUFFIX as PANEL_SUFFIX
 from labcontrol.apps.panelfile import (
     PanelFile,
@@ -71,10 +73,12 @@ from labcontrol.core.modelfile import (
 )
 from labcontrol.engine.execution import Execution, RunState, RunStatus
 from labcontrol.engine.pacing import CycleStats
+from labcontrol.gui.board_bar import BoardBar
+from labcontrol.gui.board_dialog import BoardDialog
 from labcontrol.gui.code_dialog import CodeDialog
 from labcontrol.gui.device_bar import DeviceBar
 from labcontrol.gui.device_dialog import DeviceDialog, Setup
-from labcontrol.gui.diagram_view import DiagramView
+from labcontrol.gui.diagram_view import EXTERNAL, DiagramView
 from labcontrol.gui.message_panel import MessagePanel
 from labcontrol.gui.panel_view import PanelView
 from labcontrol.gui.signal_table import SignalTable
@@ -117,10 +121,13 @@ class MainWindow(QMainWindow):
         self._model_modified = False
         self._opened: ModelFile | None = None
         self._execution: Execution | None = None
-        self._linked = None  # ``_execution`` 使用的連線；None 表示使用模擬值
+        # ``_execution`` 使用的裝置或控制板；None 表示使用模擬值，全部由電腦計算
+        self._linked = None
+        self._board_link = None  # 上次更新畫面時可以使用的控制板
         self._device_setup: Setup | None = None  # 上次填寫的裝置設定，不存檔
-        self._device_problem: tuple[Notice, ...] = ()  # 已連線，但模型不能用它執行的原因
-        self._speed_before: int | None = None  # 連接裝置前選擇的倍速
+        # 裝置或控制板已連線，但模型不能用它執行的原因
+        self._device_problem: tuple[Notice, ...] = ()
+        self._speed_before: int | None = None  # 固定倍速之前的選擇
         self._notices: tuple[Notice, ...] = ()
         self._file_notices: tuple[Notice, ...] = ()  # 開啟檔案時的說明，編輯模型後仍保留
         # 編輯模型前調整的參數，準備好模擬時套用
@@ -134,6 +141,7 @@ class MainWindow(QMainWindow):
         self._moves: list[Moves] = []  # 模型存檔後改變的路徑；放棄改變時，面板的綁定須改回來
         self._block_names: dict[str, str] = {}  # 面板綁定的模組，存檔或加入時的名稱
         self._breakpoint_notices: tuple[Notice, ...] = ()  # 沒有作用的斷點
+        self._unused_notices: tuple[Notice, ...] = ()  # 控制板沒有使用的調整
         self._hit_notices: tuple[Notice, ...] = ()  # 目前觸發的斷點
         self._outcome: tuple[Notice, ...] = ()  # 上次執行的結果，下次執行或編輯後清除
         self._hit_at: tuple = ()  # 上面的內容是哪些斷點、在哪一個時刻
@@ -198,6 +206,7 @@ class MainWindow(QMainWindow):
         self.settings_action = action("模擬設定…", "Ctrl+E", self.diagram.edit_simulation)
         self.settings_action.setIconText("模擬設定")
         self.settings_action.setToolTip("修改求解器、步長、結束時間與容許誤差（Ctrl+E）")
+        self.board_action = action("由控制板計算控制器…", None, self._set_up_board)
         self.store_action = action("存入模組庫…", None, self.diagram.canvas.request_store)
         self.store_action.setToolTip("把選取的子系統存成檔案，在其他模型重複使用")
         self.update_action = action("更新使用者模組…", None, self._update_modules)
@@ -219,7 +228,7 @@ class MainWindow(QMainWindow):
         simulation = self.menuBar().addMenu("模擬")
         simulation.addActions(controls)
         simulation.addSeparator()
-        simulation.addAction(self.settings_action)
+        simulation.addActions([self.settings_action, self.board_action])
         simulation.addSeparator()
         simulation.addActions([self.next_action, self.previous_action])
         simulation.addSeparator()
@@ -318,11 +327,14 @@ class MainWindow(QMainWindow):
         self.device_bar = DeviceBar()
         self.device_bar.setup_requested.connect(self._set_up_device)
         self.device_bar.changed.connect(self._device_changed)
+        self.board_bar = BoardBar()
+        self.board_bar.changed.connect(self._board_changed)
         whole = QWidget()
         outer = QVBoxLayout(whole)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         outer.addWidget(self.device_bar)  # 沒有開啟模型時也看得到緊急停止
+        outer.addWidget(self.board_bar)
         outer.addWidget(self.pages, 1)
         self.setCentralWidget(whole)
 
@@ -406,6 +418,8 @@ class MainWindow(QMainWindow):
     def _use(self, path: Path | None, opened: ModelFile, digest: str | None = None) -> None:
         """換成另一個模型。裝置的設定屬於原本的模型，因此中斷連線。"""
         self.device_bar.release()
+        self.board_bar.release()
+        self.board_bar.choice = replace(self.board_bar.choice, path="")
         self._device_setup = None
         self._path, self._opened, self._digest = path, opened, digest
         self._moves = []
@@ -441,6 +455,8 @@ class MainWindow(QMainWindow):
         model = self._opened.model
         self._moves.append(moves)
         self._relocate_panel(model, moves)
+        board = self.board_bar
+        board.choice = replace(board.choice, path=relocate(board.choice.path, moves))
         items = [item for found in self._adjusted.values() for item in found.values()]
         self._adjusted = {}
         for item in items:
@@ -486,6 +502,9 @@ class MainWindow(QMainWindow):
         """以方塊圖中選取的模組加入面板的元件。"""
         if self._execution is None:
             self.diagram.canvas.tell(self._panel_hint(False))
+            return
+        if port is None and self._execution.simulation.plan.is_external(block_id):
+            self.diagram.canvas.tell(EXTERNAL)
             return
         self.tabs.setCurrentWidget(self.panel)
         self.panel.add_for((block_id, port))
@@ -1000,13 +1019,23 @@ class MainWindow(QMainWindow):
     @property
     def _may_run(self) -> bool:
         """模型沒有錯誤；連接裝置時，還須確實能使用裝置，不可改用模擬值執行。"""
-        bar = self.device_bar
-        return self._runnable and (bar.idle or bar.connected and not self._device_problem)
+        idle = self.device_bar.idle and self.board_bar.idle
+        return self._runnable and (idle or self._link is not None)
+
+    @property
+    def _link(self):
+        """執行時要使用的裝置或控制板；沒有，或模型不能使用它時是 None。"""
+        if self._device_problem:
+            return None
+        if self.board_bar.connected:
+            return self.board_bar.link
+        return self.device_bar.connection if self.device_bar.connected else None
 
     def _show_model(self) -> None:
         self._check_device()
         self._hold = self._stopping = False
         self._breakpoint_notices = self._hit_notices = self._outcome = ()
+        self._unused_notices = ()
         self._hit_at = ()
         if self._opened is not None:
             self._decimals = _decimals(self._opened.settings.step)
@@ -1036,6 +1065,7 @@ class MainWindow(QMainWindow):
         found = [
             *self._hit_notices,
             *self.device_bar.notices(),
+            *self.board_bar.notices(),
             *self._device_problem,
             *self._recovery_problem,
             *self._recovered,
@@ -1045,13 +1075,16 @@ class MainWindow(QMainWindow):
             *self._library_notices,
             *self._panel_notices,
             *self._breakpoint_notices,
+            *self._unused_notices,
             *self._outcome,
         ]
         if self._opened is not None and (codes := self._opened.model.pending_code):
             text = "含有自訂程式碼；執行前會先顯示全文，同意後才會執行"
             found.append(Notice(Severity.HINT, text, tuple(codes)))
         reason = "" if self._runnable else "模型有錯誤，修正後才能執行"
-        if self._runnable and self._device_problem:
+        if self._runnable and self._device_problem and not self.board_bar.idle:
+            reason = "模型不能使用控制板，修正或改回由電腦計算後才能執行"
+        elif self._runnable and self._device_problem:
             reason = "模型不能使用裝置，修正或中斷連線後才能執行"
         self.messages.show_notices(found, reason)
 
@@ -1078,7 +1111,16 @@ class MainWindow(QMainWindow):
 
     def _device_changed(self) -> None:
         """連線改變時，重新檢查模型能否使用裝置，並固定倍速。"""
-        idle = self.device_bar.idle
+        self._fix_speed()
+        if not self._active:
+            self._check_device()
+        self._show_messages()
+        self._refresh()
+
+    def _fix_speed(self) -> None:
+        """依實際時間執行時，倍速固定為 1。"""
+        board = self.board_bar
+        idle = self.device_bar.idle and (board.idle or not board.choice.realtime)
         if idle and self._speed_before is not None:
             index, self._speed_before = self._speed_before, None
             self.speed_box.setCurrentIndex(index)
@@ -1089,18 +1131,54 @@ class MainWindow(QMainWindow):
         self.speed_box.setToolTip(
             "1 倍與實際時間相同；不影響計算結果"
             if idle
-            else "使用裝置時依實際時間執行，固定為 1 倍；中斷連線後恢復原本的倍速"
+            else "依實際時間執行，固定為 1 倍；中斷連線後恢復原本的倍速"
         )
-        if not self._active:
-            self._check_device()
+
+    def _set_up_board(self) -> None:
+        """選擇由控制板計算的子系統後連接。"""
+        if not self.board_action.isEnabled():
+            return
+        folder = None if self._path is None else self._path.parent
+        dialog = BoardDialog(
+            self._opened.model, self._opened.settings, self.board_bar.choice, self, folder=folder
+        )
+        accepted = dialog.exec() == BoardDialog.DialogCode.Accepted
+        choice, link = dialog.choice, dialog.link
+        dialog.deleteLater()
+        if accepted:
+            self.board_bar.use(link, choice)
+        else:
+            self.board_bar.choice = choice
+
+    def _board_changed(self) -> None:
+        """連上或結束時，模型改由控制板或電腦計算，因此重新準備模擬。
+
+        執行中或執行後連線中斷時，保留結果與原因。
+        """
+        self._fix_speed()
+        board = self.board_bar
+        link = board.link if board.connected else None
+        if link is not self._board_link and not self._active and (link is not None or board.idle):
+            self._board_link = link
+            self._keep_adjusted()
+            self._execution = None
+            self._show_model()
+            self._prepare_early()
+            return
         self._show_messages()
         self._refresh()
 
     def _check_device(self) -> None:
         """已連線時，在執行前就指出模型不能使用裝置的原因。"""
         self._device_problem = ()
+        self.board_bar.mismatched = False
         model = None if self._opened is None else self._opened.model
-        if model is None or not self.device_bar.connected or not self._runnable:
+        if model is None or not self._runnable:
+            return
+        if self.board_bar.connected:
+            self._check_board(model)
+            return
+        if not self.device_bar.connected:
             return
         if model.pending_code:
             return  # 同意之後才能建立模擬，執行時再檢查
@@ -1110,6 +1188,24 @@ class MainWindow(QMainWindow):
         except LabControlError as error:
             found = describe_error(model, error)
             self._device_problem = (replace(found, text=f"不能使用裝置執行：{found.text}"),)
+
+    def _check_board(self, model: Model) -> None:
+        """控制板上的程式和目前的模型是否相符；不通訊，因此每次編輯後都檢查。"""
+        board = self.board_bar
+        try:
+            code = examine_lockstep(
+                model,
+                self._opened.settings,
+                board.choice.path,
+                realtime=board.choice.realtime,
+            ).code
+            problem = program_problem(code, board.link.info)
+        except LabControlError as error:
+            problem = error
+        if problem is not None:
+            found = describe_error(model, problem)
+            self._device_problem = (replace(found, text=f"不能使用控制板執行：{found.text}"),)
+            board.mismatched = True
 
     # --- 執行控制 ---
 
@@ -1149,12 +1245,12 @@ class MainWindow(QMainWindow):
     def _start(self, *, paused: bool) -> None:
         if not self._may_run or not self._approved():
             return
-        if self._linked is not self.device_bar.connection:  # 上次準備後，改成使用或不使用裝置
+        if self._linked is not self._link:  # 上次準備後，改成使用或不使用裝置
             self._keep_adjusted()
             self._execution = None
         if self._execution is None:
             self._prepare()
-        if self._execution is None or self._linked is not self.device_bar.connection:
+        if self._execution is None or not self._may_run or self._linked is not self._link:
             return  # 詢問期間連線中斷時，不可改用模擬值執行
         self._hold, self._stopping, self._hit_notices = paused, False, ()
         self._outcome = ()
@@ -1168,26 +1264,42 @@ class MainWindow(QMainWindow):
         """建立模擬並列出訊號；失敗時顯示原因。"""
         settings = self._opened.settings
         try:
-            simulation = prepare(self._opened.model, settings)
-            bar = self.device_bar
             # 模型不能使用裝置時，仍準備模擬供檢視與調整參數；``_may_run`` 不允許執行。
-            linked = bar.connection if bar.connected and not self._device_problem else None
-            realtime = None if linked is None else linked.realtime(simulation.plan)
+            linked, board, realtime = self._link, self.board_bar, None
+            board.lockstep = None
+            if linked is not None and linked is board.link:
+                choice = board.choice
+                lockstep, simulation = prepare_lockstep(
+                    self._opened.model, settings, choice.path, realtime=choice.realtime
+                )
+                lockstep.controller.device = linked.device
+                realtime = lockstep.realtime() if choice.realtime else None
+                board.lockstep = lockstep
+            else:
+                simulation = prepare(self._opened.model, settings)
+                if linked is not None:
+                    realtime = linked.realtime(simulation.plan)
             self._execution = Execution(simulation, self._stop_time, realtime=realtime)
             self._linked = linked
         except LabControlError as error:
             self._show_error("無法執行", error)
             return
         present = {path for path, _, _ in self._opened.model.walk()}
-        for block_id in present & self._adjusted.keys():
+        plan, self._unused_notices = simulation.plan, ()
+        for block_id in sorted(present & self._adjusted.keys()):
+            if plan.is_external(block_id):  # 保留到改回由電腦計算時
+                self._unused_notices += tuple(map(_unused, self._adjusted[block_id].values()))
+                continue
             items = self._adjusted.pop(block_id).values()
             try:
                 self._execution.tune(block_id, {item.spec.name: item.current for item in items})
             except LabControlError:  # 和修改後的其他參數互相衝突，例如調整的下限高於新的上限
                 self._notices += tuple(map(_dropped, items))
                 self._show_messages()
-        self.table.set_plan(simulation.plan)
-        self.diagram.set_plan(simulation.plan)
+        if self._unused_notices:
+            self._show_messages()
+        self.table.set_plan(plan)
+        self.diagram.set_plan(plan)
         self.waveform.set_simulation(simulation)
         self.panel.set_execution(self._execution, self._opened.model)
         self._apply_breakpoints()
@@ -1246,7 +1358,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _change_speed(self) -> None:
-        if self._execution is not None and self._linked is None:
+        if self._execution is not None and self._execution.status.timing is None:
             self._execution.set_speed(self.speed_box.currentData())
 
     @property
@@ -1275,7 +1387,13 @@ class MainWindow(QMainWindow):
         self.diagram.set_editable(not active)
         self.clear_breakpoints_action.setEnabled(bool(self.diagram.canvas.diagram.breakpoints))
         self._show_library_actions()
-        self.device_bar.set_running(active, self._runnable)
+        board = self.board_bar
+        blocked = "" if board.idle else "控制器由控制板計算時不能使用裝置，先改回由電腦計算"
+        self.device_bar.set_running(active, self._runnable, blocked)
+        board.set_running(active)
+        self.board_action.setEnabled(
+            not active and self._runnable and board.idle and self.device_bar.idle
+        )
         self.run_action.setEnabled(halted if active else self._may_run)
         self.run_action.setText("繼續" if active else "執行")
         self.pause_action.setEnabled(active and not self._hold and not self._stopping)
@@ -1377,6 +1495,7 @@ class MainWindow(QMainWindow):
             self._execution.stop(_CLOSE_TIMEOUT)
         if not self.device_bar.close_and_wait(_DEVICE_TIMEOUT):
             self._warn_unsafe()
+        self.board_bar.close_and_wait(_CLOSE_TIMEOUT)
         super().closeEvent(event)
 
 
@@ -1394,6 +1513,15 @@ def _dropped(item: Adjustment) -> Notice:
         f"（{describe_param(item.spec, item.current)}）"
     )
     return Notice(Severity.HINT, visible(text), (item.block_id,))
+
+
+def _unused(item: Adjustment) -> Notice:
+    text = (
+        f"「{item.block_name}」由控制板計算，使用模型中的「{item.spec.label}」，"
+        f"不使用操作面板的調整（{describe_param(item.spec, item.current)}）\n"
+        "修正方式：要使用調整後的值時，修改模型並重新產生與燒錄控制器程式"
+    )
+    return Notice(Severity.WARNING, visible(text), (item.block_id,))
 
 
 def _timing_text(stats: CycleStats, behind: bool) -> tuple[str, str]:

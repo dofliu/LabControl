@@ -61,13 +61,12 @@ class SignalTable(QTableWidget):
     def set_plan(self, plan: Plan | None) -> None:
         """列出計畫中的訊號，數值先空白。"""
         signals = () if plan is None else plan.signals
-        names = {} if plan is None else {step.block_id: step.block.name for step in plan.steps}
         self._ports = [signal.port for signal in signals]
         self._values = ()
         self.setRowCount(len(signals))
         for row, signal in enumerate(signals):
             port = signal.port
-            texts = (names[signal.ref.block_id], port.label, "", port.unit or "")
+            texts = (signal.block_name, port.label, "", port.unit or "")
             for column, text in enumerate(texts):
                 self.setItem(row, column, QTableWidgetItem(visible(text)))
             self.item(row, _VALUE).setTextAlignment(

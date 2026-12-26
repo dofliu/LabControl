@@ -178,16 +178,18 @@ class _Row:
         return text == "true" if self.digital else parse_number(text, self.titles["reading"])
 
 
-class _Sources(QWidget):
+class Sources(QWidget):
     """選擇裝置：模擬裝置，或某個驅動的位置（例如連接埠）；實機須先讀取通道。
 
     列出位置與讀取通道都在背景進行。不會自動讀取：選錯連接埠時，資料會送到別的設備。
+
+    ``simulated`` 是 None 時只選擇實機的位置，不讀取通道，由使用者的下一個動作連接。
     """
 
     changed = Signal()  # ``device`` 或說明有改變
     _latest: ClassVar[Lookup | None] = None  # 最近一次讀取，可能屬於已關閉的對話框
 
-    def __init__(self, drivers: DriverRegistry, simulated: Device, setup: Setup) -> None:
+    def __init__(self, drivers: DriverRegistry, simulated: Device | None, setup: Setup) -> None:
         super().__init__()
         self._drivers = drivers
         self._simulated = simulated
@@ -201,7 +203,8 @@ class _Sources(QWidget):
 
         self.kind = QComboBox()
         self.kind.setAccessibleName("裝置的種類")
-        self.kind.addItem("模擬裝置", _SIMULATED)
+        if simulated is not None:
+            self.kind.addItem("模擬裝置", _SIMULATED)
         for driver in drivers:
             label = driver.device.verification_label()
             self.kind.addItem(visible(f"{driver.name}（{label}）"), driver.type_id)
@@ -229,6 +232,7 @@ class _Sources(QWidget):
         place.addWidget(self.address, 1)
         place.addWidget(self.list_button)
         place.addWidget(self.read_button)
+        self.read_button.setVisible(simulated is not None)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(QLabel("裝置"))
@@ -280,9 +284,12 @@ class _Sources(QWidget):
         return self._device if same else None
 
     @property
-    def _driver(self) -> Driver | None:
+    def driver(self) -> Driver | None:
+        """選擇的驅動；模擬裝置、已停用或沒有任何驅動時是 None。"""
         kind = self.kind.currentData()
-        return None if self.simulated or kind in self._disabled else self._drivers.get(kind)
+        if self.simulated or kind is None or kind in self._disabled:
+            return None
+        return self._drivers.get(kind)
 
     def _kind_changed(self) -> None:
         self.address.clear()
@@ -291,17 +298,17 @@ class _Sources(QWidget):
         self._update()
 
     def _list(self) -> None:
-        driver = self._driver
+        driver = self.driver
         if driver is not None:
             self._listing = driver.type_id, Lookup(driver.targets)
             self._timer.start()
             self._update()
 
     def _read(self) -> None:
-        driver, (_, address) = self._driver, self.key
+        driver, (_, address) = self.driver, self.key
         self._read_from = self.key
         # 關閉對話框時還在進行的讀取也要等，否則連接埠仍被佔用。
-        _Sources._latest = self._reading = Lookup(lambda: driver.identify(address), self._latest)
+        Sources._latest = self._reading = Lookup(lambda: driver.identify(address), self._latest)
         self._timer.start()
         self._update()
 
@@ -333,14 +340,15 @@ class _Sources(QWidget):
         self._update()
 
     def _update(self) -> None:
-        reading, driver = self._reading is not None, self._driver
+        reading, driver = self._reading is not None, self.driver
         self._place.setVisible(driver is not None)
         self.kind.setEnabled(not reading)
         self.address.setEnabled(not reading)
         self.list_button.setEnabled(not reading and self._listing is None)
         self.read_button.setEnabled(not reading and bool(self.key[1]))
         self.read_button.setText("讀取中…" if reading else "讀取通道")
-        self.issue = None if self.device is not None else self._reason()
+        chosen = self._simulated is None and driver is not None and bool(self.key[1])
+        self.issue = None if chosen or self.device is not None else self._reason()
         self.changed.emit()
 
     def _reason(self) -> Issue:
@@ -353,6 +361,10 @@ class _Sources(QWidget):
             return _issue_of(self._list_failure)
         if self._listing is None and not self.address.count() and not self.key[1]:
             return Issue("沒有找到連接埠", "接上控制板後按「重新列出」；已知名稱時可以直接輸入")
+        if self._simulated is None:
+            if self.driver is None:
+                return Issue("沒有可以使用的驅動", "安裝提供驅動的套件後重新啟動")
+            return Issue("還沒有選擇控制板的連接埠", "選擇或輸入連接埠")
         return Issue("還沒有讀取控制板的通道", "選擇控制板的連接埠，再按「讀取通道」")
 
 
@@ -384,7 +396,7 @@ class DeviceDialog(QDialog):
         setup = setup or Setup()
         self._found = found
         self._simulated = SimulatedDevice()
-        self.sources = _Sources(
+        self.sources = Sources(
             load_drivers() if drivers is None else drivers, self._simulated, setup
         )
         self.connection: Connection | None = None

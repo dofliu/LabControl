@@ -64,22 +64,23 @@ class ProbeItem(QGraphicsItem):
         self._name, self._crowded, self._detail_zoom = name, crowded, detail_zoom
         self._value: Any = None
         self._port: PortSpec | None = None
+        self._reason = ""
         self.text = ""  # 完整的內容，數值與單位
         self.shown = ""  # 上次畫出的文字；太小而沒有畫出時是空的
         self._tag = QRectF()  # 上次畫出的範圍
         self.setZValue(1)  # 在模組之上
         self.show_value(None, None)
 
-    def show_value(self, value: Any, port: PortSpec | None) -> None:
-        """``port`` 是產生訊號的埠；還沒有數值時兩者都是 None。"""
+    def show_value(self, value: Any, port: PortSpec | None, reason: str = "") -> None:
+        """``port`` 是產生訊號的埠；沒有數值時兩者都是 None，``reason`` 說明執行後也不會有的原因。"""
         text = NO_VALUE
         if port is not None:
             unit = f" {port.unit}" if port.unit not in (None, "1") else ""
             text = format_value(value, port) + unit
-        if text == self.text:
+        if (text, reason) == (self.text, self._reason):
             return
-        self._value, self._port, self.text = value, port, text
-        what = "還沒有數值，執行或單步後顯示" if port is None else visible(text)
+        self._value, self._port, self.text, self._reason = value, port, text, reason
+        what = reason or "還沒有數值，執行或單步後顯示" if port is None else visible(text)
         # 名稱可能來自別人的檔案，不可被當成 HTML。
         self.setToolTip(f"<span>{html.escape(self._name)}：{html.escape(what)}</span>")
         self.update()

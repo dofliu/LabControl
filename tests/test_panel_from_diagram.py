@@ -179,8 +179,8 @@ def test_boolean_parameter_uses_a_switch():
     """內建模組沒有可調整的布林參數，外掛可能有。"""
     params = (ParamSpec("on", "啟用", True, ParamKind.BOOLEAN, tunable=True),)
     block = SimpleNamespace(spec=SimpleNamespace(params=params), output_ports=())
-    simulation = SimpleNamespace(block=lambda block_id: block)
-    dialog = SimpleNamespace(_execution=SimpleNamespace(simulation=simulation))
+    model = SimpleNamespace(find=lambda path: SimpleNamespace(block=block))
+    dialog = SimpleNamespace(_model=model)
     assert ItemDialog._suitable_type(dialog, "b1", None) == "switch"
 
 

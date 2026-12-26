@@ -277,16 +277,10 @@ class Waveform(QWidget):
             self.plot.removeItem(curve)
         names, self._series, self._holds, self._curves = [], [], [], []
         self._history = History(0, MAX_ROWS)
-        steps = (
-            {}
-            if self._simulation is None
-            else {step.block_id: step.sample_time for step in self._simulation.plan.steps}
-        )
+        times = {} if self._simulation is None else self._simulation.plan.sample_times
         for one in series:
             # 離散訊號在兩次取樣之間保持不變，畫成斜線會誤導。
-            hold = one.kind is not SignalKind.NUMBER or (
-                steps[one.source.block_id].period is not None
-            )
+            hold = one.kind is not SignalKind.NUMBER or times[one.source].period is not None
             for name, _ in one.elements():
                 names.append(name)
                 self._series.append(one)

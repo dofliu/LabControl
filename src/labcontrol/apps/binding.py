@@ -104,7 +104,9 @@ def relocated[T: (ParamBinding, SignalBinding, SignalsBinding)](binding: T, move
 
 def link_param(execution: Execution, binding: ParamBinding, given: ValueKind) -> ParamLink:
     """連結參數；``given`` 是元件提供的值。"""
-    names = {step.block_id: step.block.name for step in execution.simulation.plan.steps}
+    plan = execution.simulation.plan
+    _check_external(plan, binding.block_id, "參數")
+    names = {step.block_id: step.block.name for step in plan.steps}
     name = _block_name(names, binding.block_id)
     params = {p.name: p for p in execution.simulation.block(binding.block_id).spec.params}
     spec = params.get(binding.param)
@@ -265,12 +267,14 @@ class ParamLink:
 
 
 def link_signal(plan: Plan, binding: SignalBinding) -> SignalLink:
-    names = {step.block_id: step.block.name for step in plan.steps}
-    name = _block_name(names, binding.block_id)
     for position, signal in enumerate(plan.signals):
         if signal.ref == (binding.block_id, binding.port):
+            name = signal.block_name
             break
     else:
+        _check_external(plan, binding.block_id, "輸出")
+        names = {step.block_id: step.block.name for step in plan.steps}
+        name = _block_name(names, binding.block_id)
         raise BindingError(
             f"沒有輸出「{binding.port}」", fix="重新選擇訊號，或移除這個元件", block=name
         )
@@ -401,6 +405,14 @@ def _same(a: Any, b: Any) -> bool:
     if isinstance(a, str) or isinstance(b, str):
         return a == b
     return math.isclose(a, b, rel_tol=_SAME)
+
+
+def _check_external(plan: Plan, block_id: str, what: str) -> None:
+    if plan.is_external(block_id):
+        fix = "改回由電腦計算後即可使用"
+        if what == "參數":
+            fix += "；要改變控制板的參數時，修改模型後重新燒錄"
+        raise BindingError(f"控制器由控制板計算，子系統內的{what}不能使用", fix=fix)
 
 
 def _block_name(names: dict[str, str], block_id: str) -> str:

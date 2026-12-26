@@ -151,6 +151,7 @@ _LINK_REACH = 10  # 點選連線時可接受的寬度
 _PORT_INSIDE, _PORT_OUTSIDE = 8, 12
 _PORT_PIXELS, _PORT_SIDE_PIXELS = 8, 6  # 在畫面上的最小範圍：往外與上下
 _NOTICE_MARGIN = 8
+EXTERNAL = "由控制板計算，電腦沒有這個數值；改回由電腦計算後才能使用"
 _BUTTON_PAD = 26  # 短的按鈕在文字以外的寬度
 _NOTICE_MS = 6000  # 不能連接或貼上的說明保留的時間
 _HINT = (
@@ -841,9 +842,10 @@ class DiagramScene(QGraphicsScene):
         return PortRef(self.levels.full_id(ref.block_id), ref.port)
 
     def _show_value(self, item: ProbeItem) -> None:
-        index = self._index(self._full(item.source)) if self._values else None
+        full = self._full(item.source)
+        index = self._index(full) if self._values else None
         if index is None:
-            item.show_value(None, None)
+            item.show_value(None, None, EXTERNAL if self._is_external(full) else "")
         else:
             item.show_value(self._values[index], self._plan.signals[index].port)
 
@@ -931,6 +933,13 @@ class DiagramScene(QGraphicsScene):
             self._tree = expand(self.root)
         return self._indices.get(origin(self._tree, ref))
 
+    def _is_external(self, ref: PortRef) -> bool:
+        """訊號由控制板計算，而且沒有傳回電腦。"""
+        if self._plan is None or self._index(ref) is not None:
+            return False
+        source = origin(self._tree, ref)
+        return source is not None and self._plan.is_external(source.block_id)
+
     def _output_name(self, ref: PortRef) -> str | None:
         """輸出的名稱，包含所在的子系統；已經不存在時是 None。"""
         for path, name, node in self.root.walk():
@@ -945,6 +954,8 @@ class DiagramScene(QGraphicsScene):
             return ""
         index = self._index(ref)
         if index is None:
+            if self._is_external(ref):
+                return EXTERNAL
             return "這個輸出沒有接到訊號來源"
         try:
             self.breakpoints[ref].check(self._plan.signals[index].port)
