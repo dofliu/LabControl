@@ -971,6 +971,66 @@ Big5（繁體中文），以逗號分隔，小數點是「.」，標題在第 2 
 - 很大的整數時間（例如以奈秒表示的日期）須指定 `from_zero=True`，否則會損失精確度而被拒絕。
 - 不能直接匯入 Excel 活頁簿，先在 Excel 中另存為「CSV UTF-8」。
 
+## 線性代數
+
+解聯立方程式、最小平方、特徵值與矩陣分解。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.linear import eigen, least_squares, solve
+from labcontrol.analysis.workspace import Variable
+
+# 兩個網目的電路：R i = U
+resistance = Variable("R", [[3, -2], [-2, 5]], "ohm")
+current = solve(resistance, Variable("U", [10, 0], "V"), "i")
+print(current.x.to("A").values.round(3), "A，條件數", round(current.condition, 2))
+
+# 由量測資料估計係數：力 = 質量 × 加速度，另有固定的偏移
+time = np.arange(5.0)
+terms = Variable("項", [[1, 1], [2, 1], [3, 1], [4, 1], [5, 1]], time=time)
+force = Variable("F", [2.6, 4.4, 6.5, 8.4, 10.6], time=time)
+fit = least_squares(terms, force, "係數")
+print(fit.x.values.round(3), "殘差", fit.residual.values.round(3))
+
+# 質量各 1 kg、以三個彈簧相連的兩個質量：特徵值的平方根是固有角頻率
+modes = eigen(Variable("K_M", [[200, -100], [-100, 200]], "1/s**2"))
+print(np.sqrt(modes.values.values).round(3), "rad/s")
+
+# 第二個方程式幾乎是第一個的兩倍
+risky = solve(Variable("A", [[1, 2], [2, 4.0000001]]), Variable("b", [3, 6]))
+print(risky.notes[0])
+```
+
+輸出：
+
+```text
+[4.545 1.818] A，條件數 3.54
+[2.  0.5] 殘差 [ 0.1 -0.1  0.  -0.1  0.1]
+[10.    17.321] rad/s
+「A」的條件數不佳（調整大小後約 1.6e+08）：資料的相對誤差最多會放大約 1.6e+08 倍，計算本身約剩 7 位有效數字。殘差很小不代表解是準確的
+```
+
+| 函式 | 計算 | 結果 |
+|---|---|---|
+| `solve(a, b)` | `A x = b`，A 是方陣 | `x`、`residual`（`b - A x`） |
+| `least_squares(a, b)` | 使 `b - A x` 的平方和最小 | 同上 |
+| `eigen(a)` | `A v = λ v`，由小到大排列 | `values`、`vectors`（每一欄一個，長度是 1） |
+| `lu(a)` | `A = P L U` | `factors` 依序是 P、L、U |
+| `qr(a)` | `A = Q R` | `factors` 依序是 Q、R |
+| `cholesky(a)` | `A = L Lᴴ`，A 對稱且正定 | `factors` 只有 L |
+| `svd(a)` | `A = U diag(S) Vᴴ` | `factors` 依序是 U、S、V |
+
+- **先看 `notes`**：條件數不佳、秩不足、單位不明確都寫在這裡；空白表示沒有發現問題。
+- **條件數**表示資料的誤差最多會放大幾倍。`condition` 是一般的定義；`scaled_condition` 是調整各列各欄的大小之後的值，不受單位影響，達到 100 萬時提醒。資料本身的誤差較大時，較小的條件數也值得注意：誤差 1% 的資料，條件數 100 就可能使結果完全不可靠。
+- **殘差很小不代表解是準確的**，條件數不佳時尤其如此。
+- **沒有唯一解時拒絕**，並指出是哪些欄。最小平方可以指定 `minimum_norm=True`，改取長度最小的一組解，但各係數不再有明確的意義。
+- **單位**隨計算推導，例如 V 除以 Ω；以 `to` 換算成 A。A 或 b 沒有單位時，解也沒有單位。整個矩陣只有一個單位；各欄的單位不同時，不指定單位並自行記錄。
+- **溫度**：結果的單位是 K 時當成溫差並加以說明。以 °C 表示的溫度不能直接相乘，先換算成 K。
+- **時間序列**：b 每個時刻是一個向量時，各時刻分別求解。最小平方的 A 也可以是時間序列，每個時刻是一個方程式。
+- `eigen` 的 `conditions` 是各特徵值對誤差的敏感程度，`uncertainty` 是估計的計算誤差。重複的特徵值計算後可能略有不同，見 `notes`。
+- 結果都是工作區的變數，可以用 `workspace.add(current.x)` 加入。
+
 ## 在命令列檢查與執行
 
 以上一節存成的 `first_order.lcmodel` 為例：

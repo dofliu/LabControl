@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -599,6 +599,18 @@
 - 讀取、切開與檢查都以 `apps/background.py` 的 `Lookup` 在背景執行緒進行，介面以定時器查看。同一時間只有一件工作，期間的多次修改只保留最後一次；工作不能中斷，關閉精靈後結果直接丟棄。
 - 重新讀取時，推測結果相同的欄（標題、單位、型別都相同）保留使用者的修改。
 - **執行緒仍共用直譯器鎖**：100 萬列、6 欄、99 MB 的檔案共 12 秒，介面最長一次停頓 1.1 秒，記憶體最多 1.4 GB（單次量測）。緊急停止與軟即時執行會同樣延後，因此超過 20 MB 時先詢問。改用獨立程序可以避免，但須傳送大量資料；主控台已使用獨立程序，是否共用留到 M4-11 評估。
+
+### 線性代數（已實作）
+
+`analysis/linear.py` 的函式接受並傳回工作區的 `Variable`，介面（M4-11）與主控台使用同一份函式。後續的運算沿用下列做法。
+
+- **不可靠的結果不悄悄給出數字**：沒有唯一解時拒絕並指出是哪些欄；條件數不佳、單位不明確寫在 `notes`。
+- **先調整各列各欄的大小，再判斷條件數與秩**。矩陣常混用不同的單位，直接計算的條件數會只反映單位的選擇，造成誤報，也會把很小但有意義的欄當成 0。調整只使用 2 的次方，因此沒有捨入誤差。最小平方只能調整欄，因為調整列等於改變加權。
+- 小於「最大奇異值 × 較長的邊長 × 機器精度」的奇異值視為 0。條件數達到 10⁶ 時提醒，這是依常見量測資料的有效位數選定的，不是理論上的界線。
+- **特徵值**先以 `matrix_balance` 調整大小，再由左右特徵向量計算各特徵值的條件數。對稱的判斷是完全相等；只差捨入誤差時提醒，不自行改變矩陣。
+- 特徵向量與 QR 的正負號固定，不隨程式庫的版本改變。
+- **單位**由 `core/units.py` 的 `combined_unit` 推導，只整理寫法，不換算數值。零點不是絕對零度的溫度不能相乘，因此拒絕；結果是溫度的單位時，除非 A 沒有單位，否則當成溫差並說明。
+- 一個變數只有一個單位，因此不支援各欄單位不同的矩陣。
 
 ## 6. 模組註冊與外掛（模組部分已實作）
 

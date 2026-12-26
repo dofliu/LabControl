@@ -170,6 +170,31 @@ def _to_base(unit: str, parsed: Any, temperature: Temperature | None) -> tuple[f
     return factor, zero if temperature is Temperature.ABSOLUTE else 0.0
 
 
+def combined_unit(*terms: tuple[str, float]) -> str:
+    """各單位的次方相乘後的單位，例如 ``("V", 1), ("ohm", -1)`` 得到 ``V/Ω``。
+
+    只整理寫法，不換算數值，因此 V/A 不會變成 Ω。溫度一律當成溫差，因為溫度的零點不能相乘。
+    """
+    ureg = _registry()
+    result = ureg.Unit("dimensionless")
+    for unit, power in terms:
+        parsed = _parse(unit)
+        if _is_temperature(parsed) and _to_base(unit, parsed, Temperature.ABSOLUTE)[1] != 0.0:
+            parsed = ureg.Unit(f"delta_{parsed}")
+        result = result * parsed**power
+    if result == ureg.Unit("dimensionless"):
+        return "1"
+    for text in (f"{result:~C}", f"{result:C}"):  # 少數縮寫讀回後不同，改用全名
+        try:
+            if _parse(text) == result:
+                return text
+        except UnitError:
+            continue
+    raise UnitError(
+        f"計算後的單位「{f'{result:C}'[:_MAX_LENGTH]}」太複雜", fix="先換算成較簡單的單位再計算"
+    )
+
+
 def is_si(unit: str) -> bool:
     """單位是否不需換算就等於 SI，計算迴圈使用的單位都必須如此。"""
     si = conversion(unit, temperature=Temperature.ABSOLUTE if is_temperature(unit) else None)
