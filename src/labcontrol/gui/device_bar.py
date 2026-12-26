@@ -56,7 +56,7 @@ class Badge(QLabel):
             )
 
 
-def _stop_button(press: Callable[[], None]) -> QPushButton:
+def stop_button(press: Callable[[], None]) -> QPushButton:
     button = QPushButton(f"緊急停止（{STOP_KEY}）")
     button.setToolTip("立即送出安全值並關閉輸出；不能取代實體急停")
     button.setStyleSheet(
@@ -79,7 +79,7 @@ class _FloatingStop(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.button = _stop_button(press)
+        self.button = stop_button(press)
         layout.addWidget(self.button)
         self.adjustSize()
         self.shortcut = QShortcut(QKeySequence(STOP_KEY), dialog)
@@ -127,7 +127,7 @@ class DeviceBar(QWidget):
         self.link_button, self.output_button = QPushButton(), QPushButton()
         self.reset_button = QPushButton("解除緊急停止")
         self.reset_button.setToolTip("排除危險後才解除；輸出仍然關閉，須另外啟用")
-        self.stop_button = _stop_button(self.emergency_stop)
+        self.stop_button = stop_button(self.emergency_stop)
         self.link_button.clicked.connect(self._toggle_link)
         self.output_button.clicked.connect(self._toggle_output)
         self.reset_button.clicked.connect(self.reset)

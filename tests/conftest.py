@@ -19,7 +19,7 @@ def never_ask_to_save(monkeypatch):
     try:
         from PySide6.QtWidgets import QMessageBox
 
-        from labcontrol.gui.main_window import MainWindow
+        from labcontrol.gui.file_prompts import FilePrompts
     except ImportError:  # 沒有安裝圖形介面套件
         return
-    monkeypatch.setattr(MainWindow, "_ask_to_save", lambda self, what: QMessageBox.StandardButton.Discard)
+    monkeypatch.setattr(FilePrompts, "_ask_to_save", lambda self, what: QMessageBox.StandardButton.Discard)

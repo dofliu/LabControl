@@ -7,7 +7,6 @@ from time import perf_counter
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -25,59 +24,15 @@ from labcontrol.core.errors import visible
 from labcontrol.core.signals import SignalKind
 from labcontrol.engine.recording import NewData, Series
 from labcontrol.engine.simulation import Simulation
+from labcontrol.gui.plotting import LIGHT, STYLES, outline, plain_plot, plot_colors, swatch
 from labcontrol.gui.signal_table import format_value
 
-# 固定順序；相鄰的顏色在色覺異常時仍可分辨。分別用於淺色與深色背景。
-_LIGHT = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
-_DARK = ("#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263")
-# 顏色用完後改變線型，不重複相同的外觀。
-_STYLES = (
-    Qt.PenStyle.SolidLine,
-    Qt.PenStyle.DashLine,
-    Qt.PenStyle.DotLine,
-    Qt.PenStyle.DashDotLine,
-)
-MAX_CURVES = len(_LIGHT) * len(_STYLES)
+MAX_CURVES = len(LIGHT) * len(STYLES)
 MAX_ROWS = 1_000_000
 WINDOWS = (None, *(m * 10.0**e for e in range(-5, 4) for m in (1, 2, 5)))
 # 畫圖最多占用介面執行緒約四分之一的時間；資料很多時改為降低更新率。
 _REST = 3.0
 _NAME, _A, _B, _DIFFERENCE, _UNIT = range(5)
-
-
-def outline(
-    time: np.ndarray,
-    values: np.ndarray,
-    gaps: np.ndarray,
-    low: float,
-    high: float,
-    buckets: int,
-    hold: bool,
-) -> tuple[np.ndarray, np.ndarray]:
-    """``low`` 到 ``high`` 之間要畫的點，NaN 表示斷開。
-
-    點數比 ``buckets`` 多很多時，每一段時間只保留頭、尾、最小與最大值，因此短暫的尖峰不會消失。
-    範圍外各多取一點，線才會延伸到邊緣。``gaps`` 是和前一筆不相連的位置；``hold`` 畫成階梯。
-    """
-    first = max(int(np.searchsorted(time, low)) - 1, 0)
-    last = int(np.searchsorted(time, high, side="right")) + 1
-    x, y = time[first:last], values[first:last]
-    y = np.where(np.isfinite(y), y, np.nan)  # 無限大無法畫出
-    breaks = gaps[(gaps > first) & (gaps < first + len(x))] - first
-    if len(x) > 4 * buckets:
-        # 依時間而不是筆數分段：變步長的資料疏密不一。
-        edges = np.searchsorted(x, np.linspace(low, high, buckets + 1))
-        starts = np.unique(np.concatenate([[0], edges[edges < len(x)], breaks]))
-        ends = np.append(starts[1:], len(x)) - 1
-        smallest, largest = np.fmin.reduceat(y, starts), np.fmax.reduceat(y, starts)
-        y = np.stack([y[starts], smallest, largest, y[ends]], axis=1).ravel()
-        x = np.stack([x[starts], x[starts], x[ends], x[ends]], axis=1).ravel()
-        breaks = 4 * np.searchsorted(starts, breaks)
-    if len(breaks):
-        x, y = np.insert(x, breaks, x[breaks - 1]), np.insert(y, breaks, np.nan)
-    if hold and len(x):
-        x, y = np.repeat(x, 2)[1:], np.repeat(y, 2)[:-1]
-    return x, y
 
 
 class History:
@@ -154,10 +109,8 @@ class Waveform(QWidget):
         self._next_draw = 0.0
         self._updating = False  # 由程式改變畫面時，不當成使用者的操作
 
-        dark = self.palette().base().color().lightness() < 128
-        self._colors = _DARK if dark else _LIGHT
-        self._ink = "#c9c9c9" if dark else "#444444"
-        self._build("#191919" if dark else "#ffffff")
+        self._colors, self._ink, background = plot_colors(self)
+        self._build(background)
         self.set_simulation(None)
 
     # --- 建立畫面 ---
@@ -188,17 +141,8 @@ class Waveform(QWidget):
             bar.addWidget(item)
         bar.addStretch(1)
 
-        self.plot = pg.PlotWidget(background=background)
+        self.plot = plain_plot(background, self._ink)
         item = self.plot.getPlotItem()
-        item.setMenuEnabled(False)  # 內建選單只有英文，部分功能和這裡的操作衝突
-        item.hideButtons()
-        item.showGrid(x=True, y=True, alpha=0.2)
-        for side in ("left", "bottom"):
-            axis = item.getAxis(side)
-            # 自動加前綴會把 m^2 變成 km^2，意思不同，因此直接顯示數值。
-            axis.enableAutoSIPrefix(False)
-            axis.setPen(self._ink)
-            axis.setTextPen(self._ink)
         item.setLabel("bottom", "時間 (s)")
         self._view = item.getViewBox()
         self._view.sigRangeChangedManually.connect(self._moved_by_user)
@@ -293,7 +237,7 @@ class Waveform(QWidget):
         for row, name in enumerate(names):
             shown = row < len(self._colors)
             color = self._colors[row % len(self._colors)]
-            style = _STYLES[row // len(self._colors)]
+            style = STYLES[row // len(self._colors)]
             curve = pg.PlotCurveItem(
                 pen=pg.mkPen(color, width=2, style=style), connect="finite", antialias=False
             )
@@ -304,7 +248,7 @@ class Waveform(QWidget):
             for column, text in enumerate(texts):
                 self.legend.setItem(row, column, QTableWidgetItem(text))
             item = self.legend.item(row, _NAME)
-            item.setIcon(_swatch(color, style))
+            item.setIcon(swatch(color, style))
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if shown else Qt.CheckState.Unchecked)
         self.legend.blockSignals(False)
@@ -484,14 +428,3 @@ def _seconds(value: float) -> str:
         if value >= scale:
             return f"{value / scale:g} {unit}"
     return f"{value / 1e-6:g} 微秒"
-
-
-def _swatch(color: str, style: Qt.PenStyle) -> QIcon:
-    """圖例的線段，和曲線的顏色與線型相同。"""
-    pixmap = QPixmap(28, 12)
-    pixmap.fill(QColor(0, 0, 0, 0))
-    painter = pg.QtGui.QPainter(pixmap)
-    painter.setPen(pg.mkPen(color, width=3, style=style))
-    painter.drawLine(1, 6, 27, 6)
-    painter.end()
-    return QIcon(pixmap)

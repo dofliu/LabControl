@@ -1,0 +1,413 @@
+"""工作區視窗：變數清單、圖形與數值，以及工作區檔。和模型互相獨立。"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+
+from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QFileDialog,
+    QHeaderView,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QSizePolicy,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, usable_name
+from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
+from labcontrol.apps.results import result_variables
+from labcontrol.core.errors import LabControlError, visible
+from labcontrol.core.files import fingerprint
+from labcontrol.core.units import Temperature
+from labcontrol.engine.recording import Result
+from labcontrol.gui.device_bar import STOP_KEY, stop_button
+from labcontrol.gui.file_prompts import FilePrompts
+from labcontrol.gui.value_table import ValueTable
+from labcontrol.gui.variable_dialog import VariableDialog
+from labcontrol.gui.variable_plot import VariablePlot
+
+_FILTER = f"LabControl 工作區檔 (*{FORMAT.suffix});;所有檔案 (*)"
+_UNTITLED = "未命名"
+_TITLES = ("名稱", "內容", "單位", "說明")
+_KINDS = {Temperature.ABSOLUTE: "（溫度）", Temperature.DIFFERENCE: "（溫差）"}
+_HISTORY = 20  # 可以復原的次數；變數不可修改，因此只需記住清單
+_MESSAGE_MS = 5000
+
+
+class WorkspaceWindow(FilePrompts, QMainWindow):
+    """關閉視窗只是隱藏，變數仍保留；程式結束前由主視窗呼叫 ``may_discard``。
+
+    ``result`` 取得目前可以使用的模擬結果，沒有時回傳 None。這個視窗可能蓋住主視窗，且主視窗的
+    快速鍵在這裡沒有作用，因此也有緊急停止，按下時呼叫 ``emergency_stop``。
+    """
+
+    def __init__(
+        self, result: Callable[[], Result | None], emergency_stop: Callable[[], None]
+    ) -> None:
+        super().__init__()
+        self.resize(1100, 680)
+        self.workspace = Workspace()
+        self._result = result
+        self._path: Path | None = None
+        self._digest: str | None = None  # 檔案在開啟或存檔時的指紋
+        self._saved: tuple[Variable, ...] = ()
+        self._past: list[tuple[Variable, ...]] = []
+        self._future: list[tuple[Variable, ...]] = []
+        self._build_actions()
+        self._build_stop(emergency_stop)
+        self._build_central()
+        self.set_result_available(False)
+        self._show()
+
+    # --- 建立畫面 ---
+
+    def _build_actions(self) -> None:
+        def action(text: str, short: str, shortcut: str | None, slot, tip: str = "") -> QAction:
+            item = QAction(text, self)
+            item.setIconText(short)
+            tip = tip or text.removesuffix("…")
+            if shortcut:
+                item.setShortcut(QKeySequence(shortcut))
+                tip += f"（{shortcut}）"
+            item.setToolTip(tip)
+            item.triggered.connect(lambda: slot())
+            return item
+
+        self.new_action = action("新增工作區", "新增", "Ctrl+N", self.new)
+        self.open_action = action("開啟工作區檔…", "開啟", "Ctrl+O", self.choose_file)
+        self.save_action = action("儲存", "儲存", "Ctrl+S", self.save)
+        self.save_as_action = action("另存工作區…", "另存", "Ctrl+Shift+S", self.save_as)
+        self.close_action = action("關閉視窗", "關閉", "Ctrl+W", self.close)
+        self.undo_action = action("復原", "復原", "Ctrl+Z", self.undo)
+        self.redo_action = action("重做", "重做", "Ctrl+Y", self.redo)
+        self.edit_action = action(
+            "修改變數…", "修改", "F2", self.edit_variable, "修改名稱、單位與說明"
+        )
+        self.remove_action = action("刪除變數", "刪除", "Del", self.remove_variables)
+        self.result_action = action(
+            "取得模擬結果",
+            "取得模擬結果",
+            "Ctrl+R",
+            self.take_result,
+            "把上次執行的紀錄加入工作區",
+        )
+        files = self.menuBar().addMenu("檔案")
+        files.addActions([self.new_action, self.open_action])
+        files.addSeparator()
+        files.addActions([self.save_action, self.save_as_action])
+        files.addSeparator()
+        files.addAction(self.close_action)
+        edit = self.menuBar().addMenu("編輯")
+        edit.addActions([self.undo_action, self.redo_action])
+        edit.addSeparator()
+        edit.addActions([self.edit_action, self.remove_action])
+        self.menuBar().addMenu("資料").addAction(self.result_action)
+        bar = self.addToolBar("工作區")
+        bar.setMovable(False)
+        bar.toggleViewAction().setEnabled(False)
+        bar.addActions([self.new_action, self.open_action, self.save_action])
+        bar.addSeparator()
+        bar.addAction(self.result_action)
+        bar.addSeparator()
+        bar.addActions([self.edit_action, self.remove_action])
+        bar.addActions([self.undo_action, self.redo_action])
+
+    def _build_stop(self, press: Callable[[], None]) -> None:
+        # 自成一列，視窗很窄時才不會被收進工具列的選單。
+        bar = self.addToolBar("緊急停止")
+        self.insertToolBarBreak(bar)
+        bar.setMovable(False)
+        bar.toggleViewAction().setEnabled(False)
+        space = QWidget()
+        space.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        bar.addWidget(space)
+        self.stop_button = stop_button(press)
+        bar.addWidget(self.stop_button)
+        self.stop_shortcut = QShortcut(QKeySequence(STOP_KEY), self)
+        self.stop_shortcut.activated.connect(press)
+
+    def _build_central(self) -> None:
+        self.table = QTableWidget(0, len(_TITLES))
+        self.table.setHorizontalHeaderLabels(_TITLES)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.verticalHeader().hide()
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(True)
+        for column, width in enumerate((110, 210, 90)):
+            self.table.setColumnWidth(column, width)
+        self.table.itemSelectionChanged.connect(self._show_selected)
+        self.table.itemDoubleClicked.connect(lambda _: self.edit_variable())
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        self.table.addActions([self.edit_action, self.remove_action])
+        self.empty = QLabel(
+            "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，或按「開啟」選擇工作區檔。"
+        )
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        left = QWidget()
+        column = QVBoxLayout(left)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self.empty, 1)
+        column.addWidget(self.table, 1)
+        self.plot = VariablePlot()
+        self.values = ValueTable()
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.plot, "圖形")
+        self.tabs.addTab(self.values, "數值")
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(left)
+        splitter.addWidget(self.tabs)
+        splitter.setSizes([480, 620])
+        splitter.setChildrenCollapsible(False)
+        self.setCentralWidget(splitter)
+        self.statusBar()
+
+    # --- 變數 ---
+
+    def selected(self) -> list[Variable]:
+        """依清單的順序。"""
+        rows = sorted({index.row() for index in self.table.selectionModel().selectedRows()})
+        every = tuple(self.workspace)
+        return [every[row] for row in rows]
+
+    def select(self, names: set[str]) -> None:
+        # 不用 selectRow：它會依使用者是否按著 Ctrl 或 Shift 而有不同的結果。
+        flag = QItemSelectionModel.SelectionFlag
+        chosen = self.table.selectionModel()
+        self.table.blockSignals(True)
+        chosen.clear()
+        for row, variable in enumerate(self.workspace):
+            if variable.name in names:
+                chosen.select(self.table.model().index(row, 0), flag.Select | flag.Rows)
+        self.table.blockSignals(False)
+        self._show_selected()
+
+    def _change(self, edit: Callable[[Workspace], object], select: set[str] | None = None) -> None:
+        """在副本上修改，成功後才換上；失敗時丟出錯誤，內容與復原紀錄都不變。"""
+        edited = Workspace(self.workspace)
+        edit(edited)
+        self._past = [*self._past, tuple(self.workspace)][-_HISTORY:]
+        self._future = []
+        self._use(edited, select)
+
+    def _use(self, workspace: Workspace, select: set[str] | None = None) -> None:
+        kept = {v.name for v in self.selected()} if select is None else select
+        self.workspace = workspace
+        self._show(kept)
+
+    def undo(self) -> None:
+        if self._past:
+            self._future.append(tuple(self.workspace))
+            self._use(Workspace(self._past.pop()))
+
+    def redo(self) -> None:
+        if self._future:
+            self._past.append(tuple(self.workspace))
+            self._use(Workspace(self._future.pop()))
+
+    def edit_variable(self) -> None:
+        chosen = self.selected()
+        if len(chosen) != 1:
+            return
+        old = chosen[0]
+
+        def apply(new: Variable) -> None:
+            def edit(workspace: Workspace) -> None:
+                workspace.rename(old.name, new.name)
+                workspace.add(new, replace=True)
+
+            self._change(edit, {new.name})
+
+        dialog = VariableDialog(old, apply, self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def remove_variables(self) -> None:
+        names = [v.name for v in self.selected()]
+        if names:
+            self._change(lambda workspace: workspace.remove(*names), set())
+            self._tell(f"已刪除 {len(names)} 個變數，可以復原")
+
+    # --- 模擬結果 ---
+
+    def set_result_available(self, available: bool) -> None:
+        self.result_action.setEnabled(available)
+
+    def take_result(self) -> bool:
+        """加入上次執行的紀錄；名稱已存在時詢問。"""
+        result = self._result()
+        if result is None:
+            return False
+        try:
+            found = result_variables(result)
+            if not found:
+                raise WorkspaceError(
+                    "模型沒有記錄任何訊號", fix="加入「示波器資料」或「記錄到工作區」模組後再執行"
+                )
+            return self.add_variables(found)
+        except LabControlError as error:
+            self._show_error("無法取得模擬結果", error)
+            return False
+
+    def add_variables(self, variables: tuple[Variable, ...]) -> bool:
+        """加入並選取變數；名稱已存在時詢問要取代或另外命名。"""
+        repeated = [v.name for v in variables if v.name in self.workspace]
+        if repeated:
+            answer = self._ask_to_overwrite(repeated)
+            if answer == QMessageBox.StandardButton.Cancel:
+                return False
+            if answer == QMessageBox.StandardButton.No:
+                used = {v.name for v in self.workspace}
+                used |= {v.name for v in variables if v.name not in used}
+                renamed = []
+                for variable in variables:
+                    if variable.name in self.workspace:
+                        variable = replace(variable, name=usable_name(variable.name, used))
+                        used.add(variable.name)
+                    renamed.append(variable)
+                variables = tuple(renamed)
+        self._change(
+            lambda workspace: workspace.add(*variables, replace=True), {v.name for v in variables}
+        )
+        self._tell(f"已加入 {len(variables)} 個變數")
+        return True
+
+    def _ask_to_overwrite(self, names: list[str]) -> int:
+        buttons = QMessageBox.StandardButton
+        shown = "、".join(names[:5]) + (f"等 {len(names)} 個" if len(names) > 5 else "")
+        labels = {buttons.Yes: "取代", buttons.No: "保留兩者", buttons.Cancel: "取消"}
+        text = f"工作區已經有變數「{shown}」。\n「保留兩者」會在新的名稱後面加上編號。"
+        return self._ask("變數的名稱重複", visible(text), labels)
+
+    # --- 檔案 ---
+
+    @property
+    def modified(self) -> bool:
+        """變數不可修改，因此比較是否為同一個物件；復原到存檔時的樣子就不需要存檔。"""
+        now = tuple(self.workspace)
+        return len(now) != len(self._saved) or any(
+            a is not b for a, b in zip(now, self._saved, strict=True)
+        )
+
+    def new(self) -> bool:
+        if not self.may_discard():
+            return False
+        self._load(Workspace(), None, None)
+        return True
+
+    def choose_file(self) -> None:
+        folder = "" if self._path is None else str(self._path.parent)
+        path, _ = QFileDialog.getOpenFileName(self, "開啟工作區檔", folder, _FILTER)
+        if path:
+            self.open_file(path)
+
+    def open_file(self, path: str | os.PathLike[str]) -> bool:
+        """失敗時顯示原因並保留目前的變數。檔案有問題時，不必先問是否儲存。"""
+        try:
+            digest = fingerprint(path)  # 在讀取之前：讀取途中被改過時，寧可多提醒一次
+            opened = load_workspace(path)
+            if self.modified:
+                if not self.may_discard():
+                    return False
+                digest = fingerprint(path)
+                opened = load_workspace(path)  # 剛才可能存成同一個檔案
+        except LabControlError as error:
+            self._show_error("無法開啟工作區檔", error)
+            return False
+        self._load(opened, Path(path), digest)
+        return True
+
+    def _load(self, workspace: Workspace, path: Path | None, digest: str | None) -> None:
+        self._path, self._digest = path, digest
+        self._past, self._future = [], []
+        self._saved = tuple(workspace)
+        self._use(workspace, set())
+
+    def save(self) -> bool:
+        return self.save_as() if self._path is None else self._write(self._path)
+
+    def save_as(self) -> bool:
+        suggested = self._path or Path(_UNTITLED + FORMAT.suffix)
+        path = self._choose_path("儲存工作區", suggested, _FILTER, FORMAT.suffix)
+        return path is not None and self._write(path)
+
+    def _write(self, path: Path) -> bool:
+        same = self._path is not None and self._path.resolve() == path.resolve()
+        if same and not self._may_replace(path, self._digest):
+            return False
+        try:
+            save_workspace(path, self.workspace)
+        except LabControlError as error:
+            self._show_error("無法儲存工作區檔", error)
+            return False
+        self._path, self._digest = path, fingerprint(path)
+        self._saved = tuple(self.workspace)
+        self._show_state()
+        self._tell(f"已儲存：{path.name}")
+        return True
+
+    def may_discard(self) -> bool:
+        """有未儲存的改變時先詢問；回傳是否可以繼續。"""
+        if not self.modified:
+            return True
+        answer = self._ask_to_save("工作區")
+        if answer == QMessageBox.StandardButton.Save:
+            return self.save()
+        return answer == QMessageBox.StandardButton.Discard
+
+    # --- 更新畫面 ---
+
+    def _show(self, select: set[str] = frozenset()) -> None:
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(self.workspace))
+        for row, variable in enumerate(self.workspace):
+            unit = (variable.unit or "") + _KINDS.get(variable.temperature, "")
+            for column, text in enumerate(
+                (variable.name, variable.describe(), unit, variable.note)
+            ):
+                item = QTableWidgetItem(visible(text))
+                item.setToolTip(_plain(text))
+                self.table.setItem(row, column, item)
+        self.table.blockSignals(False)
+        self.table.setVisible(len(self.workspace) > 0)
+        self.empty.setVisible(len(self.workspace) == 0)
+        self.select(set(select))
+        self._show_state()
+
+    def _show_selected(self) -> None:
+        chosen = self.selected()
+        self.edit_action.setEnabled(len(chosen) == 1)
+        self.remove_action.setEnabled(bool(chosen))
+        self.plot.show_variables(tuple(self.workspace), chosen)
+        self.values.show_variable(chosen[0] if chosen else None, max(0, len(chosen) - 1))
+
+    def _show_state(self) -> None:
+        name = _UNTITLED if self._path is None else visible(self._path.name)
+        self.setWindowTitle(f"{name}{' *' if self.modified else ''} - 工作區 - LabControl")
+        self.save_action.setEnabled(
+            self.modified or (self._path is None and len(self.workspace) > 0)
+        )
+        self.undo_action.setEnabled(bool(self._past))
+        self.redo_action.setEnabled(bool(self._future))
+
+    def _tell(self, text: str) -> None:
+        self.statusBar().showMessage(visible(text), _MESSAGE_MS)
+
+
+def _plain(text: str) -> str:
+    """提示會被當成 HTML；內容可能來自別人的檔案。"""
+    return visible(text).replace("&", "&amp;").replace("<", "&lt;")

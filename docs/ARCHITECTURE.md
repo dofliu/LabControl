@@ -8,11 +8,11 @@
 
 | 層（由上往下） | 內容 | 狀態 |
 |---|---|---|
-| `gui` | 方塊圖編輯器、操作面板、分析工作台、裝置管理 | 主視窗（開啟模型檔、執行控制、波形圖、方塊圖的顯示、移動、加入、連接、修改與刪除、訊號目前值、操作面板、錯誤顯示、自訂程式碼的同意、模擬裝置的連線與緊急停止）已實作；其餘未實作 |
+| `gui` | 方塊圖編輯器、操作面板、分析工作台、裝置管理 | 主視窗（開啟模型檔、執行控制、波形圖、方塊圖的顯示、移動、加入、連接、修改與刪除、訊號目前值、操作面板、錯誤顯示、自訂程式碼的同意、工作區視窗、模擬裝置的連線與緊急停止）已實作；其餘未實作 |
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -531,9 +531,9 @@
 - `check` 指令只在自己的記憶體中視為同意，以便繼續檢查代數迴路等問題；檢查與編譯都不執行程式碼。
 - 語法檢查只編譯，不執行；無法處理的內容（空字元、過深的結構）轉成一般的錯誤。
 
-### 工作區（核心已實作）
+### 工作區
 
-變數與工作區在 `analysis/workspace.py`，檔案在 `analysis/workspacefile.py`。由模擬結果取得變數需要 `engine`，因此放在 `apps/results.py`。目前沒有介面。
+變數與工作區在 `analysis/workspace.py`，檔案在 `analysis/workspacefile.py`。由模擬結果取得變數需要 `engine`，因此放在 `apps/results.py`。
 
 - **變數不可修改**：數值與時間是唯讀的副本，因此介面、主控台與計算可以共用，不必互相通知陣列被改過。
 - **保留原本的單位**，不像模擬引擎一律使用 SI：匯入的資料才會和原始檔案相同，也沒有換算的捨入。使用變數的運算須自行以 `to` 換成需要的單位，不可假設是 SI。時間例外，一律是秒。
@@ -548,6 +548,13 @@
 - 不壓縮。開啟時拒絕壓縮過的內容，並確認內容不大於檔案，因此小檔案不能展開成極大的資料；陣列的大小與型別也在配置記憶體前檢查。
 - 只接受四種數值型別，不使用 pickle。損壞的內容由 ZIP 的檢查碼發現。
 - 目前是第 1 版；改變格式時的規則和模型檔相同，對照檔在 `tests/data/workspaces/`。
+
+**介面**（`gui/workspace_window.py`）是獨立的視窗，由主視窗在第一次使用時建立。
+
+- 工作區和模型分開開啟與存檔：同一份量測資料會用於多個模型，模型檔也不應因為資料而變大。
+- 變數不可修改，因此復原只需記住清單，未儲存的判斷只需比較是否為同一個物件，都不複製陣列。
+- 決定橫軸、拆開元素與檢查能否對應在 `analysis/curves.py`，不依賴 Qt。波形圖與工作區共用 `gui/plotting.py` 的外觀與取點；存檔的詢問共用 `gui/file_prompts.py`。
+- 獨立的視窗收不到主視窗的快速鍵，也可能蓋住它，因此**每個獨立視窗都必須有自己的緊急停止按鈕與 F12**。對話框由 `DeviceBar` 處理。
 
 ### 匯入文字檔（核心已實作）
 

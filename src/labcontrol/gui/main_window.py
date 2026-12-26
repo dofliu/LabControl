@@ -73,16 +73,19 @@ from labcontrol.core.modelfile import (
 )
 from labcontrol.engine.execution import Execution, RunState, RunStatus
 from labcontrol.engine.pacing import CycleStats
+from labcontrol.engine.recording import Result
 from labcontrol.gui.board_bar import BoardBar
 from labcontrol.gui.board_dialog import BoardDialog
 from labcontrol.gui.code_dialog import CodeDialog
 from labcontrol.gui.device_bar import DeviceBar
 from labcontrol.gui.device_dialog import DeviceDialog, Setup
 from labcontrol.gui.diagram_view import EXTERNAL, DiagramView
+from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.message_panel import MessagePanel
 from labcontrol.gui.panel_view import PanelView
 from labcontrol.gui.signal_table import SignalTable
 from labcontrol.gui.waveform import Waveform
+from labcontrol.gui.workspace_window import WorkspaceWindow
 
 SPEEDS = (0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, None)
 _REFRESH_MS = 50
@@ -100,7 +103,7 @@ _MESSAGE_MS = 5000  # 狀態列暫時訊息的顯示時間
 _RECOVERY_MS = 10_000  # 內容改變後，最久多少時間內寫入復原檔
 
 
-class MainWindow(QMainWindow):
+class MainWindow(FilePrompts, QMainWindow):
     def __init__(
         self, recovery_folder: Path | None = None, library_folder: Path | None = None
     ) -> None:
@@ -148,6 +151,7 @@ class MainWindow(QMainWindow):
         self._hold = False  # 使用者要求停在每一步，或斷點觸發；單步計算中也視為暫停，按鈕才不會閃爍
         self._stopping = False
         self._decimals = 2
+        self._workspace: WorkspaceWindow | None = None  # 第一次使用時才建立
 
         self.diagram = DiagramView(self._registry, self._library)
         self._build_actions()
@@ -202,6 +206,8 @@ class MainWindow(QMainWindow):
         self.side_action.setCheckable(True)
         self.side_action.setToolTip("同時顯示方塊圖、操作面板與波形圖（F9）")
         self.side_action.toggled.connect(self._show_side_by_side)
+        self.workspace_action = action("工作區", "Ctrl+Shift+W", self.show_workspace)
+        self.workspace_action.setToolTip("檢視、繪圖與儲存計算用的變數（Ctrl+Shift+W）")
         self.about_action = action("關於 LabControl", None, self.show_about)
         self.settings_action = action("模擬設定…", "Ctrl+E", self.diagram.edit_simulation)
         self.settings_action.setIconText("模擬設定")
@@ -233,7 +239,7 @@ class MainWindow(QMainWindow):
         simulation.addActions([self.next_action, self.previous_action])
         simulation.addSeparator()
         simulation.addAction(self.clear_breakpoints_action)
-        self.menuBar().addMenu("檢視").addAction(self.side_action)
+        self.menuBar().addMenu("檢視").addActions([self.side_action, self.workspace_action])
         library = self.menuBar().addMenu("模組庫")
         library.addActions([self.store_action, self.update_action])
         library.addSeparator()
@@ -260,7 +266,7 @@ class MainWindow(QMainWindow):
         self.endless_box.toggled.connect(self._change_stop_time)
         bar.addWidget(self.endless_box)
         bar.addAction(self.settings_action)
-        bar.addAction(self.side_action)
+        bar.addActions([self.side_action, self.workspace_action])
 
     def _build_central(self) -> None:
         welcome = QLabel(
@@ -673,10 +679,6 @@ class MainWindow(QMainWindow):
             text += f"（操作面板調整過的 {count} 個參數不會寫入模型）"
         self.statusBar().showMessage(visible(text), _MESSAGE_MS)
 
-    def _may_replace(self, path: Path, digest: str | None) -> bool:
-        """檔案在開啟或上次存檔後被其他程式改過時，先詢問；已被刪除時沒有東西可以取代。"""
-        return fingerprint(path) in (None, digest) or self._ask_to_replace(path.name)
-
     def _keep_original(self, path: Path, version: int) -> Path:
         try:
             return keep_copy(path, f"v{version}")
@@ -685,25 +687,6 @@ class MainWindow(QMainWindow):
                 f"無法保留原檔「{path.name}」，因此沒有存檔：{error.strerror or error}",
                 fix="確認資料夾有寫入權限，且磁碟還有空間；也可以用「另存模型…」存成其他名稱",
             ) from error
-
-    def _choose_path(self, title: str, suggested: Path, filters: str, suffix: str) -> Path | None:
-        """詢問存檔的位置。檔案已存在時，對話框會先詢問是否取代。"""
-        while True:
-            dialog = QFileDialog(self, title, str(suggested.parent), filters)
-            dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
-            dialog.setDefaultSuffix(suffix.removeprefix("."))
-            dialog.selectFile(suggested.name)
-            accepted = dialog.exec() == QFileDialog.DialogCode.Accepted
-            path = Path(dialog.selectedFiles()[0]) if accepted else None
-            dialog.deleteLater()
-            if path is None or path.suffix.lower() == suffix:
-                return path
-            # 「馬達.v2」的「.v2」會被當成副檔名而沒有補上。補上後的檔案如果已存在，
-            # 對話框還沒有詢問過是否取代，因此以新的名稱再問一次。
-            path = path.with_name(path.name + suffix)
-            if not path.exists():
-                return path
-            suggested = path
 
     def _may_discard(self, *, panel: bool = True) -> bool:
         """有未儲存的改變時先詢問；回傳是否可以繼續。``panel`` 表示面板也會被換掉。"""
@@ -716,20 +699,6 @@ class MainWindow(QMainWindow):
             return self.save() if panel or self._path is None else self._write_model(self._path)
         return answer == QMessageBox.StandardButton.Discard
 
-    def _ask_to_save(self, what: str) -> int:
-        buttons = QMessageBox.StandardButton
-        labels = {buttons.Save: "儲存", buttons.Discard: "不儲存", buttons.Cancel: "取消"}
-        return self._ask("儲存", f"{what}有未儲存的改變，要先儲存嗎？", labels)
-
-    def _ask_to_replace(self, name: str) -> bool:
-        buttons = QMessageBox.StandardButton
-        text = (
-            f"「{name}」在開啟或上次存檔之後，已被其他程式改過；現在儲存會取代那些改變。\n"
-            "要保留兩份時，先取消，再以「另存」存成其他名稱。"
-        )
-        labels = {buttons.Cancel: "取消", buttons.Yes: "取代"}
-        return self._ask("檔案已被改過", visible(text), labels) == buttons.Yes
-
     def _ask_to_keep(self, version: int) -> int:
         buttons = QMessageBox.StandardButton
         text = (
@@ -738,16 +707,6 @@ class MainWindow(QMainWindow):
         )
         labels = {buttons.Yes: "保留原檔", buttons.No: "不保留", buttons.Cancel: "取消存檔"}
         return self._ask("儲存舊版格式的檔案", text, labels)
-
-    def _ask(self, title: str, text: str, labels: dict[QMessageBox.StandardButton, str]) -> int:
-        """顯示問題；第一個按鈕是預設，按 Esc 等於取消。"""
-        box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
-        box.setTextFormat(Qt.TextFormat.PlainText)  # 檔名不可被當成 HTML
-        for button, label in labels.items():
-            box.addButton(button).setText(label)
-        box.setDefaultButton(next(iter(labels)))
-        box.setEscapeButton(QMessageBox.StandardButton.Cancel)
-        return box.exec()
 
     # --- 自動復原 ---
 
@@ -1379,6 +1338,8 @@ class MainWindow(QMainWindow):
         if status is not None:
             self.diagram.show_values(self._execution.latest[1])
             self._show_hits(status)
+        if self._workspace is not None:
+            self._workspace.set_result_available(self._has_result)
         halted = self._hold and not self._stopping
         self.new_action.setEnabled(not active)
         self.open_action.setEnabled(not active)
@@ -1459,10 +1420,29 @@ class MainWindow(QMainWindow):
         self._outcome = tuple(notices)
         self._show_messages()
 
-    def _show_error(self, title: str, error: LabControlError) -> None:
-        box = QMessageBox(QMessageBox.Icon.Warning, title, visible(str(error)), parent=self)
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        box.exec()
+    # --- 工作區 ---
+
+    def show_workspace(self) -> None:
+        """工作區是獨立的視窗，和模型無關：更換模型時變數不變。"""
+        if self._workspace is None:
+            self._workspace = WorkspaceWindow(self._finished_result, self.device_bar.emergency_stop)
+        self._workspace.set_result_available(self._has_result)
+        self._workspace.show()
+        if self._workspace.isMinimized():
+            self._workspace.showNormal()
+        self._workspace.raise_()
+        self._workspace.activateWindow()
+
+    @property
+    def _has_result(self) -> bool:
+        """執行過，而且已經結束；修改模型後，先前的結果不再對應這個模型。"""
+        if self._execution is None:
+            return False
+        state = self._execution.status.state
+        return state is not RunState.IDLE and not state.active
+
+    def _finished_result(self) -> Result | None:
+        return self._execution.simulation.result if self._has_result else None
 
     # --- 其他 ---
 
@@ -1486,6 +1466,13 @@ class MainWindow(QMainWindow):
         if not self._may_discard():
             event.ignore()
             return
+        if self._workspace is not None:
+            if self._workspace.modified:
+                self.show_workspace()  # 讓使用者看到詢問的是哪些變數
+            if not self._workspace.may_discard():
+                event.ignore()
+                return
+            self._workspace.close()
         self._recovery_timer.stop()
         if self._store is not None:
             with suppress(LabControlError):  # 刪不掉時，下次啟動會再詢問
