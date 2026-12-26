@@ -231,6 +231,33 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _controller(args: argparse.Namespace) -> int:
+    from labcontrol.apps.controller_code import generate_controller, save_controller
+    from labcontrol.core.hierarchy import Subsystem
+
+    model = _open(args.model).model
+    systems = {n: path for path, n, node in model.walk() if isinstance(node.block, Subsystem)}
+    if args.subsystem not in systems:
+        known = "、".join(f"「{name}」" for name in systems) or "（沒有子系統）"
+        raise LabControlError(f"模型中沒有子系統「{args.subsystem}」", fix=f"可用的名稱：{known}")
+    code = generate_controller(model, systems[args.subsystem])
+    path = Path(args.output)
+    if path.exists() and not args.overwrite:
+        raise LabControlError(
+            f"檔案已經存在：{path}", fix="加上 --overwrite 覆寫，或以 -o 指定其他檔案"
+        )
+    save_controller(path, code)
+    print(visible(f"已輸出 {path}（識別碼 {code.id:08x}，取樣週期 {code.period} 秒）"))
+    for what, symbol, ports in (("輸入", "u", code.inputs), ("輸出", "y", code.outputs)):
+        for port in ports:
+            count = f"，{port.size} 個數值" if port.size > 1 else ""
+            print(visible(f"  {what} {symbol}[{port.offset}]：{port.label}{count}"))
+    if code.skipped:
+        print(visible(f"[注意] 控制板不執行只記錄訊號的模組：{'、'.join(code.skipped)}"))
+    print("[注意] 尚未實機驗證；目前的韌體還不會執行這個程式")
+    return 0
+
+
 def _output_paths(args: argparse.Namespace, names: Sequence[str]) -> list[Path]:
     """決定並檢查輸出位置。在模擬之前完成，才不會算完才發現不能存檔。"""
     from labcontrol.apps.export import ExportError, csv_names
@@ -286,6 +313,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--approve-code", metavar="指紋", help="同意執行自訂程式碼；指紋由 check --show-code 取得"
     )
+
+    controller = commands.add_parser("controller", help="把模型中的子系統轉成控制板的 C++ 程式")
+    controller.add_argument("model", metavar="模型檔")
+    controller.add_argument("subsystem", metavar="子系統", help="名稱；在內層時寫成「外層 › 內層」")
+    controller.add_argument(
+        "-o", "--output", metavar="檔案", default="controller.cpp", help="預設為 controller.cpp"
+    )
+    controller.add_argument("--overwrite", action="store_true", help="覆寫已經存在的檔案")
     return parser
 
 
@@ -309,6 +344,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _show_user_library(args.folder)
             case "check":
                 return _check(args)
+            case "controller":
+                return _controller(args)
             case "run":
                 return _run(args)
             case _:

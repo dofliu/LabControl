@@ -81,6 +81,7 @@ pio run -e uno -t upload    # 或 nano、esp32
 | `firmware.h`、`firmware.cpp` | 協定、輸出狀態與看門狗，不使用 Arduino 的函式，因此可以在電腦上測試 |
 | `config.h` | 各種板子的通道 |
 | `board.h` | 操作腳位、時間、EEPROM 與晶片的看門狗 |
+| `controller.h` | 控制器程式的介面，由 [`labcontrol controller`](USER_GUIDE.md#產生控制器程式) 產生的 `controller.cpp` 實作；目前的韌體還不會呼叫 |
 | `labcontrol.ino` | 主迴圈 |
 
 測試方法見[測試文件](TESTING.md#控制板韌體)。

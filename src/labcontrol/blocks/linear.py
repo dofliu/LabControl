@@ -31,6 +31,7 @@ class LinearBlock(Block):
         outputs, inputs = d.shape
         self._sizes = inputs, outputs
         self._direct = bool(np.any(d))
+        self.matrices = a, b, c, d  # 供產生控制器程式使用，不可修改
         # 純量埠去掉該維度；np.dot 對純量、向量與矩陣都適用。
         self._a = a
         self._b = b[:, 0] if inputs == 1 else b

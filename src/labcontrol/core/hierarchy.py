@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -228,6 +228,22 @@ def origin(tree: Expanded, source: PortRef) -> PortRef | None:
             return source
         passed.add(source)
         source = tree.wires.get(target)
+    return None
+
+
+def trace(
+    tree: Expanded, target: PortRef, stop: Collection[PortRef] = frozenset()
+) -> PortRef | None:
+    """輸入埠 ``target`` 的訊號來源。先經過 ``stop`` 中的子系統輸入時，回傳該輸入；沒有接上時為 None。"""
+    passed: set[PortRef] = set()
+    while target not in passed and (source := tree.wires.get(target)) is not None:
+        passed.add(target)
+        behind = _behind(tree.nodes, source)
+        if behind is None:
+            return source
+        if behind in stop:
+            return behind
+        target = behind
     return None
 
 
