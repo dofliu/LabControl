@@ -17,8 +17,8 @@ from labcontrol.analysis.workspace import Variable
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.units import Temperature, combined_unit, conversion, is_temperature
 
-_EPSILON = float(np.finfo(np.float64).eps)
-_ILL_CONDITIONED = 1e6  # 達到這個條件數時提醒；常見的量測資料只有 3 到 5 位有效數字
+EPSILON = float(np.finfo(np.float64).eps)
+ILL_CONDITIONED = 1e6  # 達到這個條件數時提醒；常見的量測資料只有 3 到 5 位有效數字
 _MAX_LISTED = 8
 
 
@@ -80,10 +80,10 @@ def solve(a: Variable, b: Variable, name: str = "x") -> Solution:
     matrix = _square(a)
     right, per_time = _right_side(a, b)
     notes: list[str] = []
-    rows = _exponents(matrix, axis=1)
-    scaled = _scale(matrix, rows[:, None])
-    columns = _exponents(scaled, axis=0)
-    scaled = _scale(scaled, columns)
+    rows = exponents(matrix, axis=1)
+    scaled = scale(matrix, rows[:, None])
+    columns = exponents(scaled, axis=0)
+    scaled = scale(scaled, columns)
     _, s, vh = scipy.linalg.svd(scaled)
     rank = _rank(s, scaled.shape)
     if rank < len(matrix):
@@ -94,12 +94,12 @@ def solve(a: Variable, b: Variable, name: str = "x") -> Solution:
         )
     with np.errstate(over="ignore", invalid="ignore"):
         x = scipy.linalg.lu_solve(
-            scipy.linalg.lu_factor(scaled), _scale(right, rows[:, None]), check_finite=False
+            scipy.linalg.lu_factor(scaled), scale(right, rows[:, None]), check_finite=False
         )
-        x = _scale(x, columns[:, None])
+        x = scale(x, columns[:, None])
     adjusted = float(s[0] / s[-1])
-    if adjusted >= _ILL_CONDITIONED:
-        digits = int(-np.log10(adjusted * _EPSILON))
+    if adjusted >= ILL_CONDITIONED:
+        digits = int(-np.log10(adjusted * EPSILON))
         notes.append(
             f"「{a.name}」的條件數不佳（調整大小後約 {adjusted:.2g}）：資料的相對誤差最多會放大約"
             f" {adjusted:.2g} 倍，計算本身約剩 {digits} 位有效數字。殘差很小不代表解是準確的"
@@ -129,8 +129,8 @@ def least_squares(
     right, per_time = _right_side(a, b)
     notes: list[str] = []
     unknowns = matrix.shape[1]
-    columns = _exponents(matrix, axis=0)
-    scaled = _scale(matrix, columns)
+    columns = exponents(matrix, axis=0)
+    scaled = scale(matrix, columns)
     target = right
     if len(matrix) < unknowns:  # 補上 0 = 0，使 vh 包含全部的方向
         padding = unknowns - len(matrix)
@@ -148,18 +148,18 @@ def least_squares(
         x = vh[:rank].conj().T @ ((u[:, :rank].conj().T @ target) / s[:rank, None])
         if rank < unknowns:  # 還原大小後，扣除不影響方程式的方向，得到長度最小的解
             shift = columns - columns.max()
-            x = _scale(x, shift[:, None])
-            free, _ = np.linalg.qr(_scale(vh[rank:].conj().T, shift[:, None]))
+            x = scale(x, shift[:, None])
+            free, _ = np.linalg.qr(scale(vh[rank:].conj().T, shift[:, None]))
             x = x - free @ (free.conj().T @ x)
-            x = _scale(x, columns.max())
+            x = scale(x, columns.max())
         else:
-            x = _scale(x, columns[:, None])
+            x = scale(x, columns[:, None])
     if rank < unknowns:
         notes.append(
             f"資料不足以決定全部的未知數（秩 {rank}，少於 {unknowns}），這是長度最小的一組解"
         )
     adjusted = float(s[0] / s[rank - 1]) if rank else np.inf
-    if adjusted >= _ILL_CONDITIONED and rank:
+    if adjusted >= ILL_CONDITIONED and rank:
         notes.append(
             f"「{a.name}」的條件數不佳（調整大小後約 {adjusted:.2g}）：有些欄幾乎是其他欄的組合，"
             f"資料的相對誤差可能放大 {adjusted:.2g} 倍以上，各係數不宜單獨解讀"
@@ -170,8 +170,8 @@ def least_squares(
 def eigen(a: Variable) -> Eigen:
     """方陣的特徵值與特徵向量，``A v = λ v``。對稱（或 Hermitian）矩陣的特徵值一定是實數。"""
     matrix = _square(a)
-    level = _exponents(matrix)
-    work = _scale(matrix, level)
+    level = exponents(matrix)
+    work = scale(matrix, level)
     difference = float(np.abs(work - work.conj().T).max())
     symmetric = difference == 0.0
     notes = []
@@ -198,10 +198,10 @@ def eigen(a: Variable) -> Eigen:
     values, conditions = values[order], conditions[order]
     vectors = _oriented(vectors[:, order])
     with np.errstate(over="ignore", invalid="ignore"):
-        values = _scale(values, -level)
-        uncertainty = _scale(conditions * _EPSILON * size, -level)
+        values = scale(values, -level)
+        uncertainty = scale(conditions * EPSILON * size, -level)
     _check_result(values, vectors)
-    sensitive = np.flatnonzero(conditions >= _ILL_CONDITIONED)
+    sensitive = np.flatnonzero(conditions >= ILL_CONDITIONED)
     if len(sensitive):
         notes.append(
             f"第 {_listed(sensitive + 1)} 個特徵值對誤差很敏感"
@@ -284,7 +284,7 @@ def _decomposition(
     notes = []
     if rank < full:
         notes.append(f"「{a.name}」的秩是 {rank}，少於 {full}：有些列或欄是其他列或欄的組合")
-    elif condition >= _ILL_CONDITIONED:
+    elif condition >= ILL_CONDITIONED:
         notes.append(
             f"「{a.name}」的條件數不佳（約 {condition:.2g}），用這個分解解方程式會放大誤差；"
             "也可能只是各列或各欄的單位相差很大"
@@ -415,7 +415,7 @@ def _size(shape: tuple[int, ...]) -> str:
     return f" {shape[0]} 列 {shape[1]} 欄的矩陣"
 
 
-def _exponents(values: np.ndarray, axis: int | None = None) -> Any:
+def exponents(values: np.ndarray, axis: int | None = None) -> Any:
     """乘上 2 的幾次方後，各列或各欄最大的元素在 0.5 與 1 之間；全部是 0 時不改變。
 
     只使用 2 的次方，因此調整大小本身沒有捨入誤差。
@@ -424,7 +424,7 @@ def _exponents(values: np.ndarray, axis: int | None = None) -> Any:
     return -np.frexp(size)[1]
 
 
-def _scale(values: np.ndarray, exponents: Any) -> np.ndarray:
+def scale(values: np.ndarray, exponents: Any) -> np.ndarray:
     """乘上 2 的次方；``ldexp`` 在次方很大時也不會提早溢位。"""
     if np.iscomplexobj(values):
         result = np.empty(np.broadcast_shapes(values.shape, np.shape(exponents)), np.complex128)
@@ -436,7 +436,7 @@ def _scale(values: np.ndarray, exponents: Any) -> np.ndarray:
 
 def _rank(s: np.ndarray, shape: tuple[int, ...]) -> int:
     """小到和捨入誤差無法區分的奇異值視為 0。"""
-    return int(np.count_nonzero(s > max(shape) * _EPSILON * s[0]))
+    return int(np.count_nonzero(s > max(shape) * EPSILON * s[0]))
 
 
 def _condition(matrix: np.ndarray) -> float:

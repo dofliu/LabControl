@@ -1031,6 +1031,64 @@ print(risky.notes[0])
 - `eigen` 的 `conditions` 是各特徵值對誤差的敏感程度，`uncertainty` 是估計的計算誤差。重複的特徵值計算後可能略有不同，見 `notes`。
 - 結果都是工作區的變數，可以用 `workspace.add(current.x)` 加入。
 
+## 曲線擬合
+
+由量測資料估計係數，並列出每個係數的信賴區間。適用於多項式，以及由數個變數組成的算式；自訂的非線性算式排在 M4-6b，內插排在 M4-6c。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.fitting import fit_linear, fit_polynomial
+from labcontrol.analysis.workspace import Variable
+from labcontrol.core.units import Temperature
+
+# 感測器校正：由電壓換算溫度（示範用的數值，不是實測資料）
+voltage = Variable("電壓", [0.51, 0.99, 1.52, 2.01, 2.48, 3.02], "V")
+reference = Variable("溫度", [0, 10, 20, 30, 40, 50], "degC", temperature=Temperature.ABSOLUTE)
+line = fit_polynomial(voltage, reference, 1)
+for name, c in line.coefficients.items():
+    print(name, c.value.values.round(2), c.value.unit, "區間", round(c.low, 2), "到", round(c.high, 2))
+print("殘差標準差", round(line.residual_std, 3), "R²", round(line.r_squared, 5))
+
+reading = line.predict(Variable("讀值", [1750], "mV"))
+print("1.75 V 是", reading.value.values.round(2), "°C，單一讀值", reading.new_low.values.round(2), "到", reading.new_high.values.round(2))
+
+# 由力、加速度與速度估計質量與阻尼；以固定的亂數產生資料，真實值是 2 kg 與 0.8 N·s/m
+time = np.linspace(0, 5, 200)
+speed = Variable("速度", np.sin(2 * time), "m/s", time=time)
+acceleration = Variable("加速度", 2 * np.cos(2 * time), "m/s**2", time=time)
+noise = np.random.default_rng(1).normal(0, 0.1, 200)
+force = Variable("力", 2 * acceleration.values + 0.8 * speed.values + noise, "N", time=time)
+motion = fit_linear(force, {"質量": acceleration, "阻尼": speed}, constant=True)
+print("質量", motion["質量"].value.to("kg").values.round(3), "±", round(motion["質量"].standard_error, 3))
+print("阻尼", motion["阻尼"].value.to("N*s/m").values.round(3), "±", round(motion["阻尼"].standard_error, 3))
+```
+
+輸出：
+
+```text
+c0 -10.07 degC 區間 -11.02 到 -9.12
+c1 19.98 Δ°C/V 區間 19.5 到 20.47
+殘差標準差 0.367 R² 0.99969
+1.75 V 是 [24.9] °C，單一讀值 [23.8] 到 [26.]
+質量 2.0 ± 0.005
+阻尼 0.798 ± 0.01
+```
+
+| 函式 | 算式 | 係數的名稱 |
+|---|---|---|
+| `fit_polynomial(x, y, 次數)` | `y = c0 + c1·x + c2·x² + …`，最高 15 次；x 是 `None` 時使用 y 的時間 | `c0`、`c1`…… |
+| `fit_linear(y, {名稱: 變數})` | `y = 係數·變數 + …`；`constant=True` 另外估計常數項 | 自行指定，常數項是「常數」 |
+
+- **先看 `notes`**：曲線的形式不適合、係數難以分辨、離 0 太遠等問題都寫在這裡。空白表示沒有發現問題，不代表算式一定正確，仍應畫出 `residual` 檢查。
+- **係數**以名稱取得，例如 `fit["c1"]`：`value` 是有單位的變數，`standard_error` 是標準誤差，`low` 與 `high` 是信賴區間。預設是 95%，以 `confidence=0.99` 改變。
+- **信賴區間的前提**：算式的形式正確、x 沒有誤差，y 的誤差互相獨立、大小一致且接近常態分布。x 的雜訊很大時（例如由位置差分兩次得到加速度），估計的係數會有偏差（只有一個變數時偏小），而且區間不會反映這個偏差。
+- **R²** 接近 1 不代表算式正確。比較係數個數不同的算式時，用 `adjusted_r_squared`。沒有常數項的算式以 0 為基準，不能和有常數項的比較。
+- **預測**使用 `predict`，單位會自動換算。`low` 與 `high` 是曲線本身的區間；`new_low` 與 `new_high` 是再量測一次時單一讀值的區間。超出原本的資料範圍時會提醒。
+- **單位**：每個係數有自己的單位，例如 N 除以 m/s²，以 `to` 換算成 kg。溫度可以直接使用 °C，但沒有常數項時必須先換算成 K。
+- **資料不足時拒絕**，並指出是哪些係數不能分辨。含有 NaN 的資料須先移除，各變數要移除相同的筆。
+- 結果都是工作區的變數，可以用 `workspace.add(fit.residual)` 加入。
+
 ## 在命令列檢查與執行
 
 以上一節存成的 `first_order.lcmodel` 為例：

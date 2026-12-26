@@ -92,6 +92,7 @@
 | [資料匯入](USER_GUIDE.md#匯入資料)：CSV 等文字檔、單位、缺值與時間的檢查，以及匯入精靈 | 完成 | `test_importing.py`、`test_import_gui.py` | M4-2、M4-3b |
 | [主控台](USER_GUIDE.md#使用主控台)：在獨立的程序執行 Python 與腳本，可以中斷，和工作區交換變數 | 完成；Windows 尚未測試 | `test_console.py`、`test_console_gui.py` | M4-4a、M4-4b |
 | [線性代數](USER_GUIDE.md#線性代數)：聯立方程式、最小平方、特徵值、LU、QR、Cholesky、SVD，並提示條件數不佳的問題 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_linear.py` | M4-5 |
+| [曲線擬合](USER_GUIDE.md#曲線擬合)：多項式與多個變數的線性組合，信賴區間、殘差、擬合優度與預測 | 核心完成，目前只能以 Python 使用；自訂算式是 M4-6b，介面是 M4-11 | `test_fitting.py` | M4-6a |
 
 ## 後續模組
 

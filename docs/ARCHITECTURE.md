@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -611,6 +611,18 @@
 - 特徵向量與 QR 的正負號固定，不隨程式庫的版本改變。
 - **單位**由 `core/units.py` 的 `combined_unit` 推導，只整理寫法，不換算數值。零點不是絕對零度的溫度不能相乘，因此拒絕；結果是溫度的單位時，除非 A 沒有單位，否則當成溫差並說明。
 - 一個變數只有一個單位，因此不支援各欄單位不同的矩陣。
+
+### 曲線擬合（係數為線性的算式已實作）
+
+`analysis/fitting.py` 的 `fit_polynomial` 與 `fit_linear` 共用同一個計算，只有各欄的組成不同。
+
+- **先把各變數移到中央，再縮放到 -1 與 1 之間**，以奇異值分解求解後才換回原本的係數。x 離 0 很遠時，直接使用 1、x、x² 會因各欄幾乎成比例而失去有效位數。沒有常數項時不能移動，只縮放。
+- `predict` 使用移動後的形式計算。換回的係數在數學上相同，但代入時各項可能大到互相抵銷，因此損失 6 位以上時寫在 `notes`。
+- **移動會放大原本的捨入誤差**，因此判斷秩的界線乘上「中央的大小 ÷ 變化的範圍」。少了這一項，離 0 很遠的兩個成比例的變數會被當成可以分辨。
+- 誤差以殘差估計，自由度是筆數減係數個數，信賴區間使用 t 分布。不提供「已知量測誤差」的加權，需要時再加入。
+- 殘差的檢查使用相鄰殘差的相關係數：獨立的誤差約為 0、標準差約 1/√n，超過 3 倍時提醒。多項式依 x 排列，其餘依資料順序。
+- 每個變數是一個引數，因此各有單位；係數的單位由 y 與變數推導。常數項是 x 為 0 時的 y，所以 °C 只有在包含常數項時才能使用。
+- 和 NIST 的認證值比對，資料在 `tests/data/nist/`，屬於美國政府的公開資料，只供測試使用。
 
 ## 6. 模組註冊與外掛（模組部分已實作）
 
