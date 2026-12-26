@@ -46,10 +46,12 @@ def blocks_named(model: Model, name: str | None) -> tuple[str, ...]:
     return tuple(path for path, found, _ in model.walk() if found == name)
 
 
-def prepare(model: Model, settings: SimulationSettings) -> Simulation:
-    """編譯並檢查模擬設定；不執行模型中的自訂程式碼。"""
+def prepare(
+    model: Model, settings: SimulationSettings, plan: Plan | None = None
+) -> Simulation:
+    """編譯並檢查模擬設定；不執行模型中的自訂程式碼。``plan`` 是已經編譯好的計畫。"""
     simulation = Simulation(
-        compile_model(model),
+        compile_model(model) if plan is None else plan,
         settings.step,
         settings.solver,
         rtol=settings.rtol,

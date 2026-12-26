@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from labcontrol.core.errors import MissingDependencyError, SpecError
@@ -25,7 +25,7 @@ from labcontrol.io.device import (
     Reading,
 )
 from labcontrol.io.drivers import Driver, Target
-from labcontrol.io.protocol import Welcome
+from labcontrol.io.protocol import ControllerInfo, Welcome
 
 try:
     from serial import Serial, SerialException, SerialTimeoutException
@@ -160,6 +160,17 @@ class SerialDevice(Device):
 
     def _write(self, values: Mapping[str, float | bool]) -> None:
         self._link.client.write({self._indices[name]: value for name, value in values.items()})
+
+    def _controller(self) -> ControllerInfo | None:
+        return self._link.client.controller()
+
+    def _reset_controller(self, id: int) -> None:
+        self._link.client.reset_controller(id)
+
+    def _step_controller(
+        self, number: int, inputs: Sequence[float], outputs: int
+    ) -> tuple[float, ...]:
+        return self._link.client.step_controller(number, inputs, outputs)
 
     def _close(self) -> None:
         link, self._link = self._link, None

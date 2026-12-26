@@ -29,12 +29,16 @@ from test_controller_code import (
 )
 
 from labcontrol.apps.controller_code import UNO_MEMORY, generate_controller
+from labcontrol.apps.lockstep import Lockstep
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.simulation import Simulation
 from labcontrol.io.client import Client
 from labcontrol.io.device import (
     ChannelKind,
     DeviceError,
     DeviceLostError,
     DeviceStateError,
+    DeviceTimeoutError,
     Direction,
 )
 from labcontrol.io.protocol import (
@@ -777,6 +781,41 @@ def test_uno_controller_matches_the_simulation(burn, name):
         k += 1
     assert uno.clock() - start == pytest.approx(0.3, abs=0.03)
     assert client.discarded == 0
+
+
+@pytest.mark.parametrize("name", LOOPS)
+def test_uno_in_lockstep_matches_the_simulation(burn, name):
+    """整個閉迴路：引擎計算受控體，Uno 的執行檔計算控制器，包含遺失的回應。"""
+    model, path = LOOPS[name]
+    lockstep = Lockstep(model, path)
+    uno = burn(lockstep.code)
+    client, _, _ = connected(uno, 1, {})
+    lost = []
+
+    class Lossy:
+        """每 9 步遺失一次回應，由電腦重送。"""
+
+        controller, reset_controller = client.controller, client.reset_controller
+
+        def step_controller(self, number, inputs, outputs):
+            results = client.step_controller(number, inputs, outputs)
+            if number % 9 == 4 and number not in lost:
+                lost.append(number)
+                raise DeviceTimeoutError("遺失", fix="重送")
+            return results
+
+    lockstep.controller.device = Lossy()
+    plan = compile_model(model)
+    with Simulation(plan, "0.01") as pure, Simulation(lockstep.plan, "0.01") as remote:
+        pure.start()
+        remote.start()
+        for _ in range(1000):
+            expected = {s.ref: v for s, v in zip(plan.signals, pure.signals, strict=True)}
+            for signal, value in zip(lockstep.plan.signals, remote.signals, strict=True):
+                assert value == pytest.approx(expected[signal.ref], abs=5e-6), signal.ref
+            pure.advance()
+            remote.advance()
+    assert lockstep.steps == 101 and lockstep.retries == len(lost) == 11
 
 
 def test_uno_controller_state_is_lost_with_the_connection(burn):

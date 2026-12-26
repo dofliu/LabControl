@@ -13,18 +13,21 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 from numbers import Real
 from types import MappingProxyType, TracebackType
-from typing import Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import numpy as np
 
 from labcontrol.core.errors import LabControlError, SpecError
 from labcontrol.core.units import is_si
+
+if TYPE_CHECKING:
+    from labcontrol.io.protocol import ControllerInfo
 
 
 class DeviceError(LabControlError):
@@ -286,6 +289,25 @@ class Device(ABC):
     def _close(self) -> None:
         """釋放資源。"""
 
+    # 能執行控制器程式的裝置另外實作的方法。計算控制器不可改變任何輸出。
+
+    def _controller(self) -> ControllerInfo | None:
+        """裝置上的控制器程式；沒有時傳回 None。"""
+        raise self._no_controller()
+
+    def _reset_controller(self, id: int) -> None:
+        """回到時刻 0 的狀態；裝置上不是這個控制器時丟出 ``DeviceError``。"""
+        raise self._no_controller()
+
+    def _step_controller(
+        self, number: int, inputs: Sequence[float], outputs: int
+    ) -> tuple[float, ...]:
+        """計算第 ``number`` 步；步數和上一步相同時傳回原來的結果，不可重算。"""
+        raise self._no_controller()
+
+    def _no_controller(self) -> DeviceError:
+        return self._error(DeviceError, "不能執行控制器程式", "改用燒錄了控制器程式的控制板")
+
     # 使用者呼叫的方法
 
     @property
@@ -362,6 +384,32 @@ class Device(ABC):
                 accepted[name] = channel.convert(value)
             if accepted:
                 self._run(lambda: self._write(MappingProxyType(accepted)), "寫入")
+
+    def controller(self) -> ControllerInfo | None:
+        """裝置上的控制器程式；沒有時傳回 None。"""
+        with self._lock:
+            self._require_open("查詢控制器")
+            return self._run(self._controller, "查詢控制器")
+
+    def reset_controller(self, id: int) -> None:
+        """控制器回到時刻 0 的狀態，之後由第 0 步開始。"""
+        with self._lock:
+            self._require_open("重設控制器")
+            self._run(lambda: self._reset_controller(id), "重設控制器")
+
+    def step_controller(
+        self, number: int, inputs: Sequence[float], outputs: int
+    ) -> tuple[float, ...]:
+        """由裝置計算控制器的一步，不會改變任何輸出通道。
+
+        逾時後可以用相同的步數與輸入再呼叫一次，裝置不會重算。
+        """
+        with self._lock:
+            self._require_open("計算控制器")
+            return self._run(
+                lambda: self._step_controller(number, inputs, outputs),
+                f"計算控制器第 {number} 步",
+            )
 
     def close(self) -> None:
         """關閉連線。無論是否成功，之後都視為未連線。

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import hashlib
 import importlib
@@ -20,8 +21,10 @@ from labcontrol import __version__
 from labcontrol.core.errors import LabControlError, MissingDependencyError, visible
 
 if TYPE_CHECKING:
+    from labcontrol.apps.lockstep import Lockstep
     from labcontrol.core.model import Model
     from labcontrol.core.modelfile import ModelFile
+    from labcontrol.io.device import Device
 
 REQUIRED_PACKAGES = ("numpy", "scipy", "pint")
 GUI_PACKAGES = ("PySide6", "pyqtgraph")
@@ -204,16 +207,28 @@ def _run(args: argparse.Namespace) -> int:
     settings = dataclasses.replace(
         opened.settings, **{key: value for key, value in changes.items() if value is not None}
     )
+    if (args.controller is None) != (args.board is None):
+        raise LabControlError(
+            "--controller 與 --board 必須一起使用",
+            fix="以 --controller 指定子系統，以 --board 指定控制板的位置，"
+            "位置可以用 labcontrol devices 列出",
+        )
     _approve(opened.model, args.approve_code)
-    simulation = prepare(opened.model, settings)
+    lockstep = None
+    if args.controller is not None:
+        from labcontrol.apps.lockstep import Lockstep
+
+        lockstep = Lockstep(opened.model, _subsystem(opened.model, args.controller))
+    simulation = prepare(opened.model, settings, None if lockstep is None else lockstep.plan)
     names = [record.name for record in simulation.result.records]
     paths = _output_paths(args, names)
+    board = contextlib.nullcontext() if lockstep is None else _connect_board(args.board, lockstep)
 
     failure = None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RecordingLimitWarning)  # 結束後由 problems 說明
         try:
-            with simulation:
+            with board, simulation:
                 simulation.run(settings.stop_time)
         except LabControlError as error:
             failure = error
@@ -228,7 +243,35 @@ def _run(args: argparse.Namespace) -> int:
         print(f"模擬在 {simulation.time:g} 秒停止，沒有執行到結束時間", file=sys.stderr)
         raise failure
     print(f"模擬完成：{settings.solver}，步長 {settings.step} 秒，到 {settings.stop_time} 秒")
+    if lockstep is not None:
+        print(f"控制板計算了 {lockstep.steps} 步，逾時後重送 {lockstep.retries} 次")
     return 0
+
+
+def _subsystem(model: Model, name: str) -> str:
+    """名稱對應的子系統路徑。"""
+    from labcontrol.core.hierarchy import Subsystem
+
+    systems = {n: path for path, n, node in model.walk() if isinstance(node.block, Subsystem)}
+    if name not in systems:
+        known = "、".join(f"「{n}」" for n in systems) or "（沒有子系統）"
+        raise LabControlError(f"模型中沒有子系統「{name}」", fix=f"可用的名稱：{known}")
+    return systems[name]
+
+
+def _connect_board(address: str, lockstep: Lockstep) -> Device:
+    """連接執行控制器的控制板；不選用任何通道，因此不會驅動腳位。"""
+    from labcontrol.io.drivers import load_drivers
+
+    device = load_drivers().get("labcontrol.serial").identify(address)
+    label = device.verification_label()
+    print(visible(f"控制器「{lockstep.code.name}」由 {device.name} 計算（{label}）"))
+    print("[注意] 鎖步執行：電腦等控制板算完才前進，結果不代表即時效能")
+    if lockstep.code.skipped:
+        names = "、".join(lockstep.code.skipped)
+        print(visible(f"[注意] 控制板不執行只記錄訊號的模組：{names}，因此沒有它們的資料"))
+    lockstep.controller.device = device
+    return device.connect()
 
 
 def _controller(args: argparse.Namespace) -> int:
@@ -237,14 +280,9 @@ def _controller(args: argparse.Namespace) -> int:
         generate_controller,
         save_controller,
     )
-    from labcontrol.core.hierarchy import Subsystem
 
     model = _open(args.model).model
-    systems = {n: path for path, n, node in model.walk() if isinstance(node.block, Subsystem)}
-    if args.subsystem not in systems:
-        known = "、".join(f"「{name}」" for name in systems) or "（沒有子系統）"
-        raise LabControlError(f"模型中沒有子系統「{args.subsystem}」", fix=f"可用的名稱：{known}")
-    code = generate_controller(model, systems[args.subsystem])
+    code = generate_controller(model, _subsystem(model, args.subsystem))
     path = Path(args.output)
     if path.exists() and not args.overwrite:
         raise LabControlError(
@@ -323,6 +361,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--approve-code", metavar="指紋", help="同意執行自訂程式碼；指紋由 check --show-code 取得"
     )
+    run.add_argument(
+        "--controller", metavar="子系統", help="由控制板計算這個子系統（鎖步執行），須加上 --board"
+    )
+    run.add_argument("--board", metavar="位置", help="控制板的位置，例如 COM3；見 devices")
 
     controller = commands.add_parser("controller", help="把模型中的子系統轉成控制板的 C++ 程式")
     controller.add_argument("model", metavar="模型檔")

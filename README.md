@@ -41,6 +41,7 @@ labcontrol gui 模型檔      # 開啟圖形介面並載入模型檔
 labcontrol info     # 顯示版本、套件安裝情形與外掛狀態
 labcontrol check 模型檔    # 檢查模型檔
 labcontrol run 模型檔      # 執行模型檔，輸出 CSV
+labcontrol run 模型檔 --controller 子系統 --board COM3  # 由控制板計算控制器，尚未實機驗證
 labcontrol controller 模型檔 子系統  # 把控制器轉成 C++（可和韌體一起燒錄，尚未實機驗證）
 labcontrol devices  # 列出序列埠，不會連線
 labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用的子系統）

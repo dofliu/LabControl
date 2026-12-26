@@ -732,6 +732,7 @@ labcontrol run first_order.lcmodel      # 模擬並輸出 CSV
 | `--stop-time 秒`、`--step 秒` | 改用其他結束時間或步長，可用分數，例如 `1/3` |
 | `--solver 名稱` | 改用其他求解器：`euler`、`rk4`、`rk45`、`dop853`、`radau` |
 | `--approve-code 指紋` | 同意執行自訂程式碼，見下方 |
+| `--controller 子系統`、`--board 位置` | 由控制板計算這個子系統，兩者須一起使用，見[由控制板計算控制器](#由控制板計算控制器鎖步執行) |
 
 這些選項都不會修改模型檔。
 
@@ -768,7 +769,7 @@ labcontrol check tank.lcmodel --show-code
 
 ## 產生控制器程式
 
-> 產生的程式可以和韌體一起[燒錄](FIRMWARE.md#加入控制器程式)，但 LabControl 還不能在執行模型時使用它；控制器在環測試在後續版本加入。**尚未實機驗證。**
+> 產生的程式可以和韌體一起[燒錄](FIRMWARE.md#加入控制器程式)，再[由控制板計算控制器](#由控制板計算控制器鎖步執行)。**尚未實機驗證。**
 
 先把控制器的模組收成一個子系統，再把它轉成控制板使用的 C++：
 
@@ -792,6 +793,46 @@ labcontrol controller 模型檔 控制器 -o controller.cpp
 - 參數直接寫在程式中，修改後須重新產生。檔案開頭的識別碼 `kId` 由計算的內容決定，只改名稱時不變。
 - 模擬在狀態變成無限大或 NaN 時會停止並說明，控制板只檢查輸出，不檢查內部狀態。先在模擬中確認各種情形都正常。
 - 用來控制會動作的設備之前，須由人員檢查。
+
+## 由控制板計算控制器（鎖步執行）
+
+> **尚未實機驗證。** 只以虛擬序列埠、模擬的韌體與 simavr 中的 Uno 執行檔測試過。
+
+電腦模擬受控體，控制板計算控制器，用來確認燒錄的程式和模擬的結果相同，不需要接任何電路：
+
+1. 依上一節產生 `controller.cpp`，並和韌體一起[燒錄](FIRMWARE.md#加入控制器程式)。
+2. 接上 USB，以 `labcontrol devices` 找出控制板的位置，並關閉其他使用它的程式。
+3. 執行模型：
+
+```bash
+labcontrol run 模型檔 -o 控制板 --controller 控制器 --board COM3
+```
+
+4. 不加後面兩個選項再執行一次，輸出到另一個資料夾，就能比較兩份 CSV。
+
+- **鎖步**：每個取樣時刻，電腦等控制板算完才前進，因此倒單擺等快速系統也能測。模擬時間和實際時間無關，**結果不代表即時效能**。
+- 控制板不會驅動任何腳位。
+- 電腦先比對識別碼。修改模型的參數後須重新產生與燒錄，否則會拒絕執行。
+- 沒有回應時自動重送，最多 2 次，控制板不會重算；仍沒有回應或連線中斷時停止並說明原因，並輸出停止前的資料。
+- 控制板以單精度計算，因此和純模擬有很小的差異。在測試用的馬達與加熱器迴路中小於 0.000005，其他控制器可能較大。
+- **控制器的全部輸入須先算好才能送出。** 某個輸入在同一時刻需要控制器自己的輸出時會拒絕執行，即使純模擬可以執行。在這個回授加入單位延遲，或把這條路徑一起收進子系統。
+- 子系統內的示波器資料與記錄到工作區不執行，須移到子系統外。
+- 目前只能由命令列與 Python 使用，圖形介面還沒有這個功能。
+
+在 Python 中使用時，`device` 是由驅動的 `identify` 取得的控制板，`path` 是子系統的識別碼：
+
+```python
+from labcontrol.apps.lockstep import Lockstep
+from labcontrol.engine.simulation import Simulation
+
+lockstep = Lockstep(model, path)
+lockstep.controller.device = device
+with device.connect(), Simulation(lockstep.plan, "0.01") as simulation:
+    simulation.run("10")
+print(lockstep.steps, lockstep.retries)  # 計算的步數與重送的次數
+```
+
+執行中調整受控體的參數時，控制板已經算過目前的時刻，因此到下一個取樣時刻才反應。
 
 ## 外掛模組
 
