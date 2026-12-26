@@ -195,6 +195,11 @@ def combined_unit(*terms: tuple[str, float]) -> str:
     )
 
 
+def dimensions(unit: str) -> dict[str, float]:
+    """單位的因次與次方，例如 ``N`` 是質量 1、長度 1、時間 -2；角度沒有因次。"""
+    return {str(name): float(power) for name, power in _parse(unit).dimensionality.items()}
+
+
 def is_si(unit: str) -> bool:
     """單位是否不需換算就等於 SI，計算迴圈使用的單位都必須如此。"""
     si = conversion(unit, temperature=Temperature.ABSOLUTE if is_temperature(unit) else None)

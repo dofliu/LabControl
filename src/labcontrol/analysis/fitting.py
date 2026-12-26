@@ -1,6 +1,7 @@
 """曲線擬合：由量測資料估計係數，並說明係數有多可靠。
 
 適用於係數為線性的算式：多項式，以及由數個變數組成的 ``y = c1·x1 + c2·x2 + …``。
+其他的算式使用 ``expression_fitting``，兩者的結果都是 ``Fit``。
 輸入是工作區的 ``Variable``，每個係數有自己的單位。
 
 信賴區間的前提：算式的形式正確、x 沒有誤差，y 的誤差互相獨立、大小一致且接近常態分布。
@@ -9,7 +10,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -28,6 +29,10 @@ CONSTANT = "常數"
 
 class FitError(LabControlError):
     """資料不能用於擬合，或不足以決定係數。"""
+
+
+# 由各變數的數值計算 y，以及 y 的標準誤差是殘差標準差的幾倍。
+type Curve = Callable[[list[np.ndarray]], tuple[np.ndarray, np.ndarray]]
 
 
 @dataclass(frozen=True, eq=False)
@@ -67,7 +72,7 @@ class Fit:
     ``residual_std`` 是殘差的標準差（除以自由度 ``freedom``），單位和 y 相同，用來估計量測的誤差。
 
     ``r_squared`` 是判定係數；``adjusted_r_squared`` 另外扣除係數個數的影響，用來比較不同的算式。
-    算式沒有常數項時，兩者以 0 為基準，而不是 y 的平均。y 完全沒有變化時是 NaN。
+    線性的算式沒有常數項時，兩者以 0 為基準，而不是 y 的平均。y 完全沒有變化時是 NaN。
 
     ``correlation`` 是各係數估計誤差之間的相關係數，順序和 ``coefficients`` 相同；
     接近 1 或 -1 時，兩個係數難以分辨。
@@ -83,8 +88,9 @@ class Fit:
     correlation: np.ndarray
     confidence: float
     notes: tuple[str, ...]
-    _basis: _Basis = field(repr=False)
-    _solved: _Solved = field(repr=False)
+    _name: str = field(repr=False)
+    _terms: tuple[Variable, ...] = field(repr=False)
+    _curve: Curve = field(repr=False)
 
     def __getitem__(self, name: str) -> Coefficient:
         return self.coefficients[name]
@@ -94,25 +100,23 @@ class Fit:
 
         使用這個函式而不要自行代入係數：x 遠離 0 時，代入係數會損失有效位數。
         """
-        basis, solved = self._basis, self._solved
-        if len(terms) != len(basis.terms):
-            names = "、".join(term.name for term in basis.terms)
+        if len(terms) != len(self._terms):
+            names = "、".join(term.name for term in self._terms)
             raise FitError(
-                f"需要 {len(basis.terms)} 個變數，但提供了 {len(terms)} 個",
+                f"需要 {len(self._terms)} 個變數，但提供了 {len(terms)} 個",
                 fix=f"依序提供 {names}",
             )
-        used = [_converted(new, old) for new, old in zip(terms, basis.terms, strict=True)]
-        columns, time = _aligned(used)
-        design = basis.design(columns)
+        used = [_converted(new, old) for new, old in zip(terms, self._terms, strict=True)]
+        columns, time = aligned(used)
         with np.errstate(over="ignore", invalid="ignore"):
-            value = scale(design @ solved.work, -solved.level)
-            error = np.linalg.norm(design @ solved.spread, axis=1) * self.residual_std
+            value, spread = self._curve(columns)
+            error = spread * self.residual_std
             new = np.hypot(error, self.residual_std)
-        _check_result(value)
-        factor = _quantile(self.confidence, self.freedom)
+        check_result(value)
+        factor = quantile(self.confidence, self.freedom)
         y, notes = self.fitted, []
         outside = []
-        for column, old in zip(columns, basis.terms, strict=True):
+        for column, old in zip(columns, self._terms, strict=True):
             least, most = old.values.min(), old.values.max()
             margin = 1e-9 * max(abs(least), abs(most))  # 換算單位的捨入誤差不算超出
             if column.min() < least - margin or column.max() > most + margin:
@@ -123,7 +127,7 @@ class Fit:
             )
 
         def result(suffix: str, values: np.ndarray) -> Variable:
-            return Variable(f"{solved.name}_{suffix}", values, y.unit, time, y.temperature)
+            return Variable(f"{self._name}_{suffix}", values, y.unit, time, y.temperature)
 
         return Prediction(
             result("預測", value),
@@ -148,7 +152,7 @@ def fit_polynomial(
         if y.time is None:
             raise FitError(f"「{y.name}」不是時間序列，沒有時間可以當成 x", fix="指定 x")
         x = Variable("時間", y.time, "s", y.time)
-    columns, _ = _aligned([x, y])
+    columns, _ = aligned([x, y])
     different = len(np.unique(columns[0]))
     if different <= degree:
         raise FitError(
@@ -179,7 +183,7 @@ def fit_linear(
     if not constant:
         for variable in (*variables, y):
             _refuse_shifted_temperature(variable)
-    columns, _ = _aligned([*variables, y])
+    columns, _ = aligned([*variables, y])
     return _fit(
         _Basis(variables, names, tuple(columns[:-1]), None, constant), y, columns[-1], confidence
     )
@@ -244,33 +248,15 @@ class _Basis:
                 if self.constant:
                     matrix[-1, i] = -center / size
         except OverflowError:
-            raise _overflow() from None
+            raise overflow() from None
         if self.constant:
             matrix[-1, -1] = 1.0
         return matrix
 
 
-@dataclass(frozen=True, eq=False)
-class _Solved:
-    """計算用的係數 ``work``，以及由殘差標準差換成係數誤差的矩陣 ``spread``。
-
-    計算時 y 乘上 2 的 ``level`` 次方，避免平方後溢位；``spread`` 則和 y 的大小無關。
-    """
-
-    name: str
-    work: np.ndarray
-    spread: np.ndarray
-    level: int
-
-
 def _fit(basis: _Basis, y: Variable, target: np.ndarray, confidence: float) -> Fit:
-    if not (isinstance(confidence, (int, float)) and 0 < confidence < 1):
-        raise FitError(f"信賴水準 {confidence!r} 不合規定", fix="使用 0 與 1 之間的數，例如 0.95")
     count, unknowns = len(target), len(basis.names)
-    if count < unknowns:
-        raise FitError(
-            f"只有 {count} 筆資料，不能決定 {unknowns} 個係數", fix="增加資料，或減少係數"
-        )
+    check_settings(count, unknowns, confidence)
     notes: list[str] = []
     columns = [term.values for term in basis.terms]
     design = basis.design(columns)
@@ -284,21 +270,14 @@ def _fit(basis: _Basis, y: Variable, target: np.ndarray, confidence: float) -> F
             "可增加不同條件的資料或減少係數"
         )
 
-    level = int(exponents(target))
+    level = int(exponents(target))  # 乘上 2 的次方，避免平方後溢位
     scaled = scale(target, level)
     spread = vh.T / s
     work = spread @ (u.T @ scaled)
     fitted = design @ work
     residual = scaled - fitted
     freedom = count - unknowns
-    squares = float(residual @ residual)
-    deviation = math.sqrt(squares / freedom) if freedom else math.nan
-    base = scaled - scaled.mean() if basis.constant else scaled
-    total = float(base @ base) if np.ptp(target) or not basis.constant else 0.0
-    r_squared = 1 - squares / total if total else math.nan
-    adjusted = math.nan
-    if total and freedom:
-        adjusted = 1 - (squares / freedom) / (total / (count - basis.constant))
+    deviation, r_squared, adjusted = goodness(scaled, residual, freedom, constant=basis.constant)
 
     raw = basis.raw()
     with np.errstate(over="ignore", invalid="ignore"):
@@ -308,52 +287,41 @@ def _fit(basis: _Basis, y: Variable, target: np.ndarray, confidence: float) -> F
         deviation_y = float(scale(np.array(deviation), -level))
         errors = lengths * deviation_y
         fitted_y, residual_y = scale(fitted, -level), scale(residual, -level)
-    _check_result(values, lengths, fitted_y, residual_y)
+    check_result(values, lengths, fitted_y, residual_y)
     if not lengths.all():  # 係數小到只能存成 0
-        raise _overflow()
+        raise overflow()
     directions = to_raw / lengths[:, None]
     correlation = np.clip(directions @ directions.T, -1, 1)
-    correlation.flags.writeable = False
 
-    if not freedom:
-        notes.append("資料筆數和係數個數相同，曲線必定通過每一點，無法估計誤差")
-    elif deviation <= 32 * EPSILON * float(np.abs(scaled).max()):
-        notes.append("殘差和計算的捨入誤差一樣小，信賴區間沒有意義")
-    else:
-        order = np.argsort(columns[0], kind="stable") if basis.degree is not None else None
-        notes += _pattern(residual if order is None else residual[order], basis)
+    x = basis.terms[0] if basis.degree is not None else None
+    notes += residual_notes(scaled, residual, freedom, x)
     if not basis.constant:
         notes.append("算式沒有常數項，R² 以 0 為基準，不能和有常數項的算式比較")
     if basis.degree is not None:
         notes += _lost_digits(basis, values, columns[0], target)
 
-    factor = _quantile(confidence, freedom)
-    coefficients = {}
-    for i, name in enumerate(basis.names):
-        unit, temperature = _coefficient_unit(basis, i, y)
-        coefficients[name] = Coefficient(
-            Variable(name, values[i], unit, temperature=temperature),
-            float(errors[i]),
-            float(values[i] - factor * errors[i]),
-            float(values[i] + factor * errors[i]),
-        )
+    units = [_coefficient_unit(basis, i, y) for i in range(unknowns)]
     missing = [v.name for v in (*basis.terms, y) if v.unit is None]
     if missing and any(v.unit is not None for v in (*basis.terms, y)):
         notes.append(f"「{'、'.join(missing)}」沒有指定單位，因此相關的係數也沒有單位")
-    difference = None if y.temperature is None else Temperature.DIFFERENCE
-    return Fit(
-        MappingProxyType(coefficients),
-        Variable(f"{y.name}_擬合", fitted_y, y.unit, y.time, y.temperature),
-        Variable(f"{y.name}_殘差", residual_y, y.unit, y.time, difference),
-        freedom,
-        deviation_y,
-        r_squared,
-        adjusted,
-        correlation,
-        float(confidence),
-        tuple(notes),
-        basis,
-        _Solved(y.name, work, spread, level),
+
+    def curve(columns: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        design = basis.design(columns)
+        return scale(design @ work, -level), np.linalg.norm(design @ spread, axis=1)
+
+    return build_fit(
+        y,
+        coefficients=intervals(basis.names, units, values, errors, freedom, confidence),
+        fitted=fitted_y,
+        residual=residual_y,
+        freedom=freedom,
+        residual_std=deviation_y,
+        r_squared=(r_squared, adjusted),
+        correlation=correlation,
+        confidence=confidence,
+        notes=notes,
+        terms=basis.terms,
+        curve=curve,
     )
 
 
@@ -377,19 +345,6 @@ def _undetermined(basis: _Basis, null: np.ndarray) -> FitError:
         f"資料不能分辨係數「{'、'.join(names)}」：對應的變數成比例，或其中一個是其他的組合",
         fix="增加不同條件的資料，或移除其中一個係數",
     )
-
-
-def _pattern(residual: np.ndarray, basis: _Basis) -> list[str]:
-    """相鄰的殘差有相同的趨勢時提醒。獨立的誤差超過 3 倍標準差的機率約千分之一。"""
-    related = float(residual[1:] @ residual[:-1]) / float(residual @ residual)
-    if related <= 3 / math.sqrt(len(residual)):
-        return []
-    order = f"依「{basis.terms[0].name}」排列" if basis.degree is not None else "依資料順序"
-    note = (
-        f"{order}，相鄰的殘差有相同的趨勢（相關係數約 {related:.2f}）："
-        "算式的形式可能不適合，或誤差不獨立，實際的誤差會大於信賴區間"
-    )
-    return [note]
 
 
 def _lost_digits(basis: _Basis, values: np.ndarray, x: np.ndarray, target: np.ndarray) -> list[str]:
@@ -458,7 +413,112 @@ def _converted(new: Variable, old: Variable) -> Variable:
     return new.to(old.unit)
 
 
-def _aligned(variables: list[Variable]) -> tuple[list[np.ndarray], np.ndarray | None]:
+# --- 和 expression_fitting 共用 ---
+
+
+def check_settings(count: int, unknowns: int, confidence: float) -> None:
+    if not (isinstance(confidence, (int, float)) and 0 < confidence < 1):
+        raise FitError(f"信賴水準 {confidence!r} 不合規定", fix="使用 0 與 1 之間的數，例如 0.95")
+    if count < unknowns:
+        raise FitError(
+            f"只有 {count} 筆資料，不能決定 {unknowns} 個係數", fix="增加資料，或減少係數"
+        )
+
+
+def goodness(
+    y: np.ndarray, residual: np.ndarray, freedom: int, *, constant: bool
+) -> tuple[float, float, float]:
+    """殘差的標準差、判定係數與調整後的判定係數。"""
+    squares = float(residual @ residual)
+    deviation = math.sqrt(squares / freedom) if freedom else math.nan
+    base = y - y.mean() if constant else y
+    total = float(base @ base) if np.ptp(y) or not constant else 0.0
+    if not total:
+        return deviation, math.nan, math.nan
+    adjusted = 1 - (squares / freedom) / (total / (len(y) - constant)) if freedom else math.nan
+    return deviation, 1 - squares / total, adjusted
+
+
+def residual_notes(
+    y: np.ndarray, residual: np.ndarray, freedom: int, x: Variable | None
+) -> list[str]:
+    """由殘差檢查算式是否適合。``x`` 是決定順序的變數，None 表示依資料的順序。
+
+    獨立的誤差使相鄰殘差的相關係數超過 3 倍標準差的機率約千分之一。
+    """
+    if not freedom:
+        return ["資料筆數和係數個數相同，曲線必定通過每一點，無法估計誤差"]
+    if math.sqrt(residual @ residual / freedom) <= 32 * EPSILON * float(np.abs(y).max()):
+        return ["殘差和計算的捨入誤差一樣小，信賴區間沒有意義"]
+    if x is not None:
+        residual = residual[np.argsort(x.values, kind="stable")]
+    related = float(residual[1:] @ residual[:-1]) / float(residual @ residual)
+    if related <= 3 / math.sqrt(len(residual)):
+        return []
+    order = f"依「{x.name}」排列" if x is not None else "依資料順序"
+    note = (
+        f"{order}，相鄰的殘差有相同的趨勢（相關係數約 {related:.2f}）："
+        "算式的形式可能不適合，或誤差不獨立，實際的誤差會大於信賴區間"
+    )
+    return [note]
+
+
+def intervals(
+    names: Sequence[str],
+    units: Sequence[tuple[str | None, Temperature | None]],
+    values: np.ndarray,
+    errors: np.ndarray,
+    freedom: int,
+    confidence: float,
+) -> dict[str, Coefficient]:
+    margins = quantile(confidence, freedom) * errors
+    return {
+        name: Coefficient(
+            Variable(name, value, unit, temperature=temperature),
+            float(error),
+            float(value - margin),
+            float(value + margin),
+        )
+        for name, (unit, temperature), value, error, margin in zip(
+            names, units, values, errors, margins, strict=True
+        )
+    }
+
+
+def build_fit(
+    y: Variable,
+    *,
+    coefficients: dict[str, Coefficient],
+    fitted: np.ndarray,
+    residual: np.ndarray,
+    freedom: int,
+    residual_std: float,
+    r_squared: tuple[float, float],
+    correlation: np.ndarray,
+    confidence: float,
+    notes: list[str],
+    terms: tuple[Variable, ...],
+    curve: Curve,
+) -> Fit:
+    difference = None if y.temperature is None else Temperature.DIFFERENCE
+    correlation.flags.writeable = False
+    return Fit(
+        MappingProxyType(coefficients),
+        Variable(f"{y.name}_擬合", fitted, y.unit, y.time, y.temperature),
+        Variable(f"{y.name}_殘差", residual, y.unit, y.time, difference),
+        freedom,
+        residual_std,
+        *r_squared,
+        correlation,
+        float(confidence),
+        tuple(notes),
+        y.name,
+        terms,
+        curve,
+    )
+
+
+def aligned(variables: list[Variable]) -> tuple[list[np.ndarray], np.ndarray | None]:
     """各變數的數值與共用的時間；每筆資料必須是一個實數，且各變數的筆數與時刻相同。"""
     first = variables[0]
     for variable in variables:
@@ -494,14 +554,14 @@ def _aligned(variables: list[Variable]) -> tuple[list[np.ndarray], np.ndarray | 
     return [variable.values for variable in variables], first.time
 
 
-def _quantile(confidence: float, freedom: int) -> float:
+def quantile(confidence: float, freedom: int) -> float:
     return float(scipy.stats.t.ppf((1 + confidence) / 2, freedom)) if freedom else math.nan
 
 
-def _check_result(*arrays: np.ndarray) -> None:
+def check_result(*arrays: np.ndarray) -> None:
     if not all(np.isfinite(array).all() for array in arrays):
-        raise _overflow()
+        raise overflow()
 
 
-def _overflow() -> FitError:
+def overflow() -> FitError:
     return FitError("計算結果超出浮點數的範圍", fix="改用大小較適中的單位")

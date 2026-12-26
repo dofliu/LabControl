@@ -412,7 +412,7 @@
 | 文字 | 中心 x, 中心 y, 字高, "內容" | 顏色 |
 
 - 設定寫成 `顏色=紅`；空心只寫 `空心`。顏色可用黑、灰、藍、綠、黃、紅，深色背景時黑色改為白色。
-- 必填的數值與角度可以是算式：`+ - * / **`、括號、`pi`，以及 `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2`、`sqrt`、`hypot`、`abs`、`min`、`max`、`radians`、`degrees`。粗細（畫面的點）與圈數只能是數字。
+- 必填的數值與角度可以是算式：`+ - * / **`、括號、`pi`，以及 `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2`、`exp`、`log`（自然對數）、`log10`、`sqrt`、`hypot`、`abs`、`min`、`max`、`radians`、`degrees`。粗細（畫面的點）與圈數只能是數字。
 - 座標向右與向上為正，水平與垂直的比例相同。角度以弧度計算，逆時針為正；要用度時寫成 `角度=radians(30)`。
 - 訊號的值使用「換算單位」，空白時和模型相同。布林訊號是 1 或 0，不能使用列舉。
 - 算不出位置（例如除以 0）、大小是負數，或整個圖形在畫面以外時，元件下方會說明。
@@ -1033,7 +1033,7 @@ print(risky.notes[0])
 
 ## 曲線擬合
 
-由量測資料估計係數，並列出每個係數的信賴區間。適用於多項式，以及由數個變數組成的算式；自訂的非線性算式排在 M4-6b，內插排在 M4-6c。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11。
+由量測資料估計係數，並列出每個係數的信賴區間。適用於多項式、由數個變數組成的算式，以及[自訂的算式](#以自訂的算式擬合)；內插排在 M4-6c。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11。
 
 ```python
 import numpy as np
@@ -1088,6 +1088,58 @@ c1 19.98 Δ°C/V 區間 19.5 到 20.47
 - **單位**：每個係數有自己的單位，例如 N 除以 m/s²，以 `to` 換算成 kg。溫度可以直接使用 °C，但沒有常數項時必須先換算成 K。
 - **資料不足時拒絕**，並指出是哪些係數不能分辨。含有 NaN 的資料須先移除，各變數要移除相同的筆。
 - 結果都是工作區的變數，可以用 `workspace.add(fit.residual)` 加入。
+
+### 以自訂的算式擬合
+
+係數可以出現在算式的任何位置，例如時間常數、頻率或次方。這類問題要由**起始值**逐步改善，因此每個係數都要填一個大概的數字。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.expression_fitting import Start, fit_expression
+from labcontrol.analysis.fitting import FitError
+from labcontrol.analysis.workspace import Variable
+
+# 電容放電；以固定的亂數產生資料，真實值是 5 V 與 47 ms
+time = np.linspace(0, 0.2, 100)
+noise = np.random.default_rng(2).normal(0, 0.03, 100)
+voltage = Variable("電壓", 5 * np.exp(-time / 0.047) + noise, "V", time=time)
+
+fit = fit_expression(
+    voltage,
+    "U0 * exp(-t / tau)",
+    {"t": None},  # None 表示使用電壓的時間
+    {"U0": Start(1, "V"), "tau": Start(0.1, "s", low=0)},
+)
+for name, c in fit.coefficients.items():
+    print(name, c.value.values.round(4), c.value.unit, "區間", round(c.low, 4), "到", round(c.high, 4))
+print("時間常數", fit["tau"].value.to("ms").values.round(1), "ms，提醒", fit.notes)
+
+# 起始值離答案太遠時拒絕，不會給出錯誤的數字
+try:
+    fit_expression(voltage, "U0 * exp(-t / tau)", {"t": None}, {"U0": 1, "tau": -1})
+except FitError as error:
+    print(error.reason.split("，")[0])
+```
+
+輸出：
+
+```text
+U0 4.9974 V 區間 4.9747 到 5.0202
+tau 0.0471 s 區間 0.0467 到 0.0474
+時間常數 47.1 ms，提醒 ()
+沒有收斂
+```
+
+- **算式**可以使用 `+ - * / **`、括號、`pi`，以及 `exp`、`log`（自然對數）、`log10`、`sqrt`、`sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2`、`hypot`、`abs`、`min`、`max`、`radians`、`degrees`。名稱可以用中文，但不能和函數相同。
+- **起始值**寫成 `Start(數值, "單位", low=下限, high=上限)`，不需要單位與範圍時直接給數字。先畫圖估計：時間常數約是降到 37% 的時間，頻率由相鄰的峰值估計。時間常數、質量等不會是負數的係數，設定 `low=0` 後更容易找到答案。
+- **沒有收斂時拒絕**，並列出停在哪裡。資料不能決定係數時也拒絕，例如 `a * b * x` 只能決定兩者的乘積。
+- **有答案也要畫圖確認**。算式可能有多個差距較小的位置，程式只能找到起始值附近的一個；正弦波的頻率尤其如此，應改用不同的起始值再試一次。
+- **係數停在界限**時沒有信賴區間，寫在 `notes`；其他係數的區間是把它固定在界限時的結果。
+- **信賴區間是近似值**：前提和上面相同，另外以直線近似算式在答案附近的變化。近似不好時寫在 `notes`；資料超過 10 萬筆時不做這項檢查。
+- **單位**：算式直接使用各變數的數值，不會換算，三角函數的引數是弧度。變數與係數都指定單位時，會檢查算式兩邊是否一致，以及是否混用 ms 與 s 這類大小不同的單位。
+- **R²** 以 y 的平均為基準。非線性的算式不適合只看 R²，以 `residual` 與 `residual_std` 判斷較可靠。
+- `predict` 的用法和前面相同，依 `variables` 的順序提供變數。
 
 ## 在命令列檢查與執行
 
