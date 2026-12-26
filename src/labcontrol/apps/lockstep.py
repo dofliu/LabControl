@@ -2,11 +2,15 @@
 
 每個取樣時刻，電腦先算好控制器的全部輸入，送給控制板計算一步，再以傳回的輸出計算受控體。
 控制板不驅動任何腳位，因此不經過安全管理。模擬時間和實際時間無關，結果不代表即時效能。
+
+即時模式（``Lockstep.realtime``）的計算與結果都相同，只是每個取樣時刻配合實際時間開始，並量測
+週期、抖動與逾時，用來確認控制板與通訊是否來得及。模擬中沒有加入通訊的延遲。
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -20,6 +24,8 @@ from labcontrol.core.model import Model, PortRef
 from labcontrol.core.signals import SignalKind
 from labcontrol.core.spec import BlockSpec, PortSpec, SampleTime
 from labcontrol.engine.compiler import Plan, Step, compile_model
+from labcontrol.engine.pacing import Spread
+from labcontrol.engine.realtime import RealTime
 from labcontrol.io.device import Device, DeviceStateError, DeviceTimeoutError
 
 RETRIES = 2
@@ -44,6 +50,8 @@ class BoardController(Block):
         self.device: Device | None = None
         self.retries = 0
         self.steps = 0
+        self.clock = time.perf_counter
+        self.responses = Spread()
         self._ports = tuple(outputs)
         self._size = sum(port.size for port in code.outputs)
         self._results: tuple[Any, ...] = ()
@@ -62,6 +70,7 @@ class BoardController(Block):
         if self.device is None:
             raise DeviceStateError("還沒有指定執行控制器的控制板", fix="先連接控制板再開始")
         self.steps = self.retries = 0
+        self.responses = Spread()
         self._check_program()
         self.device.reset_controller(self.code.id)
         return BlockState()
@@ -86,7 +95,9 @@ class BoardController(Block):
         if number == self.steps - 1:
             return self._results
         values = [float(x) for value in u for x in np.ravel(value)]
+        begun = self.clock()
         results = self._step(number, values)
+        self.responses.add(self.clock() - begun)
         self._results = tuple(_shaped(results, port) for port in self._ports)
         self.steps = number + 1
         return self._results
@@ -156,6 +167,22 @@ class Lockstep:
     def retries(self) -> int:
         """這次執行中，逾時後重送的次數。"""
         return self.controller.retries
+
+    @property
+    def response(self) -> tuple[float, float] | None:
+        """每一步由送出要求到收到結果的平均與最長時間（秒），包含重送；還沒計算時為 None。"""
+        times = self.controller.responses
+        return (times.mean, times.high) if times.count else None
+
+    def realtime(
+        self,
+        *,
+        clock: Callable[[], float] = time.perf_counter,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> RealTime:
+        """依控制器的取樣週期即時執行的設定，和 ``plan`` 的模擬一起交給 ``Execution``。"""
+        self.controller.clock = clock
+        return RealTime(exchange=self.code.period, clock=clock, sleep=sleep)
 
 
 def _replaced(plan: Plan, remote: Step) -> Plan:

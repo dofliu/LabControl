@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from labcontrol.apps.lockstep import Lockstep
     from labcontrol.core.model import Model
     from labcontrol.core.modelfile import ModelFile
+    from labcontrol.engine.execution import Execution
     from labcontrol.io.device import Device
 
 REQUIRED_PACKAGES = ("numpy", "scipy", "pint")
@@ -213,23 +214,35 @@ def _run(args: argparse.Namespace) -> int:
             fix="以 --controller 指定子系統，以 --board 指定控制板的位置，"
             "位置可以用 labcontrol devices 列出",
         )
+    if args.realtime and args.controller is None:
+        raise LabControlError(
+            "--realtime 只能和 --controller 一起使用",
+            fix="以 --controller 與 --board 指定由控制板計算的子系統，或移除 --realtime",
+        )
     _approve(opened.model, args.approve_code)
-    lockstep = None
+    lockstep = execution = None
     if args.controller is not None:
         from labcontrol.apps.lockstep import Lockstep
 
         lockstep = Lockstep(opened.model, _subsystem(opened.model, args.controller))
     simulation = prepare(opened.model, settings, None if lockstep is None else lockstep.plan)
+    if args.realtime:
+        from labcontrol.engine.execution import Execution
+
+        execution = Execution(simulation, settings.stop_time, realtime=lockstep.realtime())
     names = [record.name for record in simulation.result.records]
     paths = _output_paths(args, names)
-    board = contextlib.nullcontext() if lockstep is None else _connect_board(args.board, lockstep)
+    board = contextlib.nullcontext() if lockstep is None else _connect_board(args, lockstep)
 
     failure = None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RecordingLimitWarning)  # 結束後由 problems 說明
         try:
             with board, simulation:
-                simulation.run(settings.stop_time)
+                if execution is None:
+                    simulation.run(settings.stop_time)
+                else:
+                    _run_realtime(execution)
         except LabControlError as error:
             failure = error
     result = simulation.result
@@ -241,11 +254,45 @@ def _run(args: argparse.Namespace) -> int:
         print(visible(str(problem)), file=sys.stderr)
     if failure is not None:
         print(f"模擬在 {simulation.time:g} 秒停止，沒有執行到結束時間", file=sys.stderr)
+        if execution is not None:
+            _show_timing(execution, lockstep)
         raise failure
     print(f"模擬完成：{settings.solver}，步長 {settings.step} 秒，到 {settings.stop_time} 秒")
     if lockstep is not None:
         print(f"控制板計算了 {lockstep.steps} 步，逾時後重送 {lockstep.retries} 次")
+    if execution is not None:
+        _show_timing(execution, lockstep)
     return 0
+
+
+def _run_realtime(execution: Execution) -> None:
+    """執行到結束；發生的錯誤在這裡丟出，按 Ctrl+C 時先停止再離開。"""
+    with execution:
+        execution.start()
+        while not execution.wait(0.2):  # Windows 上不限時的等待不能以 Ctrl+C 中斷
+            pass
+    if execution.status.error is not None:
+        raise execution.status.error
+
+
+def _show_timing(execution: Execution, lockstep: Lockstep) -> None:
+    timing, response = execution.status.timing, lockstep.response
+
+    def ms(seconds: float | None) -> str:
+        return "—" if seconds is None else f"{1000 * seconds:.2f}"
+
+    print(
+        f"即時執行（毫秒）：週期設定 {ms(timing.period)}，平均 {ms(timing.mean_period)}，"
+        f"最短 {ms(timing.min_period)}，最長 {ms(timing.max_period)}，抖動 {ms(timing.jitter)}"
+    )
+    if response is not None:
+        print(f"控制板的回應（毫秒）：平均 {ms(response[0])}，最長 {ms(response[1])}")
+    print(f"逾時 {timing.overruns} 次，略過 {timing.skipped} 個週期")
+    if timing.overruns or timing.skipped:
+        print(
+            f"[注意] 有的週期來不及算完，模擬比實際時間慢 {timing.lag:g} 秒；計算結果不受影響，"
+            "但這個取樣週期對這台電腦與控制板太短"
+        )
 
 
 def _subsystem(model: Model, name: str) -> str:
@@ -259,14 +306,17 @@ def _subsystem(model: Model, name: str) -> str:
     return systems[name]
 
 
-def _connect_board(address: str, lockstep: Lockstep) -> Device:
+def _connect_board(args: argparse.Namespace, lockstep: Lockstep) -> Device:
     """連接執行控制器的控制板；不選用任何通道，因此不會驅動腳位。"""
     from labcontrol.io.drivers import load_drivers
 
-    device = load_drivers().get("labcontrol.serial").identify(address)
+    device = load_drivers().get("labcontrol.serial").identify(args.board)
     label = device.verification_label()
     print(visible(f"控制器「{lockstep.code.name}」由 {device.name} 計算（{label}）"))
-    print("[注意] 鎖步執行：電腦等控制板算完才前進，結果不代表即時效能")
+    if args.realtime:
+        print("[注意] 即時模式：時間由作業系統安排，不保證每次都準時；模擬中沒有加入通訊的延遲")
+    else:
+        print("[注意] 鎖步執行：電腦等控制板算完才前進，結果不代表即時效能")
     if lockstep.code.skipped:
         names = "、".join(lockstep.code.skipped)
         print(visible(f"[注意] 控制板不執行只記錄訊號的模組：{names}，因此沒有它們的資料"))
@@ -365,6 +415,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--controller", metavar="子系統", help="由控制板計算這個子系統（鎖步執行），須加上 --board"
     )
     run.add_argument("--board", metavar="位置", help="控制板的位置，例如 COM3；見 devices")
+    run.add_argument(
+        "--realtime",
+        action="store_true",
+        help="配合實際時間執行，並顯示週期、抖動與逾時；須加上 --controller",
+    )
 
     controller = commands.add_parser("controller", help="把模型中的子系統轉成控制板的 C++ 程式")
     controller.add_argument("model", metavar="模型檔")

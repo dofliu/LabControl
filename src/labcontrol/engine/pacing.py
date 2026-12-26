@@ -88,7 +88,7 @@ class CycleStats:
         return self.skipped * self.period
 
 
-class _Spread:
+class Spread:
     """逐筆累計平均、標準差與範圍（Welford 演算法），不保留資料。"""
 
     def __init__(self) -> None:
@@ -119,7 +119,7 @@ class CycleTimer(Pacer):
     def __init__(self, period: float) -> None:
         self.period = period
         self._cycles = self._overruns = self._skipped = 0
-        self._periods, self._work = _Spread(), _Spread()
+        self._periods, self._work = Spread(), Spread()
         self._begun: float | None = None  # 最近一次開始的時刻
         super().__init__(1.0)
 

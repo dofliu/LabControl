@@ -733,6 +733,7 @@ labcontrol run first_order.lcmodel      # 模擬並輸出 CSV
 | `--solver 名稱` | 改用其他求解器：`euler`、`rk4`、`rk45`、`dop853`、`radau` |
 | `--approve-code 指紋` | 同意執行自訂程式碼，見下方 |
 | `--controller 子系統`、`--board 位置` | 由控制板計算這個子系統，兩者須一起使用，見[由控制板計算控制器](#由控制板計算控制器鎖步執行) |
+| `--realtime` | 和上面兩個選項一起使用：配合實際時間執行，並顯示週期、抖動與逾時，見[即時模式](#即時模式) |
 
 這些選項都不會修改模型檔。
 
@@ -833,6 +834,47 @@ print(lockstep.steps, lockstep.retries)  # 計算的步數與重送的次數
 ```
 
 執行中調整受控體的參數時，控制板已經算過目前的時刻，因此到下一個取樣時刻才反應。
+
+### 即時模式
+
+> **尚未實機驗證。** 週期與回應時間以你的電腦和控制板實際量到的為準。
+
+鎖步執行的結果正確後，加上 `--realtime`，確認控制板與通訊是否來得及：
+
+```bash
+labcontrol run 模型檔 -o 即時 --controller 控制器 --board COM3 --realtime
+```
+
+每個取樣時刻改為配合實際時間開始，因此模擬 10 秒就需要約 10 秒。結束後顯示（單位是毫秒）：
+
+| 項目 | 意義 |
+|---|---|
+| 週期 | 相鄰兩次開始的間隔：設定值、平均、最短與最長 |
+| 抖動 | 週期的標準差 |
+| 控制板的回應 | 由送出要求到收到結果，包含通訊、計算與逾時後的重送 |
+| 逾時 | 到了下一次該開始的時刻，還沒有算完的次數 |
+| 略過 | 因為來不及而略過的週期數；模擬會比實際時間慢這麼多個週期 |
+
+- **計算結果和鎖步執行相同**，即使逾時也一樣，因為電腦仍等到控制板的結果才前進。這個模式只量測時間，**模擬中沒有加入通訊的延遲**，因此不能用來判斷延遲對穩定性的影響。
+- 出現逾時，代表這個取樣週期對這台電腦與控制板太短。關閉其他程式後再試一次，或加長控制器的取樣週期。
+- 電腦的作業系統不保證每次都準時。倒單擺等快速系統的控制，應該由控制板直接讀取感測器，不要經過電腦。
+- 開始時的確認與重設時間較長，因此時刻 0 不列入。
+- 只能使用 `euler` 或 `rk4`。
+- 按 Ctrl+C 中斷時不輸出 CSV。
+
+在 Python 中使用時，把 `lockstep.realtime()` 交給 `Execution`：
+
+```python
+from labcontrol.engine.execution import Execution
+
+simulation = Simulation(lockstep.plan, "0.01")
+with device.connect(), Execution(simulation, "10", realtime=lockstep.realtime()) as execution:
+    execution.start()
+    execution.wait()
+print(execution.status.timing, lockstep.response)  # 週期的量測；回應的平均與最長時間（秒）
+```
+
+發生錯誤時不會丟出例外，而是記在 `execution.status.error`。
 
 ## 外掛模組
 

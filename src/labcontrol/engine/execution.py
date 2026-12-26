@@ -310,6 +310,9 @@ class Execution:
         try:
             self._apply()
             self._cycle(self.simulation.start, 0)
+            if self._realtime is not None and self._realtime.exchange is not None:
+                with self._changed:
+                    self._pacer.restart()  # 其中包含確認外部狀態的時間，不列入量測
             while not isinstance(action := self._next(), RunState):
                 action()
             outcome = action

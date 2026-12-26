@@ -73,6 +73,9 @@ class RealTime:
     執行並量測。``wiring`` 是「模型的通道 → 裝置的通道」，沒有列出的使用相同的名稱；它屬於這台
     電腦的設定，不存在模型中。
 
+    ``exchange`` 是模組自行和外部交換資料的週期，例如由控制板計算的控制器；即時執行的週期會
+    配合它。這類模組開始時要先確認外部的狀態，因此時刻 0 不列入工作時間與逾時。
+
     連線與啟用輸出由呼叫者負責，這裡只會停用。``clock`` 與 ``sleep`` 供測試替換。
     """
 
@@ -81,11 +84,13 @@ class RealTime:
         outputs: SafeOutputs | None = None,
         wiring: Mapping[str, str] | None = None,
         *,
+        exchange: Fraction | None = None,
         clock: Callable[[], float] = time.perf_counter,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._outputs = outputs
         self._wiring = dict(wiring or {})
+        self.exchange = exchange
         self.clock = clock
         self.sleep = sleep
 
@@ -100,10 +105,16 @@ class RealTime:
                 "變步長求解器的計算時間不固定，不能即時執行", fix="求解器改用 rk4 或 euler"
             )
         points = points_of(simulation.plan)
-        # 所有 I/O 的取樣時刻都落在這個間隔的整數倍上；沒有 I/O 模組時每一步都等待。
-        period = simulation.step
-        if points:
-            period = common_divisor(*(x for p in points for x in (p.time.period, p.time.offset)))
+        # 所有交換資料的時刻都落在這個間隔的整數倍上；沒有交換資料時每一步都等待。
+        times = [x for p in points for x in (p.time.period, p.time.offset)]
+        if self.exchange is not None:
+            times.append(self.exchange)
+        period = common_divisor(*times) if times else simulation.step
+        if period % simulation.step:
+            raise SimulationError(
+                f"交換資料的週期 {float(self.exchange):g} 秒不是步長 {simulation.step} 秒的整數倍",
+                fix="調整步長，使它能整除週期",
+            )
         if self._outputs is not None:
             self._check(points)
         return Link(simulation, self._outputs, points, self._channel, period)

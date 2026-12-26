@@ -2,6 +2,7 @@
 
 import math
 import re
+import time
 from fractions import Fraction
 from pathlib import Path
 
@@ -31,8 +32,10 @@ from labcontrol.apps.lockstep import RETRIES, Lockstep
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Model
 from labcontrol.core.modelfile import SimulationSettings, save_model
+from labcontrol.engine import execution as execution_module
 from labcontrol.engine.compiler import compile_model
 from labcontrol.engine.execution import Execution, RunState
+from labcontrol.engine.realtime import RealTime
 from labcontrol.engine.simulation import Simulation, SimulationError
 from labcontrol.io.client import Client
 from labcontrol.io.device import (
@@ -522,6 +525,163 @@ def test_restart_after_a_single_step_computes_it_again():
         assert board.transport.steps == [0, 0] and board.firmware._controller.computed == 2
 
 
+# --- 即時模式：使用假時鐘，因此每次的時刻都能手算 ---
+
+
+class SlowPI(PythonPI):
+    """每一步花 ``cost(步數)`` 秒，重設花 0.35 秒；記下開始計算的時刻。"""
+
+    def __init__(self, id):
+        super().__init__(id)
+        self.cost = lambda k: 0.03
+        self.clock, self.begun = None, []
+
+    def reset(self):
+        super().reset()
+        self.clock.sleep(0.35)
+
+    def step(self, inputs):
+        self.begun.append(self.clock())
+        self.clock.sleep(self.cost(self.computed))
+        return super().step(inputs)
+
+
+@pytest.fixture
+def slow(monkeypatch):
+    # 假時鐘只在 sleep 時前進，因此全部的等待都改用它。
+    monkeypatch.setattr(execution_module, "_PRECISE_WAIT", 100.0)
+
+    def make(model=None, path=None, stop="5"):
+        if model is None:
+            model, path = pi_loop()
+        lockstep, board = connected(model, path, lambda code: SlowPI(code.id))
+        program = board.firmware._controller
+        program.clock = board.clock
+        realtime = lockstep.realtime(clock=board.clock, sleep=board.clock.sleep)
+        run = Execution(Simulation(lockstep.plan, "0.01"), stop, realtime=realtime)
+        return lockstep, board, program, run
+
+    return make
+
+
+def finish(board, run):
+    with board.connect(), run:
+        run.start()
+        assert run.wait(20)
+        return run.status
+
+
+def test_real_time_starts_every_step_on_the_period(slow):
+    lockstep, board, program, run_ = slow()
+    status = finish(board, run_)
+    assert status.state is RunState.FINISHED and status.error is None
+    # 開始時的確認與重設花 0.35 秒，之後以第 1 步重新對時，不算逾時。
+    assert np.diff(program.begun[1:]) == pytest.approx([0.1] * 49)
+    timing = status.timing
+    assert (timing.period, timing.cycles) == (0.1, 51)
+    assert (timing.overruns, timing.skipped) == (0, 0)
+    assert timing.mean_period == pytest.approx(0.1) and timing.jitter < 1e-9
+    # 包含電腦的計算與通訊，但假時鐘只在控制板計算時前進。
+    assert timing.mean_work == pytest.approx(0.03) == timing.max_work
+    assert lockstep.response == pytest.approx((0.03, 0.03))
+
+    # 重新開始時重新量測。
+    program.computed, program.cost = 0, lambda k: 0.01
+    finish(board, run_)
+    assert lockstep.response == pytest.approx((0.01, 0.01))
+
+    # 只改變時刻：結果和一般的鎖步執行完全相同。
+    other, other_board = connected(*pi_loop())
+    _, expected = run(other, other_board)
+    assert run_.latest[1] == expected
+
+
+def test_late_steps_are_measured_and_do_not_change_the_result(slow):
+    lockstep, board, program, run_ = slow()
+    program.cost = lambda k: 0.33 if k == 10 else 0.03
+    status = finish(board, run_)
+    ticks = (np.array(program.begun[1:]) - program.begun[1]) / 0.1
+    # 第 10 步佔用 3.3 個週期：略過 2 個時刻，第 11 步晚 0.3 個週期開始，之後回到原本的時刻。
+    assert ticks == pytest.approx([*range(10), 12.3, *range(13, 52)])
+    assert (status.timing.overruns, status.timing.skipped) == (1, 2)
+    assert status.timing.lag == pytest.approx(0.2)
+    assert status.timing.max_work == pytest.approx(0.33)
+    mean, longest = lockstep.response
+    assert longest == pytest.approx(0.33) and mean == pytest.approx((50 * 0.03 + 0.33) / 51)
+    assert board.transport.steps == list(range(51))
+    _, expected = run(*connected(*pi_loop()))
+    assert run_.latest[1] == expected
+
+
+def test_resending_counts_as_response_time(slow):
+    lockstep, board, _, run_ = slow()
+    board.transport.lose = lambda count: "要求" if count == 5 else None
+    status = finish(board, run_)
+    assert lockstep.retries == 1
+    assert lockstep.response[1] == pytest.approx(0.53, abs=0.01)  # 等待 0.5 秒後重送
+    assert status.timing.overruns == 1 and status.timing.skipped >= 4
+
+
+def test_real_time_stops_with_the_reason(slow):
+    lockstep, board, _, run_ = slow()
+    board.transport.lose = lambda count: "回應" if count >= 7 else None
+    status = finish(board, run_)
+    assert status.state is RunState.FAILED
+    assert isinstance(status.error, DeviceTimeoutError)
+    assert status.time == pytest.approx(0.7) and lockstep.steps == 7
+
+
+def test_pause_is_not_counted(slow):
+    lockstep, board, program, run_ = slow(stop=None)
+    paused = []
+
+    def cost(k):
+        if k == 10:
+            run_.pause()
+        return 0.03
+
+    program.cost = cost
+    with board.connect(), run_:
+        run_.start()
+        assert run_.wait(20) and run_.status.state is RunState.PAUSED
+        paused.append(run_.status.time)
+        board.clock.sleep(30.0)
+        run_.set_stop_time("3")
+        run_.resume()
+        assert run_.wait(20)
+        status = run_.status
+    assert paused == [pytest.approx(1.0)]
+    assert status.state is RunState.FINISHED
+    assert (status.timing.overruns, status.timing.skipped) == (0, 0)
+    assert status.timing.max_period == pytest.approx(0.1)
+    assert board.transport.steps == list(range(31))
+
+
+def test_period_fits_both_the_controller_and_the_hardware_blocks():
+    model, path = pi_loop()
+    lockstep = Lockstep(model, path)
+    run_ = Execution(Simulation(lockstep.plan, "0.01"), realtime=lockstep.realtime())
+    assert run_.status.timing.period == 0.1
+    model.add("labcontrol.hardware.analog_input", None, {"period": 0.04})
+    lockstep = Lockstep(model, path)
+    run_ = Execution(Simulation(lockstep.plan, "0.01"), realtime=lockstep.realtime())
+    assert run_.status.timing.period == 0.02
+
+
+def test_real_time_needs_steps_that_fit():
+    lockstep, _ = connected(*pi_loop())
+    with pytest.raises(SimulationError, match="變步長.*不能即時執行"):
+        Execution(Simulation(lockstep.plan, "0.01", "rk45"), realtime=lockstep.realtime())
+    with pytest.raises(SimulationError, match="不是步長 1/100 秒的整數倍"):
+        Execution(
+            Simulation(lockstep.plan, "0.01"), realtime=RealTime(exchange=Fraction(1, 30))
+        )
+
+
+def test_no_response_before_the_first_step():
+    assert connected(*pi_loop())[0].response is None
+
+
 # --- 命令列 ---
 
 
@@ -577,12 +737,71 @@ def test_command_line_uses_the_board(folder, capsys, monkeypatch):
         board.unplug()
 
 
+def test_command_line_real_time(folder, capsys):
+    from test_serial import Board as SerialBoard
+
+    board = SerialBoard(controller=PythonPI(folder.code.id))
+    options = ["--controller", "控制器", "--board", board.port]
+    try:
+        assert cli.main(["run", "迴路.lcmodel", "-o", "鎖步", *options]) == 0
+        assert "週期設定" not in capsys.readouterr().out
+        # 變步長不能即時執行，在連線之前就說明。
+        assert cli.main(["run", "迴路.lcmodel", *options, "--realtime", "--solver", "rk45"]) == 2
+        output = capsys.readouterr()
+        assert "不能即時執行" in output.err and "由" not in output.out
+
+        begun = time.perf_counter()
+        assert cli.main(["run", "迴路.lcmodel", "-o", "即時", *options, "--realtime"]) == 0
+        assert time.perf_counter() - begun > 0.9  # 10 個 0.1 秒的週期，第 1 個由重新對時起算
+        output = capsys.readouterr().out
+        assert "即時模式" in output and "尚未實機驗證" in output and "鎖步執行" not in output
+        assert "控制板計算了 11 步" in output
+        assert re.search(r"週期設定 100\.00，平均 \d+\.\d\d，最短 .*抖動 \d", output)
+        assert re.search(r"控制板的回應（毫秒）：平均 \d+\.\d\d，最長 \d+", output)
+        assert re.search(r"逾時 \d+ 次，略過 \d+ 個週期", output)
+        first, second = (Path(name, "迴路-示波器.csv").read_bytes() for name in ("鎖步", "即時"))
+        assert first == second
+
+        # 來不及時提醒，結果仍相同。
+        program = board.firmware._controller
+        normal = program.step
+        program.step = lambda inputs: (program.computed == 5 and time.sleep(0.25), normal(inputs))[1]
+        program.computed = 0
+        assert cli.main(["run", "迴路.lcmodel", "-o", "慢", *options, "--realtime"]) == 0
+        output = capsys.readouterr().out
+        assert "有的週期來不及算完" in output and "計算結果不受影響" in output
+        assert Path("慢", "迴路-示波器.csv").read_bytes() == first
+
+        # 中途發生錯誤：說明原因，並顯示停止前的量測。
+        program.step = lambda inputs: (math.nan,)
+        assert cli.main(["run", "迴路.lcmodel", "-o", "錯", *options, "--realtime"]) == 2
+        output = capsys.readouterr()
+        assert "無限大或不是數值" in output.err and "週期設定" in output.out
+    finally:
+        board.unplug()
+
+
+def test_interrupt_stops_the_real_time_run(monkeypatch):
+    lockstep, board = connected(*pi_loop())
+    run_ = Execution(Simulation(lockstep.plan, "0.01"), realtime=lockstep.realtime())
+
+    def interrupt(timeout):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run_, "wait", interrupt)
+    with board.connect(), pytest.raises(KeyboardInterrupt):
+        cli._run_realtime(run_)
+    assert run_.status.state is RunState.STOPPED
+
+
 def test_command_line_options_are_checked_first(folder, capsys):
     for options in (["--controller", "控制器"], ["--board", "COM3"]):
         assert cli.main(["run", "迴路.lcmodel", *options]) == 2
         assert "必須一起使用" in capsys.readouterr().err
     assert cli.main(["run", "迴路.lcmodel", "--controller", "別的", "--board", "COM3"]) == 2
     assert "可用的名稱：「控制器」" in capsys.readouterr().err
+    assert cli.main(["run", "迴路.lcmodel", "--realtime"]) == 2
+    assert "只能和 --controller 一起使用" in capsys.readouterr().err
 
 
 def test_prepare_accepts_the_lockstep_plan():
