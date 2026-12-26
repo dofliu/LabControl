@@ -7,6 +7,7 @@
 import ctypes
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -14,12 +15,33 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
+from test_controller_code import (
+    CONSTANT,
+    DELAY,
+    GAIN,
+    LOOPS,
+    PID,
+    TIMED,
+    Harness,
+    simulate,
+)
 
+from labcontrol.apps.controller_code import UNO_MEMORY, generate_controller
 from labcontrol.io.client import Client
-from labcontrol.io.device import ChannelKind, DeviceLostError, DeviceStateError, Direction
+from labcontrol.io.device import (
+    ChannelKind,
+    DeviceError,
+    DeviceLostError,
+    DeviceStateError,
+    Direction,
+)
 from labcontrol.io.protocol import (
+    MAX_INPUTS,
+    MAX_OUTPUTS,
     MAX_PAYLOAD,
+    ControllerInfo,
     Decoder,
     Frame,
     MessageType,
@@ -27,16 +49,52 @@ from labcontrol.io.protocol import (
     encode,
     pack_items,
     pack_setup,
+    pack_step,
 )
 from labcontrol.io.simulated_firmware import Loopback, SimulatedFirmware
 
 ROOT = Path(__file__).parents[1]
 SKETCH = ROOT / "firmware" / "labcontrol"
 VECTORS = json.loads((ROOT / "tests/data/protocol/v1.json").read_text(encoding="utf-8"))
-BOARDS = {
-    "Arduino Uno": ["-DARDUINO_AVR_UNO"],
-    "ESP32": ["-DCONFIG_IDF_TARGET_ESP32"],
+UNO, ESP32 = "-DARDUINO_AVR_UNO", "-DCONFIG_IDF_TARGET_ESP32"
+BOARDS = {  # 板子與是否加入控制器程式
+    "Arduino Uno": (UNO, False),
+    "ESP32": (ESP32, False),
+    "Arduino Uno＋控制器": (UNO, True),
+    "ESP32＋控制器": (ESP32, True),
 }
+
+
+def pi_controller():
+    """PI 控制器，另把第一個輸入乘以 -0.5 輸出。``PythonPI`` 是手寫的對照。"""
+    harness = Harness()
+    a, b = harness.input(), harness.input()
+    pid = {"timing": "discrete", "period": 0.1, "kp": 2.0, "ki": 3.0}
+    harness.output(harness.add(PID, pid, a, b))
+    harness.output(harness.add(GAIN, {"gain": -0.5}, a))
+    return generate_controller(*harness.build())
+
+
+PI = pi_controller()
+
+
+class PythonPI:
+    """和 ``pi_controller`` 相同的差分方程，以單精度計算，不經過產生的程式與模擬引擎。"""
+
+    info = ControllerInfo(2, 2, PI.id)
+    count = 0
+
+    def reset(self):
+        self.integral = np.float32(0)
+
+    def step(self, inputs):
+        self.count += 1
+        with np.errstate(all="ignore"):
+            a, b = np.array(inputs, np.float32)
+            error = a - b
+            output = np.float32(2) * error + self.integral
+            self.integral += np.float32(0.1) * (np.float32(3) * error)
+            return float(output), float(np.float32(-0.5) * a)
 
 
 def build(output, *arguments):
@@ -55,7 +113,11 @@ def libraries(tmp_path_factory):
         pytest.skip("沒有 C++ 編譯器")
     folder = tmp_path_factory.mktemp("firmware")
     built = {}
-    for number, (name, flags) in enumerate(BOARDS.items()):
+    (folder / "controller.cpp").write_text(PI.source, encoding="utf-8")
+    for number, (name, (flag, controller)) in enumerate(BOARDS.items()):
+        sources = [ROOT / "tests/firmware/host.cpp", SKETCH / "firmware.cpp"]
+        sources += [SKETCH / "no_controller.cpp"]
+        sources += [folder / "controller.cpp"] if controller else []
         library = build(
             folder / f"host{number}.so",
             *(
@@ -67,15 +129,20 @@ def libraries(tmp_path_factory):
                 "-Werror",
                 "-Wno-unused-parameter",
             ),
-            *("-fsanitize=undefined", "-fsanitize-undefined-trap-on-error", *flags),
-            *(str(ROOT / "tests/firmware/host.cpp"), str(SKETCH / "firmware.cpp")),
+            *("-fsanitize=undefined", "-fsanitize-undefined-trap-on-error", flag),
+            f"-I{SKETCH}",
+            *map(str, sources),
         )
-        library.lc_new.restype = ctypes.c_void_p
-        library.lc_receive.restype = ctypes.c_size_t
-        library.lc_tripped.restype = library.lc_output.restype = ctypes.c_bool
-        library.lc_boot.restype = ctypes.c_uint32
-        built[name] = library
+        built[name] = prepare(library)
     return built
+
+
+def prepare(library):
+    library.lc_new.restype = ctypes.c_void_p
+    library.lc_receive.restype = ctypes.c_size_t
+    library.lc_tripped.restype = library.lc_output.restype = ctypes.c_bool
+    library.lc_boot.restype = ctypes.c_uint32
+    return library
 
 
 class HostFirmware:
@@ -142,7 +209,8 @@ def board(request, libraries):
     clock = FakeClock()
     firmware = HostFirmware(libraries[request.param], clock, salt=7)
     firmware.clock = clock
-    firmware.name = request.param
+    firmware.name = request.param.partition("＋")[0]
+    firmware.controller = PythonPI() if BOARDS[request.param][1] else None
     return firmware
 
 
@@ -182,8 +250,10 @@ def test_vectors_are_produced_by_the_firmware(board):
 
 def reference_of(board):
     """通道與名稱相同的 Python 參考實作。"""
-    reference = SimulatedFirmware(board.channels, clock=board.clock, salt=7)
-    reference._welcome = lambda: Welcome(len(board.channels), board.name, "0.1.0").pack()
+    reference = SimulatedFirmware(
+        board.channels, clock=board.clock, salt=7, controller=board.controller
+    )
+    reference._welcome = lambda: Welcome(len(board.channels), board.name, "0.2.0").pack()
     return reference
 
 
@@ -204,7 +274,7 @@ def random_request(rng, channels, session, sequence):
     def pick(count):
         return [rng.randrange(len(channels) + (rng.random() < 0.02)) for _ in range(count)]
 
-    kind = rng.choices((1, 2, 3, 4, 5, 6, 0x80), (1, 2, 5, 8, 20, 1, 1))[0]
+    kind = rng.choices((1, 2, 3, 4, 5, 6, 7, 8, 9, 0x80), (1, 2, 5, 8, 20, 1, 2, 20, 1, 1))[0]
     payload = b""
     if kind == 1:
         session, sequence = 0, rng.randrange(4)
@@ -217,6 +287,10 @@ def random_request(rng, channels, session, sequence):
         payload = bytes(pick(rng.choice((0, 1, 2, 5, 30, 31, MAX_PAYLOAD))))
     elif kind == 5:
         payload = pack_items({n: value(n) for n in pick(rng.randrange(5))})
+    elif kind == 7:
+        payload = (PI.id if rng.random() < 0.9 else rng.getrandbits(32)).to_bytes(4, "little")
+    elif kind == 8:
+        payload = pack_step(rng.randrange(3), [0.0] * rng.choice((0, 2, 2, 3)))
     if rng.random() < 0.02:
         payload = payload[:-1] if rng.random() < 0.5 else (payload + payload[-5:])[:MAX_PAYLOAD]
     return Frame(kind, session, sequence, payload, version=2 if rng.random() < 0.01 else 1)
@@ -253,6 +327,13 @@ def test_random_sessions_match_the_reference(board, seed):
                     {n: reference._selected[n] if safe else rng.randrange(2) for n in some}
                 )
             frame = Frame(frame.type, session, frame.sequence, payload)
+        if frame.type == 8 and board.controller and rng.random() < 0.95:  # 多數是下一步或重送
+            number = (reference._next or 0) + rng.choices((0, -1, 1, -2), (12, 6, 1, 1))[0]
+            odd = (math.nan, math.inf, 3e38, -3e38)
+            inputs = [
+                rng.choice(odd) if rng.random() < 0.02 else rng.uniform(-5, 5) for _ in range(2)
+            ]
+            frame = Frame(8, session, frame.sequence, pack_step(max(number, 0), inputs))
         data = encode(frame)
         if rng.random() < 0.05:  # 損壞的封包
             damaged = bytearray(data)
@@ -270,8 +351,15 @@ def test_random_sessions_match_the_reference(board, seed):
                 selected = list(reference._selected)
     assert board.violations == 0
     # 每一種接受的回應與拒絕的原因都實際發生過。
-    assert {code for kind, (code, *_) in ((k, p) for k, p in seen if k == 0xFF)} == set(range(1, 8))
-    assert {kind for kind, _ in seen} == {0x81, 0x82, 0x83, 0x84, 0x85, 0xFF}
+    codes = {code for kind, (code, *_) in ((k, p) for k, p in seen if k == 0xFF)}
+    kinds = {kind for kind, _ in seen}
+    if board.controller:
+        assert codes == set(range(1, 11))
+        assert kinds == {*range(0x81, 0x89), 0xFF}
+        assert board.controller.count > 200
+    else:
+        assert codes == set(range(1, 10))
+        assert kinds == {*range(0x81, 0x87), 0xFF}
 
 
 def test_noise_and_split_frames_match_the_reference(board):
@@ -322,6 +410,59 @@ def test_watchdog_with_the_client(board):
     assert board.outputs == {"DO13": True} and board.tripped
     with pytest.raises(DeviceStateError, match="看門狗"):
         client.write({index["DO13"]: 0.0})
+
+
+# --- 控制器 ---
+
+
+def test_firmware_without_a_controller(board):
+    client = client_of(board)
+    client.open()
+    if board.controller:
+        assert client.controller() == ControllerInfo(2, 2, PI.id)
+        return
+    assert client.controller() is None
+    with pytest.raises(DeviceStateError, match="沒有這個控制器"):
+        client.reset_controller(0)
+
+
+def test_first_step_has_no_previous_result(board):
+    # 步數減 1 會由 0 繞回最大值，不可當成重送而傳回重設前的結果。
+    if board.controller is None:
+        return
+    client = client_of(board)
+    client.open()
+    client.reset_controller(PI.id)
+    client.step_controller(0, (1, 0), 2)
+    client.reset_controller(PI.id)
+    with pytest.raises(DeviceError, match="步數不連續"):
+        client.step_controller(0xFFFFFFFF, (1, 0), 2)
+
+
+def test_largest_controller(libraries, tmp_path):
+    """輸入與輸出都是最大的數量；每個輸出只和對應的輸入有關，因此錯位會被發現。"""
+    harness = Harness()
+    a = harness.input((MAX_INPUTS,))
+    harness.output(harness.add(GAIN, {"gain": 2}, a))
+    harness.output(harness.add(CONSTANT, {"value": 7}))
+    code = generate_controller(*harness.build())
+    (tmp_path / "controller.cpp").write_text(code.source, encoding="utf-8")
+    sources = ROOT / "tests/firmware/host.cpp", SKETCH / "firmware.cpp", tmp_path / "controller.cpp"
+    library = build(
+        tmp_path / "host.so",
+        *(shutil.which("g++") or shutil.which("clang++"), "-std=c++11", "-O1", ESP32),
+        *("-fsanitize=undefined", "-fsanitize-undefined-trap-on-error", f"-I{SKETCH}"),
+        *map(str, sources),
+    )
+    prepare(library)
+    firmware = HostFirmware(library, FakeClock())
+    firmware.clock = firmware._clock
+    client = client_of(firmware)
+    client.open()
+    assert client.controller() == ControllerInfo(MAX_INPUTS, MAX_OUTPUTS, code.id)
+    client.reset_controller(code.id)
+    inputs = [0.5 * n - 3 for n in range(MAX_INPUTS)]
+    assert client.step_controller(0, inputs, MAX_OUTPUTS) == (*(2 * u for u in inputs), 7)
 
 
 # --- 腳位的清單 ---
@@ -378,14 +519,7 @@ def test_every_boot_is_counted_even_when_power_fails(libraries):
 # --- Uno 的執行檔 ---
 
 
-@pytest.fixture(scope="module")
-def uno_library(tmp_path_factory):
-    elf = ROOT / "firmware/.pio/build/uno/firmware.elf"
-    if not elf.exists():
-        pytest.skip("沒有編譯好的 Uno 韌體：在 firmware 執行 pio run -e uno")
-    sources = [p for p in SKETCH.iterdir() if p.suffix in (".h", ".cpp", ".ino")]
-    if elf.stat().st_mtime < max(p.stat().st_mtime for p in sources):
-        pytest.fail("Uno 韌體比原始碼舊：在 firmware 重新執行 pio run -e uno")
+def simavr_library(tmp_path_factory):
     compiler = shutil.which("gcc")
     if compiler is None or not Path("/usr/include/simavr/sim_avr.h").exists():
         pytest.skip("沒有 simavr（libsimavr-dev）")
@@ -397,6 +531,18 @@ def uno_library(tmp_path_factory):
     library.uno_new.restype = ctypes.c_void_p
     library.uno_time.restype = ctypes.c_double
     library.uno_memory.restype = ctypes.c_uint8
+    return library
+
+
+@pytest.fixture(scope="module")
+def uno_library(tmp_path_factory):
+    elf = ROOT / "firmware/.pio/build/uno/firmware.elf"
+    if not elf.exists():
+        pytest.skip("沒有編譯好的 Uno 韌體：在 firmware 執行 pio run -e uno")
+    sources = [p for p in SKETCH.iterdir() if p.suffix in (".h", ".cpp", ".ino")]
+    if elf.stat().st_mtime < max(p.stat().st_mtime for p in sources):
+        pytest.fail("Uno 韌體比原始碼舊：在 firmware 重新執行 pio run -e uno")
+    library = simavr_library(tmp_path_factory)
     library.elf_path = str(elf).encode()
     return library
 
@@ -435,6 +581,15 @@ class Uno:
 
     def reset(self):
         self._library.uno_reset(self._self)
+
+    def paint(self):
+        """開機前填滿記憶體，之後才知道堆疊用到哪裡。"""
+        self._library.uno_paint(self._self)
+
+    def unused(self):
+        """變數和堆疊之間，從來沒有寫入過的位元組數。"""
+        memory = bytes(self._library.uno_memory(self._self, n) for n in range(0x100, 0x900))
+        return max(len(run) for run in re.findall(b"\xa5+", memory))
 
     def analog(self, channel, volts):
         self._library.uno_analog(self._self, channel, round(volts * 1000))
@@ -561,3 +716,109 @@ def test_uno_restart_uses_a_new_session(uno):
         with pytest.raises(DeviceLostError, match="重新啟動"):
             client.write({index["DO13"]: 1})
     assert sessions == [(boot << 16) + 1 for boot in range(1, 5)]
+
+
+# --- Uno 執行檔中的控制器 ---
+
+
+@pytest.fixture(scope="module")
+def burn(tmp_path_factory):
+    """把控制器程式和韌體一起編譯成 Uno 的執行檔；不改變專案中的檔案。"""
+    pio = os.environ.get("LABCONTROL_PIO") or shutil.which("pio")
+    if pio is None:
+        pytest.skip("沒有 PlatformIO：安裝後以環境變數 LABCONTROL_PIO 指定 pio 的位置")
+    library = simavr_library(tmp_path_factory)
+    project = tmp_path_factory.mktemp("project")
+    shutil.copy(SKETCH.parent / "platformio.ini", project)
+    ignore = shutil.ignore_patterns("controller.cpp")
+    shutil.copytree(SKETCH, project / "labcontrol", ignore=ignore)
+
+    def burn(code):
+        (project / "labcontrol" / "controller.cpp").write_text(code.source, encoding="utf-8")
+        result = subprocess.run(
+            [pio, "run", "-e", "uno"], cwd=project, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+        assert "warning" not in result.stderr
+        library.elf_path = str(project / ".pio/build/uno/firmware.elf").encode()
+        return Uno(library)
+
+    return burn
+
+
+@pytest.mark.parametrize("name", LOOPS)
+def test_uno_controller_matches_the_simulation(burn, name):
+    model, path = LOOPS[name]
+    rows = simulate(model, path, 100, step=0.01, every=10)
+    code = generate_controller(model, path)
+    uno = burn(code)
+    client, index, _ = connected(uno, 0.3, {"DO13": 0.0})
+    assert client.controller() == ControllerInfo(2, 1, code.id)
+    with pytest.raises(DeviceStateError, match="沒有這個控制器"):
+        client.reset_controller(code.id ^ 1)
+    with pytest.raises(DeviceError, match="還沒有重設"):
+        client.step_controller(0, rows[0][0], 1)
+    for _ in range(2):  # 重設後的結果相同
+        client.reset_controller(code.id)
+        for k, (u, expected) in enumerate(rows):
+            client.write({index["DO13"]: k % 2})
+            y = client.step_controller(k, u, 1)
+            assert y == pytest.approx(expected, abs=5e-6), k
+            if k % 7 == 0:
+                # 重送：結果相同，而且不影響之後的步數。
+                assert client.step_controller(k, u, 1) == y
+    # 計算控制器不能代替寫入：電腦的輸出命令停止後，看門狗仍會動作。
+    client.write({index["DO13"]: 1})
+    client.reset_controller(code.id)
+    start = uno.clock()
+    k = 0
+    while uno.pin(13) == 1 and uno.clock() < start + 1:
+        client.step_controller(k, rows[0][0], 1)
+        k += 1
+    assert uno.clock() - start == pytest.approx(0.3, abs=0.03)
+    assert client.discarded == 0
+
+
+def test_uno_controller_state_is_lost_with_the_connection(burn):
+    uno = burn(PI)
+    client, _, _ = connected(uno, 1, {})
+    client.reset_controller(PI.id)
+    client.step_controller(0, (1, 0), 2)
+    other, _, _ = connected(uno, 1, {})
+    with pytest.raises(DeviceError, match="還沒有重設"):
+        other.step_controller(1, (1, 0), 2)
+    other.reset_controller(PI.id)
+    with pytest.raises(DeviceStateError, match="無限大"):
+        other.step_controller(0, (3e38, -3e38), 2)
+    other.reset_controller(PI.id)
+    assert other.step_controller(0, (1, 0), 2) == (2, -0.5)
+
+
+def test_uno_memory_is_enough_for_the_limit(burn):
+    """估計用量接近 ``UNO_MEMORY`` 的控制器結果正確，而且記憶體仍有餘裕。"""
+
+    def run(delay):
+        harness = Harness()
+        a = harness.input((MAX_INPUTS,))
+        harness.output(harness.add(DELAY, {**TIMED, "initial_value": 0}, a) if delay else a)
+        code = generate_controller(*harness.build())
+        uno = burn(code)
+        uno.paint()
+        client, index, table = connected(uno, 1, {"PWM3": 0.0, "AI0": 0.0})
+        client.reset_controller(code.id)
+        previous = [0.0] * MAX_INPUTS
+        for k in range(10):
+            inputs = [k + n / 32 for n in range(MAX_INPUTS)]
+            result = client.step_controller(k, inputs, MAX_INPUTS)
+            assert list(result) == (previous if delay else inputs)
+            previous = inputs
+            client.write({index["PWM3"]: 0.5})
+            client.read([index["AI0"]] * 30)
+        return code.memory, uno.unused()
+
+    small, large = run(False), run(True)
+    assert 0.9 * UNO_MEMORY < large[0] <= UNO_MEMORY
+    print(small, large)
+    # 估計是實際用量的上限；因此剛好達到 UNO_MEMORY 時，仍有至少 64 個位元組沒有用到。
+    assert small[1] - large[1] <= large[0] - small[0]
+    assert large[1] - (UNO_MEMORY - large[0]) >= 64

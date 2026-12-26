@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+import math
 import secrets
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Protocol, TypeVar
 
 from labcontrol.io.device import (
@@ -21,6 +22,7 @@ from labcontrol.io.device import (
 from labcontrol.io.protocol import (
     REPLY,
     VERSION,
+    ControllerInfo,
     Decoder,
     Frame,
     MessageType,
@@ -30,8 +32,10 @@ from labcontrol.io.protocol import (
     encode,
     pack_items,
     pack_setup,
+    pack_step,
     unpack_channel,
     unpack_reading,
+    unpack_results,
 )
 
 HELLO_INTERVAL = 0.25
@@ -128,6 +132,35 @@ class Client:
         """一次套用這些輸出，並等待裝置確認。"""
         self._confirm(MessageType.WRITE, pack_items(values))
 
+    def controller(self) -> ControllerInfo | None:
+        """控制板上的控制器程式；沒有時傳回 None。"""
+        payload = self._request(MessageType.CONTROLLER, b"")
+        info = self._unpacked(ControllerInfo.unpack, payload)
+        return info if info.outputs else None
+
+    def reset_controller(self, id: int) -> None:
+        """回到時刻 0 的狀態。控制板上不是識別碼為 ``id`` 的控制器時拒絕。"""
+        self._confirm(MessageType.RESET, id.to_bytes(4, "little"))
+
+    def step_controller(
+        self, number: int, inputs: Sequence[float], outputs: int
+    ) -> tuple[float, ...]:
+        """計算第 ``number`` 步（重設後由 0 開始），傳回 ``outputs`` 個輸出。
+
+        逾時後可以用相同的步數與輸入再呼叫一次：控制板已經算過時傳回同樣的結果，不會重算。
+        """
+        try:
+            payload = pack_step(number, inputs)
+        except OverflowError:
+            payload = b""
+        if not payload or not all(math.isfinite(value) for value in inputs):
+            raise DeviceError(
+                f"控制器第 {number} 步的輸入不是有限的數值，或超出單精度浮點數的範圍",
+                fix="檢查受控體是否發散，或調整訊號的單位",
+            )
+        reply = self._request(MessageType.STEP, payload)
+        return self._unpacked(lambda data: unpack_results(data, outputs), reply)
+
     # 內部
 
     def _confirm(self, kind: MessageType, payload: bytes) -> None:
@@ -185,6 +218,16 @@ class Client:
             return DeviceStateError(
                 "太久沒有收到命令，裝置的看門狗已經把輸出改為安全值",
                 fix="確認電腦沒有停頓，再重新啟用輸出",
+            )
+        if code is RejectCode.CONTROLLER:
+            return DeviceStateError(
+                "控制板上沒有這個控制器的程式",
+                fix="重新產生控制器程式，和韌體一起燒錄後再連線",
+            )
+        if code is RejectCode.RESULT:
+            return DeviceStateError(
+                "控制器的輸出變成無限大或不是數值，控制板已停止計算",
+                fix="檢查控制器的參數與穩定性，重設後再執行",
             )
         return DeviceError(
             f"裝置拒絕要求：{code.label}", fix="確認韌體和軟體的版本相符；仍發生時回報問題"

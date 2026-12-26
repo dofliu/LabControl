@@ -26,6 +26,7 @@ from labcontrol.io.protocol import (
     MAX_PAYLOAD,
     REPLY,
     VERSION,
+    ControllerInfo,
     Decoder,
     Frame,
     MessageType,
@@ -36,7 +37,9 @@ from labcontrol.io.protocol import (
     pack_channel,
     pack_items,
     pack_reading,
+    pack_results,
     pack_setup,
+    pack_step,
     single,
     unpack_channel,
     unpack_items,
@@ -127,6 +130,9 @@ def test_vector_payloads_match_the_messages():
     assert payloads[4] == pack_setup(500, {0: 0.0, 4: 0.0})
     assert payloads[7] == pack_reading(1234567, [2.5, 1.0])
     assert payloads[8] == pack_items({4: 2.5})
+    assert payloads[-5] == ControllerInfo(2, 1, 0x12345678).pack()
+    assert payloads[-2] == pack_step(1, [1.5, -2.0])
+    assert payloads[-1] == pack_results([0.25])
 
 
 def test_random_frames_match_the_reference_in_any_chunks():
@@ -794,3 +800,153 @@ def test_safety_layer_recovers_only_after_enabling_again():
         outputs.write({"AO0": 3.0, "DO0": True})
         assert firmware.outputs == {"AO0": 3.0, "DO0": True}
     assert firmware.outputs == {"AO0": 1.0, "DO0": False}
+
+
+# --- 控制器 ---
+
+
+class Accumulator:
+    """輸出是累積的總和：多算或少算一步都會改變結果。"""
+
+    info = ControllerInfo(2, 1, 0x89ABCDEF)
+
+    def reset(self):
+        self.total = 0.0
+
+    def step(self, inputs):
+        self.total += inputs[0] + 2 * inputs[1]
+        return [self.total]
+
+
+def with_controller():
+    clock, firmware, client = link(controller=Accumulator())
+    client.open()
+    client.reset_controller(Accumulator.info.id)
+    return clock, firmware, client
+
+
+def test_controller_steps():
+    _, _, client = with_controller()
+    assert client.controller() == Accumulator.info
+    assert client.step_controller(0, (1, 2), 1) == (5,)
+    assert client.step_controller(1, (1, 0), 1) == (6,)
+    assert client.step_controller(1, (1, 0), 1) == (6,)  # 重送
+    for number in (0, 3, 0xFFFFFFFF):
+        with pytest.raises(DeviceError, match="步數不連續"):
+            client.step_controller(number, (1, 0), 1)
+    assert client.step_controller(2, (0, 0), 1) == (6,)
+    client.reset_controller(Accumulator.info.id)
+    with pytest.raises(DeviceError, match="步數不連續"):  # 重設前的步數不是重送
+        client.step_controller(2, (0, 0), 1)
+    assert client.step_controller(0, (1, 0), 1) == (1,)
+
+
+def test_lost_controller_replies_are_not_computed_twice():
+    clock, firmware, client = with_controller()
+    rng = random.Random(3)
+    receive = firmware.receive
+    lost = 0
+
+    def unreliable(data):
+        nonlocal lost
+        chance = rng.random()
+        if chance < 0.2:
+            lost += 1
+            return b""  # 要求遺失
+        reply = receive(data)
+        if chance < 0.5:
+            lost += 1
+            return b""  # 已經算過，但回應遺失
+        return reply
+
+    firmware.receive = unreliable
+    total = 0
+    for number in range(200):
+        inputs = rng.randrange(9), rng.randrange(9)
+        total += inputs[0] + 2 * inputs[1]
+        while True:
+            try:
+                assert client.step_controller(number, inputs, 1) == (total,)
+                break
+            except TimeoutError:
+                pass
+    assert lost > 100
+
+
+def test_wrong_or_missing_controller():
+    _, _, client = with_controller()
+    client.step_controller(0, (1, 0), 1)
+    with pytest.raises(DeviceStateError, match="沒有這個控制器") as caught:
+        client.reset_controller(1)
+    assert "燒錄" in caught.value.fix
+    assert client.step_controller(1, (1, 0), 1) == (2,)  # 拒絕時狀態不變
+
+    _, _, client = link()
+    client.open()
+    assert client.controller() is None
+    with pytest.raises(DeviceStateError, match="沒有這個控制器"):
+        client.reset_controller(0)
+
+
+def test_firmware_from_before_controllers():
+    _, firmware, client = link()
+    client.open()
+    execute = firmware._execute
+    firmware._execute = lambda kind, payload: execute(0x30 if kind >= 6 else kind, payload)
+    with pytest.raises(DeviceError, match="不支援的要求") as caught:
+        client.controller()
+    assert "版本" in caught.value.fix
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, 1e39])
+def test_bad_controller_inputs_are_not_sent(value):
+    _, _, client = with_controller()
+    with pytest.raises(DeviceError, match="第 0 步的輸入") as caught:
+        client.step_controller(0, (0, value), 1)
+    assert "發散" in caught.value.fix
+    assert client.step_controller(0, (1, 0), 1) == (1,)
+
+
+def test_controller_that_diverges_must_be_reset():
+    _, _, client = with_controller()
+    client.step_controller(0, (3e38, 0), 1)
+    for number in (1, 1, 0, 2):  # 回應遺失後重送時，原因仍然相同
+        with pytest.raises(DeviceStateError, match="無限大"):
+            client.step_controller(number, (3e38, 0), 1)
+    client.reset_controller(Accumulator.info.id)
+    assert client.step_controller(0, (1, 0), 1) == (1,)
+
+
+def test_new_connection_must_reset_the_controller():
+    clock, firmware, client = with_controller()
+    client.step_controller(0, (1, 0), 1)
+    other = Client(Loopback(firmware, sleep=clock.sleep), clock=clock, timeout=0.5)
+    other.open()
+    with pytest.raises(DeviceError, match="還沒有重設"):
+        other.step_controller(1, (1, 0), 1)
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload"),
+    [
+        (MessageType.CONTROLLER, b"\0"),
+        (MessageType.RESET, b""),
+        (MessageType.RESET, bytes(5)),
+        (MessageType.STEP, b""),
+        (MessageType.STEP, pack_step(0, [1])),
+        (MessageType.STEP, pack_step(0, [1, 2, 3])),
+    ],
+)
+def test_malformed_controller_requests(kind, payload):
+    _, _, client = with_controller()
+    with pytest.raises(DeviceError, match=RejectCode.PAYLOAD.label):
+        client._request(kind, payload)
+    assert client.step_controller(0, (1, 0), 1) == (1,)
+
+
+@pytest.mark.parametrize("results", [[1, 2], [], [math.nan]])
+def test_malformed_controller_results(results):
+    _, firmware, client = with_controller()
+    firmware._execute = lambda kind, payload: pack_results(results)
+    with pytest.raises(DeviceDataError):
+        client.step_controller(0, (1, 0), 1)

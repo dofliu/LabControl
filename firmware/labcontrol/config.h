@@ -125,5 +125,5 @@ const uint8_t LC_CHANNEL_COUNT = sizeof LC_CHANNELS / sizeof LC_CHANNELS[0];
 static_assert(sizeof LC_CHANNELS / sizeof LC_CHANNELS[0] <= labcontrol::MAX_CHANNELS,
               "通道太多：減少通道，或提高 MAX_CHANNELS 並確認記憶體足夠");
 
-const labcontrol::Info LC_INFO = {LC_BOARD_NAME, "0.1.0", LC_CHANNELS, LC_CHANNEL_COUNT,
+const labcontrol::Info LC_INFO = {LC_BOARD_NAME, "0.2.0", LC_CHANNELS, LC_CHANNEL_COUNT,
                                   LC_ANALOG_MAXIMUM};

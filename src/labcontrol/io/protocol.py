@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import struct
 import zlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -22,9 +22,15 @@ VERSION = 1
 MAX_PAYLOAD = 128
 """內容最多幾個位元組。整個封包因此小於 254，COBS 固定只增加一個位元組。"""
 
+MAX_INPUTS = (MAX_PAYLOAD - 4) // 4
+"""控制器的輸入最多幾個數值；計算一步的要求另外含有步數。"""
+
+MAX_OUTPUTS = MAX_PAYLOAD // 4
+
 _HEADER = struct.Struct("<BBII")
 _CHECK = struct.Struct("<I")
 _ITEM = struct.Struct("<Bf")
+_CONTROLLER = struct.Struct("<BBI")
 _MAX_ENCODED = _HEADER.size + MAX_PAYLOAD + _CHECK.size + 1
 
 _KINDS = (ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.PWM)
@@ -39,6 +45,9 @@ class MessageType(IntEnum):
     SETUP = 0x03
     READ = 0x04
     WRITE = 0x05
+    CONTROLLER = 0x06
+    RESET = 0x07
+    STEP = 0x08
     REJECT = 0xFF
 
 
@@ -53,6 +62,9 @@ class RejectCode(IntEnum):
     CHANNEL = 5
     VALUE = 6
     WATCHDOG = 7
+    CONTROLLER = 8
+    STEP = 9
+    RESULT = 10
 
     @property
     def label(self) -> str:
@@ -64,6 +76,9 @@ class RejectCode(IntEnum):
             5: "通道不存在、沒有選用，或方向不符",
             6: "數值超出範圍",
             7: "看門狗已動作，輸出停在安全值",
+            8: "沒有控制器程式，或識別碼不同",
+            9: "控制器還沒有重設，或步數不連續",
+            10: "控制器的輸出不是有限的數值",
         }[self.value]
 
 
@@ -247,6 +262,50 @@ def unpack_reading(payload: bytes, count: int) -> tuple[int, tuple[float, ...]]:
     if not all(math.isfinite(value) for value in values):
         raise PayloadError("讀值不是有限的數值")
     return time, tuple(single(value) for value in values)
+
+
+@dataclass(frozen=True)
+class ControllerInfo:
+    """控制板上的控制器程式；``id`` 由計算的內容決定，見 ``apps/controller_code.py``。"""
+
+    inputs: int
+    outputs: int
+    id: int
+
+    def pack(self) -> bytes:
+        return _CONTROLLER.pack(self.inputs, self.outputs, self.id)
+
+    @classmethod
+    def unpack(cls, payload: bytes) -> ControllerInfo:
+        if len(payload) != _CONTROLLER.size:
+            raise PayloadError("控制器資料的長度不符")
+        return cls(*_CONTROLLER.unpack(payload))
+
+
+def pack_step(number: int, inputs: Sequence[float]) -> bytes:
+    """步數與各輸入。數值超出單精度的範圍時丟出 ``OverflowError``。"""
+    return struct.pack(f"<I{len(inputs)}f", number, *inputs)
+
+
+def unpack_step(payload: bytes, count: int) -> tuple[int, tuple[float, ...]]:
+    if len(payload) != 4 + 4 * count:
+        raise PayloadError("輸入的數量不符")
+    number, *inputs = struct.unpack(f"<I{count}f", payload)
+    return number, tuple(inputs)
+
+
+def pack_results(outputs: Sequence[float]) -> bytes:
+    return struct.pack(f"<{len(outputs)}f", *outputs)
+
+
+def unpack_results(payload: bytes, count: int) -> tuple[float, ...]:
+    """控制器的輸出，保留單精度的實際值，才能和模擬比對。"""
+    if len(payload) != 4 * count:
+        raise PayloadError("輸出的數量不符")
+    outputs = struct.unpack(f"<{count}f", payload)
+    if not all(math.isfinite(value) for value in outputs):
+        raise PayloadError("輸出不是有限的數值")
+    return outputs
 
 
 def _pack_text(text: str) -> bytes:

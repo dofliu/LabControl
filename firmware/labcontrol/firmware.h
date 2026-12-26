@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "controller.h"
+
 namespace labcontrol {
 
 const uint8_t PROTOCOL_VERSION = 1;
@@ -15,6 +17,8 @@ const uint8_t HEADER_SIZE = 10;
 const uint8_t MAX_FRAME = HEADER_SIZE + MAX_PAYLOAD + 4;
 const uint8_t MAX_READ = 30;      // 一次讀取的通道數，由回應的長度決定
 const uint8_t MAX_CHANNELS = 48;  // 每個通道使用 10 個位元組的記憶體
+const uint8_t MAX_INPUTS = (MAX_PAYLOAD - 4) / 4;  // 控制器的輸入，另有步數
+const uint8_t MAX_OUTPUTS = MAX_PAYLOAD / 4;
 
 enum Type : uint8_t { ANALOG_IN, ANALOG_OUT, DIGITAL_IN, DIGITAL_OUT, PWM_OUT };
 
@@ -60,6 +64,7 @@ class Firmware {
 
  private:
   enum Drive : uint8_t { IDLE, PARKED, DRIVEN };  // PARKED：先前的設定留下，停在安全值
+  enum Phase : uint8_t { UNSET, READY, FAILED };  // 控制器：還沒重設、可以計算、輸出不正確
 
   void handle(uint8_t size);
   uint8_t execute(uint8_t type, const uint8_t *data, uint8_t size);
@@ -67,6 +72,9 @@ class Firmware {
   uint8_t setup(const uint8_t *data, uint8_t size);
   uint8_t read(const uint8_t *data, uint8_t size);
   uint8_t write(const uint8_t *data, uint8_t size);
+  uint8_t describeController(uint8_t size);
+  uint8_t resetController(const uint8_t *data, uint8_t size);
+  uint8_t step(const uint8_t *data, uint8_t size);
   uint32_t offer(uint32_t nonce);
   bool recognized(uint32_t session);
   bool usable(uint8_t index, bool output) const;
@@ -101,6 +109,10 @@ class Firmware {
   uint32_t watchdog_ = 0;  // 微秒
   uint64_t written_ = 0;
   bool tripped_ = false;
+
+  Phase phase_ = UNSET;
+  uint32_t next_ = 0;  // 下一個要計算的步數
+  controller::Real results_[MAX_OUTPUTS];  // 上一步的輸出，重送時不重新計算
 };
 
 // 開機次數，用來讓沒有亂數產生器的板子每次開機使用不同的連線代碼。

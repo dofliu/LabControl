@@ -8,3 +8,5 @@ dist/
 .coverage
 htmlcov/
 .pio/
+# 使用者以 labcontrol controller 產生的控制器程式
+firmware/labcontrol/controller.cpp

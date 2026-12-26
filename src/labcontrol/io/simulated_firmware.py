@@ -6,16 +6,19 @@
 
 from __future__ import annotations
 
+import math
 import secrets
 import struct
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
+from typing import Protocol
 
 from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
 from labcontrol.io.protocol import (
     REPLY,
     VERSION,
+    ControllerInfo,
     Decoder,
     Frame,
     MessageType,
@@ -25,8 +28,10 @@ from labcontrol.io.protocol import (
     encode,
     pack_channel,
     pack_reading,
+    pack_results,
     unpack_items,
     unpack_setup,
+    unpack_step,
 )
 from labcontrol.io.simulated import GENERIC_CHANNELS
 
@@ -34,6 +39,16 @@ MAX_READ = 30
 """一次最多讀取幾個通道，見 ``docs/PROTOCOL.md``。"""
 
 Source = float | bool | Callable[[float], float | bool]
+
+
+class SimulatedController(Protocol):
+    """代替 ``controller.cpp`` 的內容。``step`` 傳回的數量須和 ``info`` 相同。"""
+
+    info: ControllerInfo
+
+    def reset(self) -> None: ...
+
+    def step(self, inputs: Sequence[float]) -> Sequence[float]: ...
 
 
 class _Refused(Exception):
@@ -57,11 +72,13 @@ class SimulatedFirmware:
         clock: Callable[[], float] = time.monotonic,
         salt: int | None = None,
         version: int = VERSION,
+        controller: SimulatedController | None = None,
     ) -> None:
         self.channels = tuple(channels)
         self.inputs: dict[str, Source] = {}
         self._clock = clock
         self._version = version
+        self._controller = controller
         self.reset(salt)
 
     def reset(self, salt: int | None = None) -> None:
@@ -81,6 +98,8 @@ class SimulatedFirmware:
         self._watchdog = 0.0
         self._written = 0.0
         self.tripped = False
+        self._next: int | None = None  # 控制器下一步的步數；None 代表還沒有重設
+        self._results: bytes | None = b""  # 上一步的輸出；None 代表輸出不正確
 
     @property
     def outputs(self) -> dict[str, float | bool]:
@@ -143,6 +162,7 @@ class SimulatedFirmware:
             self._session = session
             self._sequence = 0
             self._offer = None
+            self._next, self._results = None, b""  # 不可接續其他程式留下的狀態
         return session == self._session and session != 0
 
     # 要求
@@ -163,6 +183,14 @@ class SimulatedFirmware:
             return pack_reading(round(now * 1e6), [self._measure(i, now) for i in payload])
         if kind == MessageType.WRITE:
             return self._write(payload)
+        if kind == MessageType.CONTROLLER:
+            if payload:
+                raise PayloadError("不應該有內容")
+            return self._controller_info.pack()
+        if kind == MessageType.RESET:
+            return self._reset_controller(payload)
+        if kind == MessageType.STEP:
+            return self._step_controller(payload)
         raise _Refused(RejectCode.TYPE)
 
     def _setup(self, payload: bytes) -> bytes:
@@ -209,6 +237,43 @@ class SimulatedFirmware:
         self._written = self._clock()
         return b""
 
+    @property
+    def _controller_info(self) -> ControllerInfo:
+        return ControllerInfo(0, 0, 0) if self._controller is None else self._controller.info
+
+    def _reset_controller(self, payload: bytes) -> bytes:
+        if len(payload) != 4:
+            raise PayloadError("需要控制器的識別碼")
+        if (
+            self._controller is None
+            or int.from_bytes(payload, "little") != self._controller.info.id
+        ):
+            raise _Refused(RejectCode.CONTROLLER)
+        self._controller.reset()
+        self._next, self._results = 0, b""
+        return b""
+
+    def _step_controller(self, payload: bytes) -> bytes:
+        number, inputs = unpack_step(payload, self._controller_info.inputs)
+        if self._results is None:
+            raise _Refused(RejectCode.RESULT)
+        if self._next is None:
+            raise _Refused(RejectCode.STEP)
+        if number == self._next - 1:
+            return self._results  # 重送：傳回原來的結果，不再計算一次
+        if number != self._next:
+            raise _Refused(RejectCode.STEP)
+        if not all(math.isfinite(value) for value in inputs):
+            raise _Refused(RejectCode.VALUE)
+        assert self._controller is not None  # 重設時已確認
+        outputs = [_single(value) for value in self._controller.step(inputs)]
+        self._next += 1
+        if not all(math.isfinite(value) for value in outputs):
+            self._results = None  # 狀態可能已經不正確，須重設才能繼續
+            raise _Refused(RejectCode.RESULT)
+        self._results = pack_results(outputs)
+        return self._results
+
     def _park(self) -> None:
         self._driven = {index: self._selected[index] for index in self._driven}
 
@@ -243,7 +308,10 @@ class SimulatedFirmware:
 
 def _single(value: float) -> float:
     """韌體以單精度儲存的值。"""
-    return struct.unpack("<f", struct.pack("<f", value))[0]
+    try:
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+    except OverflowError:  # 超出範圍時，單精度的運算結果是無限大
+        return math.copysign(math.inf, value)
 
 
 class Loopback:

@@ -232,7 +232,11 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _controller(args: argparse.Namespace) -> int:
-    from labcontrol.apps.controller_code import generate_controller, save_controller
+    from labcontrol.apps.controller_code import (
+        UNO_MEMORY,
+        generate_controller,
+        save_controller,
+    )
     from labcontrol.core.hierarchy import Subsystem
 
     model = _open(args.model).model
@@ -254,7 +258,13 @@ def _controller(args: argparse.Namespace) -> int:
             print(visible(f"  {what} {symbol}[{port.offset}]：{port.label}{count}"))
     if code.skipped:
         print(visible(f"[注意] 控制板不執行只記錄訊號的模組：{'、'.join(code.skipped)}"))
-    print("[注意] 尚未實機驗證；目前的韌體還不會執行這個程式")
+    print(f"  記憶體：最多 {code.memory} 個位元組，不含韌體")
+    if code.memory > UNO_MEMORY:
+        print(
+            f"[注意] 超過 Uno 與 Nano 能留給控制器的 {UNO_MEMORY} 個位元組，執行時可能當掉；"
+            "改用 ESP32，或減少訊號的長度與模組"
+        )
+    print("[注意] 尚未實機驗證；把檔案放進 firmware/labcontrol/ 後，和韌體一起燒錄")
     return 0
 
 

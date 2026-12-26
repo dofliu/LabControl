@@ -9,5 +9,11 @@
   {"name": "READ 的回應：1.234567 s，2.5 與 1.0", "type": 132, "session": 2864434397, "sequence": 3, "payload": "87d6120000000000 00002040 0000803f", "wire": "00080184ddccbbaa0301010487d6120101010101010320400107803fa937210d00"},
   {"name": "WRITE：4 = 2.5", "type": 5, "session": 2864434397, "sequence": 256, "payload": "04 00002040", "wire": "00070105ddccbbaa02010102040107204058f14b4900"},
   {"name": "WRITE 的回應", "type": 133, "session": 2864434397, "sequence": 256, "payload": "", "wire": "00070185ddccbbaa02010105ccde77fd00"},
-  {"name": "REJECT：不認得目前的連線", "type": 255, "session": 7, "sequence": 9, "payload": "03", "wire": "000401ff0701010209010106033ae736bb00"}
+  {"name": "REJECT：不認得目前的連線", "type": 255, "session": 7, "sequence": 9, "payload": "03", "wire": "000401ff0701010209010106033ae736bb00"},
+  {"name": "CONTROLLER", "type": 6, "session": 2864434397, "sequence": 10, "payload": "", "wire": "00080106ddccbbaa0a0101051568d0cc00"},
+  {"name": "CONTROLLER 的回應：2 個輸入、1 個輸出", "type": 134, "session": 2864434397, "sequence": 10, "payload": "02 01 78563412", "wire": "00080186ddccbbaa0a01010b02017856341274f87c4500"},
+  {"name": "RESET", "type": 7, "session": 2864434397, "sequence": 11, "payload": "78563412", "wire": "00080107ddccbbaa0b010109785634127828b88c00"},
+  {"name": "RESET 的回應", "type": 135, "session": 2864434397, "sequence": 11, "payload": "", "wire": "00080187ddccbbaa0b0101057c1b420500"},
+  {"name": "STEP：第 1 步，1.5 與 -2.0", "type": 8, "session": 2864434397, "sequence": 12, "payload": "01000000 0000c03f 000000c0", "wire": "00080108ddccbbaa0c010102010101010103c03f010106c0838e9db600"},
+  {"name": "STEP 的回應：0.25", "type": 136, "session": 2864434397, "sequence": 12, "payload": "0000803e", "wire": "00080188ddccbbaa0c0101010107803e6d0cac7500"}
 ]

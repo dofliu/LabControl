@@ -569,8 +569,28 @@ def test_structure_problems():
     assert "沒有取樣" in reasons(harness)[0][1]
 
     harness = Harness()
-    harness.output(harness.input((256,)))
+    harness.output(harness.input((33,)))
     assert [text[:2] for _, text in reasons(harness)] == ["輸入", "輸出"]
+
+
+def test_number_of_values_is_limited_by_the_protocol():
+    # 32 個輸出正好可以；輸入另外含有步數，因此少一個。
+    harness = Harness()
+    harness.output(harness.input((31,)))
+    harness.output(harness.input())
+    ((_, reason),) = reasons(harness)
+    assert reason == "輸入共有 32 個數值，和控制板通訊時一次最多 31 個"
+
+
+def test_memory_counts_every_variable():
+    harness = Harness()
+    flag = harness.input((5,), "boolean")
+    a = harness.input((3,))
+    harness.output(harness.add(DELAY, {**TIMED, "initial_value": [1, 2, 3]}, a))
+    harness.output(harness.add(LOGIC, {"operator": "not"}, flag), "boolean")
+    code = generate_controller(*harness.build())
+    # 零階保持的輸出 5 與 12；延遲的初值、狀態與輸出各 12；反相的輸出 5。
+    assert code.memory == 5 + 12 + 3 * 12 + 5
 
 
 @pytest.mark.parametrize("value", [1e39, -1e39, 1e-60])
@@ -646,7 +666,8 @@ def test_command_line(tmp_path, capsys):
     command = ["controller", str(file), "控制器", "-o", str(output)]
     assert cli.main(command) == 0
     assert output.read_text(encoding="utf-8") == generate_controller(model, path).source
-    assert "尚未實機驗證" in capsys.readouterr().out
+    text = capsys.readouterr().out
+    assert "尚未實機驗證" in text and "記憶體：最多 " in text and "Uno" not in text
 
     output.write_text("保留")
     assert cli.main(command) == 2
@@ -659,3 +680,16 @@ def test_command_line(tmp_path, capsys):
     assert "「控制器」" in capsys.readouterr().err
     assert cli.main([*command[:-1], str(tmp_path / "x" / "y.cpp")]) == 2
     assert "無法寫入" in capsys.readouterr().err
+
+
+def test_command_line_warns_about_the_uno_memory(tmp_path, capsys):
+    harness = Harness()
+    a = harness.input((31,))
+    for _ in range(4):
+        a = harness.add(DELAY, {**TIMED, "initial_value": 0}, a)
+    harness.output(a)
+    model, _ = harness.build()
+    file = tmp_path / "large.lcmodel"
+    save_model(file, model, SimulationSettings())
+    assert cli.main(["controller", str(file), "控制器", "-o", str(tmp_path / "c.cpp")]) == 0
+    assert "超過 Uno 與 Nano" in capsys.readouterr().out

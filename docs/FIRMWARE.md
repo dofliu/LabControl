@@ -43,6 +43,17 @@ pio run -e uno -t upload    # 或 nano、esp32
 
 燒錄後關閉序列埠監控，再由電腦連線。韌體使用鮑率 115200。接著先做[板子自我迴路測試](hw_tests/R1.md)，再接上其他電路。
 
+## 加入控制器程式
+
+1. 以 [`labcontrol controller`](USER_GUIDE.md#產生控制器程式) 產生 `controller.cpp`，放進 `firmware/labcontrol/`。
+2. 重新編譯與燒錄。不需要修改其他檔案；沒有 `controller.cpp` 時使用 `no_controller.cpp`，韌體的其他功能不變。
+3. 換成別的控制器時覆寫 `controller.cpp`，不再使用時刪除它，兩者都要重新燒錄。
+
+- 韌體只在電腦要求時計算一步並傳回結果，不會自己驅動腳位。**目前的 LabControl 還不能在執行模型時使用它**，這項功能在後續版本加入。
+- **記憶體**：Uno 與 Nano 只有 2048 個位元組，韌體使用約 1290 個。控制器超過 400 個位元組時，產生程式會提出警告；此時改用 ESP32，或減少向量的長度與模組。
+- **計算時間**：Uno 計算一步須短於 0.25 秒，否則晶片會重新開機。
+- `controller.cpp` 屬於使用者，不納入版本管理。
+
 ## 設定腳位
 
 通道列在 `firmware/labcontrol/config.h`。刪除不使用的項目，電腦就不會看到那個通道，可以避免誤選已接上其他電路的腳位。加入板子時依相同的格式列出種類、編號與腳位。修改後重新燒錄，電腦也須重新讀取通道。
@@ -81,7 +92,8 @@ pio run -e uno -t upload    # 或 nano、esp32
 | `firmware.h`、`firmware.cpp` | 協定、輸出狀態與看門狗，不使用 Arduino 的函式，因此可以在電腦上測試 |
 | `config.h` | 各種板子的通道 |
 | `board.h` | 操作腳位、時間、EEPROM 與晶片的看門狗 |
-| `controller.h` | 控制器程式的介面，由 [`labcontrol controller`](USER_GUIDE.md#產生控制器程式) 產生的 `controller.cpp` 實作；目前的韌體還不會呼叫 |
+| `controller.h` | 控制器程式的介面，由 [`labcontrol controller`](USER_GUIDE.md#產生控制器程式) 產生的 `controller.cpp` 實作 |
+| `no_controller.cpp` | 沒有控制器程式時的預設內容 |
 | `labcontrol.ino` | 主迴圈 |
 
 測試方法見[測試文件](TESTING.md#控制板韌體)。

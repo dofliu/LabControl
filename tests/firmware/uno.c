@@ -76,6 +76,9 @@ double uno_time(uno_t *uno) {
 uint8_t uno_memory(uno_t *uno, unsigned address) {
   return uno->avr->data[address];
 }
+void uno_paint(uno_t *uno) {
+  for (unsigned n = 0x100; n < 0x900; n++) uno->avr->data[n] = 0xA5;
+}
 void uno_reset(uno_t *uno) {
   avr_reset(uno->avr);
 }

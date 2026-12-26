@@ -40,6 +40,12 @@ def replacing(path: str | os.PathLike[str]) -> Iterator[BinaryIO]:
         raise
 
 
+def replace_file(path: str | os.PathLike[str], data: bytes) -> None:
+    """以 ``data`` 作為整個檔案的內容；失敗時原有的檔案不變。"""
+    with replacing(path) as file:
+        file.write(data)
+
+
 def keep_copy(path: str | os.PathLike[str], tag: str) -> Path:
     """在旁邊保留一份 ``path`` 的副本，例如 ``a.lcmodel`` → ``a.v1.lcmodel``；不取代既有的檔案。"""
     source = Path(path)

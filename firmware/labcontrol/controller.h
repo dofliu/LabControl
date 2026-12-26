@@ -1,6 +1,7 @@
 // 由 labcontrol controller 指令產生的控制器程式（controller.cpp）所實作的介面。
 //
-// 不使用 Arduino 的函式，因此同一份程式可以在電腦上編譯與測試。目前的韌體還不會呼叫它。
+// 不使用 Arduino 的函式，因此同一份程式可以在電腦上編譯與測試。韌體收到 STEP 要求時呼叫它；
+// 沒有 controller.cpp 時使用 no_controller.cpp。
 #pragma once
 
 #include <stdint.h>

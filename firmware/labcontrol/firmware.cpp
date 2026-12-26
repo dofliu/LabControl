@@ -6,7 +6,16 @@ namespace labcontrol {
 
 namespace {
 
-enum Message : uint8_t { HELLO = 1, DESCRIBE = 2, SETUP = 3, READ = 4, WRITE = 5 };
+enum Message : uint8_t {
+  HELLO = 1,
+  DESCRIBE = 2,
+  SETUP = 3,
+  READ = 4,
+  WRITE = 5,
+  CONTROLLER = 6,
+  RESET = 7,
+  STEP = 8,
+};
 const uint8_t REPLY = 0x80;
 const uint8_t REJECT = 0xFF;
 
@@ -19,6 +28,9 @@ enum Reject : uint8_t {
   BAD_CHANNEL = 5,
   BAD_VALUE = 6,
   WATCHDOG = 7,
+  BAD_CONTROLLER = 8,
+  BAD_STEP = 9,
+  BAD_RESULT = 10,
 };
 
 const uint8_t ITEM_SIZE = 5;  // 通道編號與單精度數值
@@ -48,6 +60,12 @@ float loadFloat(const uint8_t *data) {
   float value;
   memcpy(&value, &bits, 4);
   return value;
+}
+
+bool finite(float value) {
+  uint32_t bits;
+  memcpy(&bits, &value, 4);
+  return (bits & 0x7F800000) != 0x7F800000;
 }
 
 // 就地還原 COBS；傳回長度，格式不符時傳回 0。
@@ -181,6 +199,7 @@ bool Firmware::recognized(uint32_t session) {
     session_ = session;
     sequence_ = 0;
     offered_ = false;
+    phase_ = UNSET;  // 不可接續其他程式留下的狀態
   }
   return session == session_ && session != 0;
 }
@@ -197,6 +216,12 @@ uint8_t Firmware::execute(uint8_t type, const uint8_t *data, uint8_t size) {
       return read(data, size);
     case WRITE:
       return write(data, size);
+    case CONTROLLER:
+      return describeController(size);
+    case RESET:
+      return resetController(data, size);
+    case STEP:
+      return step(data, size);
     default:
       return BAD_TYPE;
   }
@@ -321,6 +346,54 @@ uint8_t Firmware::write(const uint8_t *data, uint8_t size) {
     drive_[index] = DRIVEN;
   }
   written_ = board_.microseconds();
+  return ACCEPTED;
+}
+
+// 控制器
+
+static_assert(sizeof(controller::Real) == 4, "協定使用單精度，控制板不可改用其他的 LC_REAL");
+
+uint8_t Firmware::describeController(uint8_t size) {
+  if (size) return BAD_PAYLOAD;
+  put(controller::kInputs);
+  put(controller::kOutputs);
+  for (uint8_t i = 0; i < 4; i++) put(controller::kId >> (8 * i));
+  return ACCEPTED;
+}
+
+uint8_t Firmware::resetController(const uint8_t *data, uint8_t size) {
+  if (size != 4) return BAD_PAYLOAD;
+  if (!controller::kOutputs || controller::kOutputs > MAX_OUTPUTS ||
+      load32(data) != controller::kId)
+    return BAD_CONTROLLER;
+  controller::reset();
+  phase_ = READY;
+  next_ = 0;
+  return ACCEPTED;
+}
+
+uint8_t Firmware::step(const uint8_t *data, uint8_t size) {
+  if (size != 4 + 4 * controller::kInputs) return BAD_PAYLOAD;  // 因此輸入不會超過 MAX_INPUTS
+  if (phase_ == FAILED) return BAD_RESULT;
+  const uint32_t number = load32(data);
+  // 上一步的回應遺失時，電腦以相同的步數重送：傳回原來的結果，不再計算一次。
+  const bool repeated = next_ && number == next_ - 1;
+  if (phase_ != READY || (!repeated && number != next_)) return BAD_STEP;
+  if (!repeated) {
+    controller::Real inputs[MAX_INPUTS];
+    for (uint8_t i = 0; i < controller::kInputs; i++) {
+      inputs[i] = loadFloat(data + 4 + 4 * i);
+      if (!finite(inputs[i])) return BAD_VALUE;
+    }
+    controller::step(inputs, results_);
+    next_++;
+    for (uint8_t i = 0; i < controller::kOutputs; i++) {
+      if (finite(results_[i])) continue;
+      phase_ = FAILED;  // 狀態可能已經不正確，須重設才能繼續
+      return BAD_RESULT;
+    }
+  }
+  for (uint8_t i = 0; i < controller::kOutputs; i++) putFloat(results_[i]);
   return ACCEPTED;
 }
 

@@ -19,13 +19,18 @@ import numpy as np
 
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError
-from labcontrol.core.files import replacing
+from labcontrol.core.files import replace_file
 from labcontrol.core.hierarchy import SEPARATOR, Expanded, Inport, Outport, Subsystem, expand, trace
 from labcontrol.core.model import Model, PortRef, Problem, Severity
 from labcontrol.core.signals import Shape, SignalKind
 from labcontrol.engine.compiler import Plan, Step, compile_model
+from labcontrol.io.protocol import MAX_INPUTS, MAX_OUTPUTS
 
-MAX_VALUES = 255  # 介面以一個位元組表示輸入與輸出的個數
+UNO_MEMORY = 400
+"""Uno 與 Nano 可以留給控制器程式的記憶體（位元組），見 ``ControllerCode.memory``。
+
+2048 個位元組扣除韌體本身與它的堆疊，再保留餘裕；``test_firmware.py`` 以 simavr 確認。
+"""
 
 
 class ControllerCodeError(LabControlError):
@@ -57,7 +62,10 @@ class ControllerPort:
 
 @dataclass(frozen=True)
 class ControllerCode:
-    """``source`` 是 controller.cpp 的全文；``id`` 由計算的內容決定，改名不影響。"""
+    """``source`` 是 controller.cpp 的全文；``id`` 由計算的內容決定，改名不影響。
+
+    ``memory`` 是狀態、係數與計算時的變數在控制板上最多使用的位元組數，不含韌體本身。
+    """
 
     path: str
     name: str
@@ -66,6 +74,7 @@ class ControllerCode:
     outputs: tuple[ControllerPort, ...]
     skipped: tuple[str, ...]
     id: int
+    memory: int
     source: str
 
 
@@ -103,9 +112,12 @@ def generate_controller(model: Model, path: str) -> ControllerCode:
         report("沒有任何在取樣時刻計算的模組，無法決定取樣週期", "在輸入加入零階保持")
     if not outputs:
         report("沒有輸出", "在子系統內加入子系統輸出")
-    for what, ports in (("輸入", inputs), ("輸出", outputs)):
-        if (count := sum(port.size for port in ports)) > MAX_VALUES:
-            report(f"{what}共有 {count} 個數值，超過 {MAX_VALUES} 個", "減少訊號的個數或長度")
+    for what, ports, limit in (("輸入", inputs, MAX_INPUTS), ("輸出", outputs, MAX_OUTPUTS)):
+        if (count := sum(port.size for port in ports)) > limit:
+            report(
+                f"{what}共有 {count} 個數值，和控制板通訊時一次最多 {limit} 個",
+                "減少訊號的個數或長度",
+            )
     for port in outputs:
         if _entry(tree, path, PortRef(prefix + port.port, "u"))[0]:
             report(
@@ -132,19 +144,35 @@ def generate_controller(model: Model, path: str) -> ControllerCode:
     # 模組名稱只有一行可以顯示的文字，而且後面固定接著引號，因此不會變成程式。
     head = _header(name, period, inputs, outputs, number)
     return ControllerCode(
-        path, name, period, inputs, outputs, tuple(skipped), number, f"{head}\n{code}"
+        path,
+        name,
+        period,
+        inputs,
+        outputs,
+        tuple(skipped),
+        number,
+        _memory(code),
+        f"{head}\n{code}",
     )
 
 
 def save_controller(path: str | os.PathLike[str], code: ControllerCode) -> None:
     """寫入 controller.cpp；失敗時原有的檔案不變。"""
     try:
-        with replacing(path) as file:
-            file.write(code.source.encode("utf-8"))
+        replace_file(path, code.source.encode("utf-8"))
     except OSError as error:
         raise LabControlError(
             f"無法寫入「{path}」：{error.strerror or error}", fix="改用可以寫入的位置"
         ) from error
+
+
+def _memory(code: str) -> int:
+    """全部變數的大小。暫時的變數視為同時存在，因此是上限；AVR 的常數也會占用記憶體。"""
+    pattern = r"\b(Real|bool|uint8_t) \w+(?:\[(\d+)\])?(?: =|;)"
+    text = re.sub(r"//.*", "", code)
+    return sum(
+        (4 if kind == "Real" else 1) * int(size or 1) for kind, size in re.findall(pattern, text)
+    )
 
 
 # --- 檢查 ---
