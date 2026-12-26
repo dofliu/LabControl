@@ -311,6 +311,7 @@ def test_requires_open():
         (MessageType.DESCRIBE, b"\xf0", RejectCode.CHANNEL),
         (MessageType.READ, bytes([AO0]), RejectCode.CHANNEL),
         (MessageType.READ, bytes([AI1]), RejectCode.CHANNEL),
+        (MessageType.READ, bytes([AI0] * 31), RejectCode.PAYLOAD),
         (MessageType.WRITE, b"", RejectCode.PAYLOAD),
         (MessageType.WRITE, b"\x01", RejectCode.PAYLOAD),
         (MessageType.WRITE, pack_items({AI0: 0}), RejectCode.CHANNEL),

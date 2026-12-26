@@ -30,6 +30,9 @@ from labcontrol.io.protocol import (
 )
 from labcontrol.io.simulated import GENERIC_CHANNELS
 
+MAX_READ = 30
+"""一次最多讀取幾個通道，見 ``docs/PROTOCOL.md``。"""
+
 Source = float | bool | Callable[[float], float | bool]
 
 
@@ -152,6 +155,8 @@ class SimulatedFirmware:
         if kind == MessageType.SETUP:
             return self._setup(payload)
         if kind == MessageType.READ:
+            if len(payload) > MAX_READ:  # 否則回應會超過封包的長度
+                raise PayloadError("通道太多")
             now = self._clock() - self._start
             for index in payload:
                 self._require(index, Direction.INPUT)

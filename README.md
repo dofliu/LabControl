@@ -2,7 +2,7 @@
 
 用於科學運算、模型建立、控制系統設計與計算模擬的 Python 桌面軟體。目標是用同一個模型走完：建模 → 模擬分析 → 控制設計 → 接硬體執行 → 實測比對。
 
-> **目前版本 0.3.0，仍在開發初期。還不能連接任何實際的硬體。**
+> **目前版本 0.3.0，仍在開發初期。硬體功能都尚未實機驗證，圖形介面也還不能連接硬體。**
 
 目前可以：
 
@@ -54,6 +54,7 @@ labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用�
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 使用說明 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架構、規格與套件選擇 |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | 和控制板的通訊協定（尚未實機驗證） |
+| [docs/FIRMWARE.md](docs/FIRMWARE.md) | Arduino 與 ESP32 韌體的燒錄與腳位（尚未實機驗證） |
 | [docs/MODULES.md](docs/MODULES.md) | 模組目錄與驗證情形 |
 | [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[自訂](docs/blocks/custom.md)、[硬體 I/O](docs/blocks/hardware.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
 | [docs/TESTING.md](docs/TESTING.md) | 測試方法 |
