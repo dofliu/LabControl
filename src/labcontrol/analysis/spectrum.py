@@ -459,7 +459,7 @@ def _prepared(variable: Variable, remove: Trend) -> tuple[float, np.ndarray]:
         if variable.temperature is Temperature.ABSOLUTE:
             raise SpectrumError(
                 f"「{variable.name}」是溫度，沒有移除平均值時，結果會隨單位改變",
-                fix="使用 Trend.MEAN 或 Trend.LINEAR",
+                fix="改成移除平均值（Trend.MEAN）或直線的趨勢（Trend.LINEAR）",
             )
         return rate, values
     with np.errstate(over="ignore", invalid="ignore"):

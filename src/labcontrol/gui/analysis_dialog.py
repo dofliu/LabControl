@@ -1,0 +1,391 @@
+"""運算工作台的對話框：選擇變數與設定，在背景計算，顯示圖、表格與對應的 Python 程式。
+
+各種分析繼承 ``AnalysisDialog``，只需提供設定的欄位、計算與程式。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from labcontrol.analysis.workspace import Variable
+from labcontrol.apps.background import Lookup
+from labcontrol.apps.workbench import Chart, Outcome, element_label, elements
+from labcontrol.core.errors import LabControlError, visible
+from labcontrol.gui.console_text import fixed_font
+from labcontrol.gui.labels import Hint
+from labcontrol.gui.plotting import outline, plain_plot, plot_colors, swatch
+
+_POLL_MS = 30
+_NO_GAPS = np.empty(0, int)
+_FLOOR = 1e-12  # 對數的縱軸不顯示比最大值小這麼多倍的值，否則捨入誤差會占滿整張圖
+
+
+class ChartView(QWidget):
+    """顯示 ``Chart``；資料很多時依畫面的寬度取點，保留每一段的最小與最大值。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._chart: Chart | None = None
+        self.items: list[pg.PlotDataItem] = []
+        self._drawing = False
+        self._colors, ink, background = plot_colors(self)
+        self.logarithmic = QCheckBox("縱軸使用對數")
+        self.logarithmic.toggled.connect(self._change_scale)
+        self.whole_button = QPushButton("顯示全部")
+        self.whole_button.setToolTip("回到包含全部資料的範圍；以滑鼠拖曳移動，以滾輪縮放")
+        self.whole_button.setAutoDefault(False)
+        self.whole_button.clicked.connect(self.show_all)
+        self.legend = QHBoxLayout()
+        bar = QHBoxLayout()
+        bar.addWidget(self.logarithmic)
+        bar.addWidget(self.whole_button)
+        bar.addStretch(1)
+        bar.addLayout(self.legend)
+        self.plot = plain_plot(background, ink)
+        self._view = self.plot.getPlotItem().getViewBox()
+        self._view.sigXRangeChanged.connect(self._range_changed)
+        self._view.sigResized.connect(self._range_changed)
+        layout = QVBoxLayout(self)
+        layout.addLayout(bar)
+        layout.addWidget(self.plot, 1)
+
+    def show_chart(self, chart: Chart | None) -> None:
+        """None 表示清空。橫軸的範圍或意義改變時，回到包含全部資料的範圍。"""
+        same = (
+            chart is not None and self._chart is not None and _frame(chart) == _frame(self._chart)
+        )
+        before = None if self._chart is None else self._chart.logarithmic
+        self._chart = None  # 改變縱軸時不要畫出先前的資料
+        logarithmic = None if chart is None else chart.logarithmic
+        self.logarithmic.setEnabled(logarithmic is not None)
+        if logarithmic is None or before is not logarithmic:
+            self.logarithmic.setChecked(bool(logarithmic))
+        self._chart = chart
+        for item in self.items:
+            self.plot.removeItem(item)
+        self.items = []
+        while self.legend.count():
+            self.legend.takeAt(0).widget().deleteLater()
+        plot = self.plot.getPlotItem()
+        plot.setLabel("bottom", _plain(chart.x_label) if chart else "")
+        plot.setLabel("left", _plain(chart.y_label) if chart else "")
+        if chart is None:
+            return
+        for i, trace in enumerate(chart.traces):
+            color = self._colors[i % len(self._colors)]
+            pen = None if trace.marks else pg.mkPen(color, width=2)
+            item = pg.PlotDataItem(
+                connect="finite",
+                antialias=False,
+                pen=pen,
+                symbol="o" if trace.marks else None,
+                symbolSize=9,
+                symbolPen=None,
+                symbolBrush=color,
+            )
+            self.plot.addItem(item)
+            self.items.append(item)
+            self._add_legend(trace.name, color, trace.marks)
+        if same:
+            self._draw()
+        else:
+            self.show_all()
+
+    def _add_legend(self, name: str, color: str, marks: bool) -> None:
+        key = QLabel("●" if marks else "")
+        if marks:
+            key.setStyleSheet(f"color: {color}")
+        else:
+            key.setPixmap(swatch(color, Qt.PenStyle.SolidLine).pixmap(28, 12))
+        text = QLabel(visible(name))
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        self.legend.addWidget(key)
+        self.legend.addWidget(text)
+
+    def _change_scale(self, logarithmic: bool) -> None:
+        low, high = self._view.viewRange()[0]
+        self._drawing = True
+        self.plot.getPlotItem().setLogMode(False, logarithmic)  # 也會改變橫軸的範圍
+        self._view.setXRange(low, high, padding=0.0)
+        self._drawing = False
+        self._view.enableAutoRange(axis="y")
+        self._draw()
+
+    def show_all(self) -> None:
+        if self._chart is None:
+            return
+        low, high = _frame(self._chart)[1:]
+        self._drawing = True
+        self._view.setXRange(low, high if high > low else low + 1, padding=0.0)
+        self._drawing = False
+        self._view.enableAutoRange(axis="y")
+        self._draw()
+
+    def _range_changed(self, *_: object) -> None:
+        if not self._drawing:
+            self._draw()
+
+    def _draw(self) -> None:
+        if self._chart is None:
+            return
+        low, high = self._view.viewRange()[0]
+        buckets = max(100, int(self._view.width()))
+        for trace, item in zip(self._chart.traces, self.items, strict=True):
+            x, y = trace.x, trace.y
+            if self.logarithmic.isChecked() and len(y):
+                y = np.where(y > _FLOOR * np.max(np.abs(y)), y, np.nan)
+            if not trace.marks:
+                x, y = outline(x, y, _NO_GAPS, low, high, buckets, False)
+            item.setData(x, y)
+
+
+class AnalysisDialog(QDialog):
+    """按「加入工作區」後，結果的變數在 ``variables``。
+
+    子類別在 ``_build_settings`` 建立欄位，並在改變時呼叫 ``refresh``；``_task`` 依目前的設定
+    傳回計算與程式，設定不合規定時丟出錯誤。
+    """
+
+    def __init__(
+        self,
+        title: str,
+        every: Sequence[Variable],
+        chosen: Variable | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(1080, 680)
+        self.variables: tuple[Variable, ...] = ()
+        self._outcome: Outcome | None = None
+        # 同一時間只有一件工作；進行中又改變設定時，只留最後一次的要求。
+        self._job: Lookup[Outcome] | None = None
+        self._next: Callable[[], Outcome] | None = None
+        self._stale = False  # 進行中的工作完成後，結果已經不需要
+        self._build(every)
+        if chosen is not None:
+            self.source.setCurrentIndex([v is chosen for v in every].index(True))
+        self._timer = QTimer(self)
+        self._timer.setInterval(_POLL_MS)
+        self._timer.timeout.connect(self._poll)
+        self._source_changed()
+        self.source.currentIndexChanged.connect(self._source_changed)
+        self.element.currentIndexChanged.connect(self.refresh)
+
+    def _build(self, every: Sequence[Variable]) -> None:
+        self.source = QComboBox()
+        for variable in every:
+            self.source.addItem(visible(variable.name), variable)
+        self.element = QComboBox()
+        self.element.setToolTip("向量與矩陣一次分析一個元素")
+        self.form = QFormLayout()
+        self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.form.addRow("變數", self.source)
+        self.form.addRow("元素", self.element)
+        self._build_settings(self.form)
+        self.message = Hint()
+        left = QWidget()
+        column = QVBoxLayout(left)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addLayout(self.form)
+        column.addWidget(self.message)
+        column.addStretch(1)
+
+        self.chart = ChartView()
+        self.table = QTableWidget()
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        results = QSplitter(Qt.Orientation.Vertical)
+        results.addWidget(self.chart)
+        results.addWidget(self.table)
+        results.setSizes([400, 200])
+        results.setChildrenCollapsible(False)
+        self.code = QPlainTextEdit()
+        self.code.setReadOnly(True)
+        self.code.setFont(fixed_font())
+        self.code.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.copy_button = QPushButton("複製程式")
+        self.copy_button.setToolTip("貼到 Python 主控台後按 Ctrl+Enter 執行，或存成腳本")
+        self.copy_button.setAutoDefault(False)
+        self.copy_button.clicked.connect(self.copy_code)
+        self.copied = QLabel()
+        below = QHBoxLayout()
+        below.addWidget(self.copy_button)
+        below.addWidget(self.copied, 1)
+        page = QWidget()
+        rows = QVBoxLayout(page)
+        rows.addWidget(self.code, 1)
+        rows.addLayout(below)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(results, "結果")
+        self.tabs.addTab(page, "Python 程式")
+
+        parts = QSplitter(Qt.Orientation.Horizontal)
+        parts.addWidget(left)
+        parts.addWidget(self.tabs)
+        parts.setSizes([320, 760])
+        parts.setStretchFactor(1, 1)
+        parts.setChildrenCollapsible(False)
+        buttons = QDialogButtonBox()
+        # 使用 AcceptRole 會成為預設的按鈕，在欄位中按 Enter 就關閉對話框，而不是套用設定。
+        self.add_button = buttons.addButton("加入工作區", QDialogButtonBox.ButtonRole.ActionRole)
+        self.add_button.setAutoDefault(False)
+        close = buttons.addButton("關閉", QDialogButtonBox.ButtonRole.RejectRole)
+        close.setAutoDefault(False)
+        self.add_button.clicked.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(parts, 1)
+        layout.addWidget(buttons)
+
+    # --- 由子類別提供 ---
+
+    def _build_settings(self, form: QFormLayout) -> None:
+        raise NotImplementedError
+
+    def _task(self, variable: Variable) -> tuple[Callable[[], Outcome], str]:
+        """在背景執行的計算，以及對應的程式。計算不可使用畫面的元件。"""
+        raise NotImplementedError
+
+    # --- 計算 ---
+
+    @property
+    def busy(self) -> bool:
+        return self._job is not None
+
+    def _source_changed(self) -> None:
+        places = elements(self.source.currentData())
+        self.element.blockSignals(True)
+        self.element.clear()
+        for place in places:
+            self.element.addItem(element_label(place), place)
+        self.element.blockSignals(False)
+        self.form.setRowVisible(self.element, len(places) > 1)
+        self.refresh()
+
+    def refresh(self) -> None:
+        """依目前的設定重新計算；完成前不能加入工作區。"""
+        self._outcome = None
+        self.add_button.setEnabled(False)
+        self.copied.clear()
+        try:
+            action, code = self._task(self.source.currentData())
+        except LabControlError as error:
+            self._next, self._stale = None, True
+            self._fail(error)
+            return
+        self.code.setPlainText(code)
+        self.copy_button.setEnabled(True)
+        self.message.show_text("計算中…")
+        if self._job is None:
+            self._begin(action)
+        else:
+            self._next = action
+
+    def _begin(self, action: Callable[[], Outcome]) -> None:
+        self._job, self._stale = Lookup(action), False
+        self._timer.start()
+
+    def _poll(self) -> None:
+        if self._job is None or not self._job.done:
+            return
+        job, self._job = self._job, None
+        if self._next is not None:
+            action, self._next = self._next, None
+            self._begin(action)
+            return
+        self._timer.stop()
+        if self._stale:
+            return
+        if job.error is not None:
+            self._fail(job.error)
+        else:
+            self._show(job.result)
+
+    def _show(self, outcome: Outcome) -> None:
+        self._outcome = outcome
+        self.add_button.setEnabled(bool(outcome.rows))
+        self.chart.show_chart(outcome.chart)
+        self._fill(outcome.titles, outcome.rows)
+        self.message.show_text("\n".join(outcome.notes))
+
+    def _fill(self, titles: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
+        self.table.setColumnCount(len(titles))
+        self.table.setHorizontalHeaderLabels([visible(t) for t in titles])
+        self.table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for j, text in enumerate(row):
+                self.table.setItem(i, j, QTableWidgetItem(visible(text)))
+
+    def _fail(self, error: Exception) -> None:
+        """清除先前的結果，否則會被當成目前設定的結果。"""
+        self.chart.show_chart(None)
+        self._fill((), ())
+        self.code.clear()
+        self.copy_button.setEnabled(False)
+        if isinstance(error, LabControlError):
+            text = str(error)
+        elif isinstance(error, MemoryError):
+            text = "記憶體不足\n修正方式：減少資料的筆數"
+        else:
+            text = (
+                f"發生未預期的錯誤：{type(error).__name__}：{error}\n"
+                "修正方式：把這段訊息回報給開發者"
+            )
+        self.message.show_text(text, problem=True)
+
+    # --- 按鈕 ---
+
+    def copy_code(self) -> None:
+        QApplication.clipboard().setText(self.code.toPlainText())
+        self.copied.setText("已複製；先把變數送入主控台，貼上後按 Ctrl+Enter 執行")
+
+    def accept(self) -> None:
+        if self._outcome is None:
+            return
+        self.variables = self._outcome.variables
+        super().accept()
+
+    def done(self, result: int) -> None:
+        # 進行中的工作不能中斷，完成後結果直接丟棄。
+        self._timer.stop()
+        self._job = self._next = None
+        super().done(result)
+
+
+def _frame(chart: Chart) -> tuple[str, float, float]:
+    curves = [t.x for t in chart.traces if len(t.x)]
+    return (
+        chart.x_label,
+        min((float(x[0]) for x in curves), default=0.0),
+        max((float(x[-1]) for x in curves), default=1.0),
+    )
+
+
+def _plain(text: str) -> str:
+    """座標軸的標題會被當成 HTML；名稱與單位可能來自別人的檔案。"""
+    return visible(text).replace("&", "&amp;").replace("<", "&lt;")

@@ -1,0 +1,157 @@
+"""運算工作台的共用部分：計算結果要顯示的內容，以及寫出相同計算的 Python 程式。不依賴 Qt。"""
+
+from __future__ import annotations
+
+import enum
+from collections.abc import Callable, Container, Iterable
+from dataclasses import dataclass, replace
+from typing import Any
+
+import numpy as np
+
+from labcontrol.analysis.workspace import Variable
+
+
+@dataclass(frozen=True, eq=False)
+class Trace:
+    """圖中的一組資料，``x`` 由小到大。``marks`` 表示只畫出各點，不連成線。"""
+
+    name: str
+    x: np.ndarray
+    y: np.ndarray
+    marks: bool = False
+
+
+@dataclass(frozen=True, eq=False)
+class Chart:
+    traces: tuple[Trace, ...]
+    x_label: str
+    y_label: str
+    logarithmic: bool | None = None  # 縱軸預設是否用對數；None 表示有負值，不能使用
+
+
+@dataclass(frozen=True, eq=False)
+class Outcome:
+    """一次計算的結果。``variables`` 是可以加入工作區的變數，``rows`` 是表格的各列。"""
+
+    variables: tuple[Variable, ...]
+    chart: Chart
+    titles: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    notes: tuple[str, ...] = ()
+
+
+def labelled(name: str, unit: str | None) -> str:
+    return name if unit is None or unit == "1" else f"{name} ({unit})"
+
+
+def number(value: Any) -> str:
+    return "—" if np.isnan(value) else f"{float(value):.6g}"
+
+
+def value_row(name: str, variable: Variable) -> tuple[str, str, str]:
+    """純量變數在（項目、數值、單位）表格中的一列。"""
+    return name, number(variable.values), variable.unit or ""
+
+
+def named(variable: Variable, name: str, note: str) -> Variable:
+    return replace(variable, name=name, note=note)
+
+
+# --- 選擇一個元素 ---
+
+
+def elements(variable: Variable) -> tuple[tuple[int, ...], ...]:
+    """時間序列中每個元素的位置，由 0 開始；純量只有一個 ``()``。"""
+    return tuple(np.ndindex(variable.shape))
+
+
+def element_label(index: tuple[int, ...]) -> str:
+    """給人看的編號由 1 開始，和工作區的圖例相同。"""
+    return ",".join(str(i + 1) for i in index)
+
+
+def element(variable: Variable, index: tuple[int, ...]) -> Variable:
+    """只取出一個元素的時間序列。"""
+    if not index:
+        return variable
+    name = _element_name(variable, index)
+    return replace(variable, name=name, values=variable.values[(slice(None), *index)])
+
+
+def _element_name(variable: Variable, index: tuple[int, ...]) -> str:
+    return "_".join([variable.name, *(str(i + 1) for i in index)])
+
+
+# --- 對應的 Python 程式 ---
+
+
+class Script:
+    """寫出可以在主控台執行的程式。
+
+    變數的名稱由使用者決定，可能和函式的名稱相同，因此匯入與暫時的名稱都會避開 ``used``。
+    """
+
+    def __init__(self, source: Variable, results: Iterable[str]) -> None:
+        self.source = source
+        self._used = {source.name, *results}
+        self._imports: dict[str, set[str]] = {}
+        self._locals: dict[object, str] = {}
+        self._lines: list[str] = []
+
+    def use(self, thing: type | Callable[..., Any]) -> str:
+        """匯入函式或類別，傳回程式中使用的名稱。"""
+        if thing not in self._locals:
+            name = _free(thing.__name__, self._used)
+            self._used.add(name)
+            self._locals[thing] = name
+            renamed = "" if name == thing.__name__ else f" as {name}"
+            self._imports.setdefault(thing.__module__, set()).add(thing.__name__ + renamed)
+        return self._locals[thing]
+
+    def temporary(self, name: str) -> str:
+        """不和其他名稱重複的變數名稱。"""
+        name = _free(name, self._used)
+        self._used.add(name)
+        return name
+
+    def literal(self, value: Any) -> str:
+        if isinstance(value, enum.Enum):
+            return f"{self.use(type(value))}.{value.name}"
+        return repr(value)
+
+    def call(self, function: Callable[..., Any], *arguments: str, **options: Any) -> str:
+        """``arguments`` 已經是程式碼，``options`` 是數值。"""
+        name = self.use(function)
+        given = [f"{key}={self.literal(value)}" for key, value in options.items()]
+        return f"{name}({', '.join([*arguments, *given])})"
+
+    def add(self, line: str) -> None:
+        self._lines.append(line)
+
+    def element(self, index: tuple[int, ...]) -> str:
+        """取出一個元素，傳回它的名稱。"""
+        if not index:
+            return self.source.name
+        part = self.temporary("part")
+        place = ", ".join([":", *map(str, index)])
+        name = _element_name(self.source, index)
+        self.add(
+            f"{part} = {self.use(replace)}({self.source.name}, name={name!r}, "
+            f"values={self.source.name}.values[{place}])"
+        )
+        return part
+
+    def text(self) -> str:
+        imports = [
+            f"from {module} import {', '.join(sorted(names))}"
+            for module, names in sorted(self._imports.items())
+        ]
+        note = f"# 先在工作區選取「{self.source.name}」，並送入主控台"
+        return "\n".join([note, *imports, "", *self._lines, ""])
+
+
+def _free(name: str, used: Container[str]) -> str:
+    while name in used:
+        name += "_"
+    return name

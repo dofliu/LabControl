@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, usable_name
 from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
 from labcontrol.apps.results import result_variables
+from labcontrol.apps.spectrum_tool import usable
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint
 from labcontrol.core.units import Temperature
@@ -36,6 +37,7 @@ from labcontrol.gui.console_panel import ConsolePanel
 from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.import_dialog import ImportDialog
+from labcontrol.gui.spectrum_dialog import SpectrumDialog
 from labcontrol.gui.value_table import ValueTable
 from labcontrol.gui.variable_dialog import VariableDialog
 from labcontrol.gui.variable_plot import VariablePlot
@@ -117,6 +119,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.choose_data,
             "把 CSV 等文字檔的內容加入工作區",
         )
+        self.spectrum_action = action(
+            "頻譜分析…",
+            "頻譜分析",
+            "Ctrl+F",
+            self.analyse_spectrum,
+            "找出訊號中的頻率與振幅，或計算 RMS 與峰值",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -135,6 +144,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
         self.menuBar().addMenu("資料").addActions([self.result_action, self.import_action])
+        self.menuBar().addMenu("分析").addAction(self.spectrum_action)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
         bar.setMovable(False)
@@ -142,6 +152,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.addActions([self.new_action, self.open_action, self.save_action])
         bar.addSeparator()
         bar.addActions([self.result_action, self.import_action])
+        bar.addSeparator()
+        bar.addAction(self.spectrum_action)
         bar.addSeparator()
         bar.addActions([self.edit_action, self.remove_action])
         bar.addActions([self.undo_action, self.redo_action])
@@ -370,6 +382,27 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         labels = {buttons.Yes: "取代", buttons.No: "保留兩者", buttons.Cancel: "取消"}
         text = f"工作區已經有變數「{shown}」。\n「保留兩者」會在新的名稱後面加上編號。"
         return self._ask("變數的名稱重複", visible(text), labels)
+
+    # --- 分析 ---
+
+    def analyse_spectrum(self) -> bool:
+        """開啟頻譜分析，由選取的變數開始；回傳是否加入了結果。"""
+        every = [v for v in self.workspace if usable(v)]
+        if not every:
+            error = WorkspaceError(
+                "工作區沒有可以分析的變數",
+                fix="先取得模擬結果或匯入資料；頻譜分析使用有時間的實數資料",
+            )
+            self._show_error("無法分析頻譜", error)
+            return False
+        chosen = next((v for v in self.selected() if usable(v)), every[0])
+        dialog = SpectrumDialog(every, chosen, self)
+        # 名稱重複而取消時回到對話框，不必重新設定。
+        added = False
+        while not added and dialog.exec() == SpectrumDialog.DialogCode.Accepted:
+            added = self.add_variables(dialog.variables)
+        dialog.deleteLater()
+        return added
 
     # --- 檔案 ---
 
