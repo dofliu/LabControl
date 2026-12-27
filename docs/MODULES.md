@@ -100,7 +100,7 @@
 | [資料匯入](USER_GUIDE.md#匯入資料)：CSV 等文字檔、單位、缺值與時間的檢查，以及匯入精靈 | 完成 | `test_importing.py`、`test_import_gui.py` | M4-2、M4-3b |
 | [主控台](USER_GUIDE.md#使用主控台)：在獨立的程序執行 Python 與腳本，可以中斷，和工作區交換變數 | 完成；Windows 尚未測試 | `test_console.py`、`test_console_gui.py` | M4-4a、M4-4b |
 | [線性代數](USER_GUIDE.md#線性代數)：聯立方程式、最小平方、特徵值、LU、QR、Cholesky、SVD，並提示條件數不佳的問題 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_linear.py` | M4-5 |
-| [曲線擬合](USER_GUIDE.md#曲線擬合)：多項式、多個變數的線性組合與自訂的算式，信賴區間、殘差、擬合優度與預測 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_fitting.py`、`test_expression_fitting.py`、`test_expression.py` | M4-6a、M4-6b |
+| [曲線擬合](USER_GUIDE.md#曲線擬合)：多項式、多個變數的線性組合與自訂的算式，信賴區間、殘差、擬合優度與預測 | 完成，可由工作區視窗或 Python 使用；`predict` 目前只能以 Python 使用 | `test_fitting.py`、`test_expression_fitting.py`、`test_expression.py`、`test_fit_gui.py` | M4-6a、M4-6b、M4-11c |
 | [內插與時間對齊](USER_GUIDE.md#內插與時間對齊)：線性、保形三次、三次樣條與沿用前值，不同時刻的時間序列換到相同的時刻 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_interpolation.py` | M4-6c |
 | [常微分方程式](USER_GUIDE.md#常微分方程式)：由算式定義的聯立方程式與初始值，單位換算與檢查，誤差估計，自動處理僵硬的方程式 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_ode.py` | M4-7a |
 | [最佳化](USER_GUIDE.md#最佳化)：在參數的範圍內求算式的最小或最大值，等式與不等式的限制條件，自動由多個位置開始 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_optimization.py` | M4-7b |

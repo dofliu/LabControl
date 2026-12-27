@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, usable_name
 from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
 from labcontrol.apps.results import result_variables
-from labcontrol.apps.workbench import usable
+from labcontrol.apps.workbench import fittable, usable
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint
 from labcontrol.core.units import Temperature
@@ -141,6 +141,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.design_filter,
             "設計濾波器並用於選取的變數，移除不需要的頻率",
         )
+        self.fit_action = action(
+            "曲線擬合…",
+            "曲線擬合",
+            "Ctrl+T",
+            self.fit_curve,
+            "由資料估計多項式或自訂算式的係數，並列出信賴區間",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -159,7 +166,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
         self.menuBar().addMenu("資料").addActions([self.result_action, self.import_action])
-        self.menuBar().addMenu("分析").addActions([self.spectrum_action, self.filter_action])
+        analyses = [self.spectrum_action, self.filter_action, self.fit_action]
+        self.menuBar().addMenu("分析").addActions(analyses)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
         bar.setMovable(False)
@@ -168,7 +176,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.addSeparator()
         bar.addActions([self.result_action, self.import_action])
         bar.addSeparator()
-        bar.addActions([self.spectrum_action, self.filter_action])
+        bar.addActions(analyses)
         bar.addSeparator()
         bar.addActions([self.edit_action, self.remove_action])
         bar.addActions([self.undo_action, self.redo_action])
@@ -411,12 +419,25 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
         return self._analyse("無法設計濾波器", "濾波", partial(FilterDialog, place=self._place))
 
-    def _analyse(self, failed: str, what: str, build: Callable[..., AnalysisDialog]) -> bool:
+    def fit_curve(self) -> bool:
+        """開啟曲線擬合，以選取的變數為 y；回傳是否加入了結果。"""
+        from labcontrol.gui.fit_dialog import FitDialog  # 會載入 scipy.stats，因此使用時才載入
+
+        return self._analyse("無法擬合曲線", "擬合", FitDialog, fittable, "有時間或一維的實數資料")
+
+    def _analyse(
+        self,
+        failed: str,
+        what: str,
+        build: Callable[..., AnalysisDialog],
+        usable: Callable[[Variable], bool] = usable,
+        needed: str = "有時間的實數資料",
+    ) -> bool:
         every = [v for v in self.workspace if usable(v)]
         if not every:
             error = WorkspaceError(
                 "工作區沒有可以分析的變數",
-                fix=f"先取得模擬結果或匯入資料；{what}使用有時間的實數資料",
+                fix=f"先取得模擬結果或匯入資料；{what}使用{needed}",
             )
             self._show_error(failed, error)
             return False

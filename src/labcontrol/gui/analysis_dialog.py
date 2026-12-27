@@ -105,8 +105,10 @@ class ChartView(QWidget):
         plot.setLabel("left", _plain(chart.y_label) if chart else "")
         if chart is None:
             return
-        for i, trace in enumerate(chart.traces):
-            color = self._colors[i % len(self._colors)]
+        count = -1
+        for trace in chart.traces:
+            count += not trace.joined
+            color = self._colors[count % len(self._colors)]
             pen = None if trace.marks else pg.mkPen(color, width=2)
             item = pg.PlotDataItem(
                 connect="finite",
@@ -117,9 +119,11 @@ class ChartView(QWidget):
                 symbolPen=None,
                 symbolBrush=color,
             )
+            item.setZValue(trace.layer)
             self.plot.addItem(item)
             self.items.append(item)
-            self._add_legend(trace.name, color, trace.marks)
+            if not trace.joined:
+                self._add_legend(trace.name, color, trace.marks)
         if same:
             self._draw()
         else:
@@ -150,7 +154,10 @@ class ChartView(QWidget):
             return
         low, high = self._shown(np.array(_frame(self._chart)[1:]))
         self._drawing = True
-        self._view.setXRange(low, high if high > low else low + 1, padding=0.0)
+        # 圓點剛好在邊緣時留出空間，否則只看得到一半。
+        ends = _frame(self._chart)[1:]
+        edge = any(t.marks and len(t.x) and {t.x[0], t.x[-1]} & {*ends} for t in self._chart.traces)
+        self._view.setXRange(low, high if high > low else low + 1, padding=0.02 if edge else 0.0)
         self._drawing = False
         self._view.enableAutoRange(axis="y")
         self._draw()
@@ -185,6 +192,8 @@ class AnalysisDialog(QDialog):
     設定不合規定時丟出錯誤。只顯示和目前的設定有關的欄位時，改寫 ``_show_fields``。
     """
 
+    settings_width = 320
+    source_title = "變數"
     element_title = "元素"
     element_tip = "向量與矩陣一次分析一個元素"
 
@@ -224,7 +233,7 @@ class AnalysisDialog(QDialog):
         self.element.setToolTip(self.element_tip)
         self.form = QFormLayout()
         self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.form.addRow("變數", self.source)
+        self.form.addRow(self.source_title, self.source)
         self.form.addRow(self.element_title, self.element)
         self._build_settings(self.form)
         self._show_fields()
@@ -279,7 +288,7 @@ class AnalysisDialog(QDialog):
         parts = QSplitter(Qt.Orientation.Horizontal)
         parts.addWidget(left)
         parts.addWidget(self.tabs)
-        parts.setSizes([320, 760])
+        parts.setSizes([self.settings_width, 760])
         parts.setStretchFactor(1, 1)
         parts.setChildrenCollapsible(False)
         buttons = self.buttons = QDialogButtonBox()
@@ -298,6 +307,10 @@ class AnalysisDialog(QDialog):
 
     def _build_settings(self, form: QFormLayout) -> None:
         raise NotImplementedError
+
+    def _places(self, variable: Variable) -> tuple[tuple[int, ...], ...]:
+        """可以選擇的元素。"""
+        return elements(variable)
 
     def _show_fields(self) -> None:
         """依目前的設定顯示或隱藏欄位。"""
@@ -339,7 +352,7 @@ class AnalysisDialog(QDialog):
         return self._job is not None
 
     def _source_changed(self) -> None:
-        places = elements(self.source.currentData())
+        places = self._places(self.source.currentData())
         self.element.blockSignals(True)
         self.element.clear()
         for place in places:
@@ -401,7 +414,10 @@ class AnalysisDialog(QDialog):
         self.charts.setVisible(len(titles) > 1)
         self._show_chart()
         self._fill(outcome.titles, outcome.rows)
-        self.message.show_text("\n".join(outcome.notes))
+        if outcome.problem:
+            self.message.show_text(outcome.problem, problem=True)
+        else:
+            self.message.show_text("\n".join(outcome.notes))
 
     def _show_chart(self) -> None:
         """只顯示選取的圖；沒有結果時清空。"""
@@ -440,7 +456,7 @@ class AnalysisDialog(QDialog):
         self.copied.setText("已複製；先把變數送入主控台，貼上後按 Ctrl+Enter 執行")
 
     def accept(self) -> None:
-        if self._outcome is None:
+        if self._outcome is None or not self._outcome.rows:
             return
         self.variables = self._outcome.variables
         super().accept()

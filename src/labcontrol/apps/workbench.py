@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import enum
-from collections.abc import Callable, Container, Iterable
+from collections.abc import Callable, Container, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -15,12 +15,18 @@ from labcontrol.core.errors import LabControlError
 
 @dataclass(frozen=True, eq=False)
 class Trace:
-    """圖中的一組資料，``x`` 由小到大。``marks`` 表示只畫出各點，不連成線。"""
+    """圖中的一組資料，``x`` 由小到大。``marks`` 表示只畫出各點，不連成線。
+
+    ``joined`` 表示和前一組是一對，例如區間的下限與上限：使用相同的顏色，圖例只列一次。
+    ``layer`` 較大的畫在前面，相同時後面的蓋住前面的。
+    """
 
     name: str
     x: np.ndarray
     y: np.ndarray
     marks: bool = False
+    joined: bool = False
+    layer: int = 0
 
 
 @dataclass(frozen=True, eq=False)
@@ -38,6 +44,7 @@ class Outcome:
     """一次計算的結果。``variables`` 是可以加入工作區的變數，``rows`` 是表格的各列。
 
     ``block`` 是可以加入方塊圖的模組：類型代號與參數。
+    ``problem`` 是沒有答案的原因；這時只有圖，用來幫助使用者修改設定。
     """
 
     variables: tuple[Variable, ...]
@@ -46,6 +53,7 @@ class Outcome:
     rows: tuple[tuple[str, ...], ...]
     notes: tuple[str, ...] = ()
     block: tuple[str, dict[str, Any]] | None = None
+    problem: str = ""
 
 
 class SettingsError(LabControlError):
@@ -58,6 +66,15 @@ def usable(variable: Variable) -> bool:
         variable.time is not None
         and variable.values.dtype == np.float64
         and variable.values.size > 0
+    )
+
+
+def fittable(variable: Variable) -> bool:
+    """能否用於擬合：有資料的實數，且為時間序列，或每筆一個數值的向量。"""
+    return (
+        variable.values.dtype == np.float64
+        and variable.values.size > 0
+        and (variable.time is not None or variable.values.ndim == 1)
     )
 
 
@@ -107,14 +124,17 @@ def _element_name(variable: Variable, index: tuple[int, ...]) -> str:
 
 
 class Script:
-    """寫出可以在主控台執行的程式。
+    """寫出可以在主控台執行的程式。``others`` 是 ``source`` 以外用到的變數。
 
     變數的名稱由使用者決定，可能和函式的名稱相同，因此匯入與暫時的名稱都會避開 ``used``。
     """
 
-    def __init__(self, source: Variable, results: Iterable[str]) -> None:
+    def __init__(
+        self, source: Variable, results: Iterable[str], others: Sequence[Variable] = ()
+    ) -> None:
         self.source = source
-        self._used = {source.name, *results}
+        self._needed = list(dict.fromkeys(v.name for v in (source, *others)))
+        self._used = {*self._needed, *results}
         self._imports: dict[str, set[str]] = {}
         self._locals: dict[object, str] = {}
         self._lines: list[str] = []
@@ -149,16 +169,17 @@ class Script:
     def add(self, line: str) -> None:
         self._lines.append(line)
 
-    def element(self, index: tuple[int, ...]) -> str:
-        """取出一個元素，傳回它的名稱。"""
+    def element(self, index: tuple[int, ...], source: Variable | None = None) -> str:
+        """取出一個元素，傳回它在程式中的名稱；省略 ``source`` 時使用主要的變數。"""
+        source = self.source if source is None else source
         if not index:
-            return self.source.name
+            return source.name
         part = self.temporary("part")
         place = ", ".join([":", *map(str, index)])
-        name = _element_name(self.source, index)
+        name = _element_name(source, index)
         self.add(
-            f"{part} = {self.use(replace)}({self.source.name}, name={name!r}, "
-            f"values={self.source.name}.values[{place}])"
+            f"{part} = {self.use(replace)}({source.name}, name={name!r}, "
+            f"values={source.name}.values[{place}])"
         )
         return part
 
@@ -167,7 +188,7 @@ class Script:
             f"from {module} import {', '.join(sorted(names))}"
             for module, names in sorted(self._imports.items())
         ]
-        note = f"# 先在工作區選取「{self.source.name}」，並送入主控台"
+        note = f"# 先在工作區選取「{'、'.join(self._needed)}」，並送入主控台"
         return "\n".join([note, *imports, "", *self._lines, ""])
 
 
