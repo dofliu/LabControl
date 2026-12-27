@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -678,7 +678,7 @@
 
 ### 濾波器設計（已實作）
 
-`analysis/filters.py` 的 `design_iir`、`design_fir` 與 `from_coefficients` 都得到 `Filter`，之後以相同的方式檢查與使用。取樣間隔的檢查在 `analysis/sampling.py`，頻譜（M4-9）也會使用。
+`analysis/filters.py` 的 `design_iir`、`design_fir` 與 `from_coefficients` 都得到 `Filter`，之後以相同的方式檢查與使用。取樣間隔的檢查與頻率的單位換算在 `analysis/sampling.py`，和頻譜共用。
 
 - **設計使用 SciPy，結果另外確認。** IIR 由零點與極點計算倍率，再和實際使用的二階區段比較，相差超過 10⁻⁶ 時拒絕；截止頻率約低於取樣率的十萬分之一時會發生。FIR 在過渡帶之外逐一檢查倍率，經驗式不足時提高目標後重新設計。
 - **IIR 以二階區段保存。** 合併成一個轉移函數時，高階與低截止頻率的係數受捨入誤差影響很大，甚至變成不穩定，因此 `transfer_function` 會確認後才傳回。
@@ -691,6 +691,18 @@
 - **開始時的狀態**預設是第一筆的值已經保持很久。由 0 開始會在資料的開頭產生不存在的變化。
 - 往返濾波的兩端延長 `transient` 的長度；SciPy 的預設長度只由階數決定，截止頻率低時不夠。
 - 固定輸入的倍率不是 0 或 1 時，絕對溫度的結果會隨 °C 或 K 而不同，因此拒絕。
+
+### 頻譜分析（已實作）
+
+程式在 `analysis/spectrum.py`：`amplitude_spectrum`、`power_density`、`find_tones` 與 `levels`。
+
+- **振幅與密度分開提供**：弦波的振幅和資料長度無關，雜訊的密度和資料長度無關，混用時結果會隨長度改變。
+- 窗使用週期性的寫法，頻率在格點上時只擴散到主瓣。平均值對整筆資料移除一次，不像 SciPy 對每一段各自移除，才不會改變比一段更慢的成分。
+- 分段固定重疊一半。相鄰兩段不完全獨立，信賴區間以窗的平方重疊的比例修正自由度。
+- **`find_tones` 不只是找頻譜的最高點。** 每加入一個弦波，就以最小平方一起重新估計全部的頻率與振幅，包含負頻率、平均值與趨勢的影響，因此擴散的部分不會被當成另一個弦波。固定使用 Hann 窗。
+- 位置限制在各自的峰值附近，且兩個成分至少相差 4 格：更接近時，兩個很大的振幅會互相抵銷。這時只列出一個並提醒。
+- **是否為雜訊**以附近一段頻率的中位數判斷。只有 128 格時，估計本身的誤差約 18%，忽略它會使資料很長時誤判，因此以 gamma 分布計入。純雜訊的誤判率目標是 1%，實測約 1% 到 2%。
+- 加窗使雜訊中的頻率誤差約是理論下限的 2.2 倍；換得的是強弱懸殊的成分不互相干擾。
 
 ## 6. 模組註冊與外掛（模組部分已實作）
 

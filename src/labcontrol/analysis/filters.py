@@ -16,10 +16,10 @@ from typing import Any
 import numpy as np
 from scipy import signal
 
-from labcontrol.analysis.sampling import sampling_rate
+from labcontrol.analysis.sampling import hertz_of, sampling_rate
 from labcontrol.analysis.workspace import Variable
 from labcontrol.core.errors import LabControlError
-from labcontrol.core.units import Quantity, Temperature, UnitError, conversion
+from labcontrol.core.units import Quantity, Temperature
 
 MAX_ORDER = 20
 MAX_TAPS = 10_001
@@ -144,7 +144,7 @@ class Filter:
             lowest = min(self.edges, default=half / 10)
             hertz = np.geomspace(lowest / 100, half, 1001)
         else:
-            hertz = np.atleast_1d(_hertz("頻率", frequency))
+            hertz = np.atleast_1d(hertz_of("頻率", frequency, FilterError))
             if hertz.ndim != 1 or not hertz.size:
                 raise FilterError("頻率不是一維的陣列", fix="使用一個或一列頻率")
             hertz = np.where(np.abs(hertz - half) <= 1e-12 * half, half, hertz)
@@ -614,38 +614,8 @@ def _check_choice(value: Any, kind: type[enum.Enum], name: str) -> None:
         raise FilterError(f"沒有{name} {value!r}", fix=f"使用 {options}")
 
 
-def _hertz(name: str, value: Any) -> np.ndarray:
-    """換算成 Hz；沒有單位的數字就是 Hz。角頻率除以 2π。"""
-    unit: str | None = None
-    if isinstance(value, Variable):
-        value, unit = value.values, value.unit
-    elif isinstance(value, Quantity):
-        value, unit = value.value, value.unit
-    try:
-        numbers = np.asarray(value)
-    except ValueError:
-        numbers = np.asarray(None)
-    if numbers.dtype.kind not in "iuf":
-        raise FilterError(f"{name}不是實數", fix="使用以 Hz 為單位的數字，或 Quantity")
-    numbers = numbers.astype(np.float64)
-    if unit is not None:
-        try:
-            factor = conversion(unit, "Hz").factor
-        except UnitError:
-            try:
-                factor = conversion(unit, "rad/s").factor / (2 * np.pi)
-            except UnitError as error:
-                raise FilterError(
-                    f"{name}的單位「{unit}」不是頻率", fix="使用 Hz 或 rad/s"
-                ) from error
-        numbers = numbers * factor
-    if not np.isfinite(numbers).all():
-        raise FilterError(f"{name}含有 NaN 或無限大", fix="填入有限的數字")
-    return numbers
-
-
 def _one_frequency(name: str, value: Any) -> float:
-    number = _hertz(name, value)
+    number = hertz_of(name, value, FilterError)
     if number.ndim:
         raise FilterError(f"{name}不是一個數字", fix="只填入一個頻率")
     return float(number)
@@ -662,7 +632,7 @@ def _edges(name: str, band: Band, value: Any, rate: float) -> tuple[float, ...]:
     if isinstance(value, (list, tuple)):
         given = [_one_frequency(name, v) for v in value]
     else:
-        given = np.atleast_1d(_hertz(name, value)).ravel().tolist()
+        given = np.atleast_1d(hertz_of(name, value, FilterError)).ravel().tolist()
     count = 2 if band in (Band.BANDPASS, Band.BANDSTOP) else 1
     if len(given) != count:
         raise FilterError(

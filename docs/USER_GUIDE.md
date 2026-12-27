@@ -1427,6 +1427,102 @@ except FilterError as error:
 
 `transfer_function()` 傳回長度相同的分子與分母，可以直接填入[離散轉移函數](blocks/discrete.md)模組；取樣時間要和設計時相同。階數高或截止頻率很低時會拒絕，因為合併後的捨入誤差會改變特性，須把 `sections` 的每一列各做成一個模組串接。
 
+## 頻譜分析
+
+找出訊號由哪些頻率組成、各有多大，例如由振動判斷轉速，或確認干擾的來源。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.spectrum import (
+    Window,
+    amplitude_spectrum,
+    find_tones,
+    levels,
+    power_density,
+)
+from labcontrol.analysis.workspace import Variable
+
+# 振動訊號：29.3 Hz 與 87.9 Hz 的弦波加上雜訊，每秒取樣 1000 次（計算產生，不是實測資料）
+t = np.arange(4000) / 1000
+noise = 0.2 * np.random.default_rng(1).normal(size=4000)
+x = 2 * np.cos(2 * np.pi * 29.3 * t) + 0.5 * np.cos(2 * np.pi * 87.9 * t) + noise
+raw = Variable("加速度", x, "m/s**2", t)
+
+size = levels(raw)
+print("RMS", size.rms.values.round(3), "峰值", size.peak.values.round(2), size.rms.unit)
+
+# 有哪些弦波
+tones = find_tones(raw)
+print("頻率 Hz", tones.frequency.values.round(2))
+print("振幅", tones.amplitude.values.round(2))
+
+# 每 0.25 Hz 一點的振幅，可以畫成曲線
+for window in (Window.HANN, Window.FLATTOP):
+    lines = amplitude_spectrum(raw, window)
+    top = lines.amplitude.values.argmax()
+    print(window.value, lines.frequency.values[top].round(2), lines.amplitude.values[top].round(2))
+
+# 雜訊分布在全部的頻率，以密度表示
+density = power_density(raw)
+print("間隔 Hz", round(density.spacing, 3), density.density.unit)
+print("80 到 95 Hz 的 RMS", density.rms(80, 95).values.round(2))
+print("200 到 500 Hz 的 RMS", density.rms(200, 500).values.round(2))
+```
+
+輸出：
+
+```text
+RMS 1.475 峰值 3.12 m/s**2
+頻率 Hz [29.3 87.9]
+振幅 [2.01 0.5 ]
+Hann 29.25 1.96
+平頂 29.25 2.01
+間隔 Hz 1.126 m**2/Hz/s**4
+80 到 95 Hz 的 RMS 0.36
+200 到 500 Hz 的 RMS 0.16
+```
+
+| 函式 | 用途 |
+|---|---|
+| `find_tones(變數, 個數)` | 找出弦波的頻率、振幅與相位，依振幅由大到小。預設最多 5 個，上限 20 個 |
+| `amplitude_spectrum(變數, 窗)` | 各頻率的振幅與相位，適合畫圖檢視 |
+| `power_density(變數, 窗, segments=段數)` | 各頻率的功率密度，適合雜訊與隨機振動；可以計算某個頻率範圍的 RMS |
+| `levels(變數)` | 平均值、標準差、RMS、峰值、峰對峰值與峰值因數（峰值除以 RMS） |
+
+**振幅**是弦波的峰值：`A cos(2πf t + 相位)` 中的 A，不是 RMS（A/√2）或峰對峰值（2A）。相位以第一筆的時刻為準。
+
+- **間隔必須固定**，不固定時先用 [`resample`](#內插與時間對齊)。含有 NaN 時拒絕。
+- **頻率的間隔**是資料長度的倒數：4 秒的資料每 0.25 Hz 一點。要分辨更接近的頻率時，需要更長的資料，提高取樣率沒有幫助。
+- **移除平均值**：預設先減去平均值。數值緩慢漂移時改用 `remove=Trend.LINEAR`，移除直線的趨勢；`Trend.NONE` 表示不移除。
+- **絕對溫度**的振幅、密度與標準差是溫差；RMS 與峰值會隨 °C 或 K 而不同，因此 `levels` 的這幾項是 None。
+
+`find_tones` 的頻率不受間隔限制，但有下列條件：
+
+- 兩個頻率至少要相差 4 個間隔才能分開；更接近，或頻率、振幅隨時間改變時，結果只是近似，並寫在 `notes`。
+- 頻率至少要有約 3 個週期。更慢的變化不列入，並寫在 `notes`。
+- 和雜訊無法分辨的不列出。只有雜訊時，約有 1% 到 2% 的機會誤認為有弦波；雜訊集中在很窄的頻率範圍，或低頻的起伏特別大時，機會更高。
+- 方波等週期性的波形，會列出基頻與它的倍數，不是互相獨立的來源。
+
+`amplitude_spectrum` 的**窗**決定頻率不在格點上時的結果：
+
+| 窗 | 振幅最多偏低 | 適用情形 |
+|---|---|---|
+| `Window.HANN`（預設） | 15% | 一般用途 |
+| `Window.HAMMING` | 18% | 分辨接近的頻率略好，但較遠的頻率擴散較多 |
+| `Window.BLACKMAN` | 12% | 在大的成分旁尋找很小的成分 |
+| `Window.FLATTOP` | 0.1% | 由圖上讀取振幅；峰值較寬，不能分辨接近的頻率 |
+| `Window.RECTANGULAR` | 36% | 資料剛好包含整數個週期時；否則擴散最多 |
+
+`power_density` 把資料分成重疊一半的幾段後平均（Welch 的方法）：
+
+- `segments` 是段數，預設 8。愈多則起伏愈小，但頻率的間隔愈大。
+- `interval` 是 95% 信賴區間的倍率：真正的密度約在計算值乘上這兩個數字之間。前提是特性不隨時間改變的隨機雜訊，不適用於弦波。
+- `rms(低, 高)` 是該範圍的 RMS。範圍的界限應離明顯的成分幾個間隔以上，否則會漏掉擴散到界限外的部分。
+- 弦波的密度會隨段數改變，因此比較弦波的大小時使用振幅，不要使用密度。
+
+**取樣時已經混入的高頻無法分辨。** 高於取樣率一半的成分會出現在不存在的低頻，例如 95 Hz 以每秒 100 次取樣後，看起來是 5 Hz。必須在取樣之前以類比電路濾除，或提高取樣率。
+
 ## 在命令列檢查與執行
 
 以上一節存成的 `first_order.lcmodel` 為例：

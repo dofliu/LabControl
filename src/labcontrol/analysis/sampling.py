@@ -1,11 +1,14 @@
-"""取樣間隔：確認時間序列的間隔固定，並求得取樣率。濾波與頻譜都以此為前提。"""
+"""取樣：確認時間序列的間隔固定並求得取樣率，以及頻率的單位換算。濾波與頻譜都以此為前提。"""
 
 from __future__ import annotations
+
+from typing import Any
 
 import numpy as np
 
 from labcontrol.analysis.workspace import Variable
 from labcontrol.core.errors import LabControlError
+from labcontrol.core.units import Quantity, UnitError, conversion
 
 _JITTER = 0.01  # 各筆的時刻和固定間隔相差的上限，單位是一個間隔
 
@@ -37,3 +40,31 @@ def sampling_rate(variable: Variable) -> float:
             fix="先以 resample 換成固定的間隔",
         )
     return 1 / step
+
+
+def hertz_of(name: str, value: Any, error: type[LabControlError]) -> np.ndarray:
+    """換算成 Hz；沒有單位的數字就是 Hz。角頻率除以 2π。"""
+    unit: str | None = None
+    if isinstance(value, Variable):
+        value, unit = value.values, value.unit
+    elif isinstance(value, Quantity):
+        value, unit = value.value, value.unit
+    try:
+        numbers = np.asarray(value)
+    except ValueError:
+        numbers = np.asarray(None)
+    if numbers.dtype.kind not in "iuf":
+        raise error(f"{name}不是實數", fix="使用以 Hz 為單位的數字，或 Quantity")
+    numbers = numbers.astype(np.float64)
+    if unit is not None:
+        try:
+            factor = conversion(unit, "Hz").factor
+        except UnitError:
+            try:
+                factor = conversion(unit, "rad/s").factor / (2 * np.pi)
+            except UnitError as wrong:
+                raise error(f"{name}的單位「{unit}」不是頻率", fix="使用 Hz 或 rad/s") from wrong
+        numbers = numbers * factor
+    if not np.isfinite(numbers).all():
+        raise error(f"{name}含有 NaN 或無限大", fix="填入有限的數字")
+    return numbers
