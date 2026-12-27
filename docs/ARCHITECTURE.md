@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、讀取影片（`analysis/video.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -717,6 +717,18 @@
 - 只接受影片的格式。播放清單會使程式庫再開啟內容所指的檔案或網址，因此拒絕。
 - 只在開啟影片時才載入 PyAV，其他檔案不可直接使用它，日後需要更換時只須修改這一個檔案。
 - 速度（單次量測，4 核心，合成的 1920×1080、2400 格 H.264）：開啟 0.04 秒，依序讀取全部 4.2 秒，跳到其中一格 0.26 秒。
+
+### 標記追蹤（已實作）
+
+程式在 `analysis/tracking.py`，由 `marker_at` 取得標記，`track` 逐格尋找，`Track.angle`、`Track.position` 與 `Track.light_changes` 換算成結果。只使用 NumPy 與 SciPy。
+
+- **顏色只比較扣除灰色後的方向與大小**，因此亮度改變時色相不變。鮮豔程度達到標記的 0.45 倍、色相相差 25 度以內才算；大小（0.8 到 3 倍面積）符合的恰好一個才採用，其他情形都是缺值並說明原因。
+- **每一格各自尋找**，不使用前一格的位置。用前一格預測會較快，但找錯一次後可能一路錯下去，而且無法發現有第二個相似的標記。
+- **中心以標記在每個像素所佔的比例為權重**，模糊時不偏移。比例由附近的背景計算；一開始使用單一的背景值，標記經過木頭與灰色的交界時偏移達 13 個像素，而且沒有任何提示。改用附近的背景並只計入邊緣 2 個像素後，相同的例子小於 0.7 個像素，並計入誤差範圍。
+- **誤差範圍**是 2 倍的隨機誤差（雜訊的估計與固定的 0.15 個像素）加上可能的偏移（被遮住、背景不均勻、轉軸位置）。固定的 0.15 由 H.264（crf 23）的合成影片決定：半徑 9 個像素的標記，標準差約 0.06 到 0.12 個像素；半徑 4 個像素約 0.11，但有約 7% 的影格因面積改變而成為缺值。
+- 和轉軸的距離偏離中位數 15% 以上時視為找錯，成為缺值；改變較小但超過誤差範圍時，提醒轉軸或鏡頭的位置可能不準。
+- **指示燈**的亮度先換成光的強度，並以畫面其他部分修正自動曝光，再以亮與暗的中央為界線。燈在曝光期間亮了一半以上才算亮，因此時刻正好在前後兩格的曝光中央之間。逐列曝光造成的差異沒有修正。
+- 速度（單次量測，4 核心）：1920×1080 每格約 11 ms，不含解碼。
 
 ### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式與最佳化已實作）
 
