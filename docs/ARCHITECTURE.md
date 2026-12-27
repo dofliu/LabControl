@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -742,9 +742,22 @@
 - 由指示燈起算時，先平移全部的時刻再換算，因此程式也只多一行。指示燈分不出亮與暗時，角度仍然可以使用，並說明原因。
 - 開啟、讀取影格、檢查標記與追蹤都在背景執行緒，關閉對話框時追蹤也會停止。單次量測（4 核心，offscreen）：1920×1080、240 格共約 3 秒，期間介面最長的停頓約 17 ms。
 
-### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式與最佳化已實作）
+### 誤差比對（已實作）
 
-- **分成三層**：`analysis/` 計算；`apps/time_tool.py`、`apps/spectrum_tool.py`、`apps/filter_tool.py`、`apps/fit_tool.py`、`apps/table_tool.py`、`apps/linear_tool.py`、`apps/ode_tool.py` 與 `apps/optimize_tool.py` 依設定整理成圖、表格、變數與對應的程式，不依賴 Qt；`gui/time_dialog.py`、`gui/spectrum_dialog.py`、`gui/filter_dialog.py`、`gui/fit_dialog.py`、`gui/table_dialog.py`、`gui/linear_dialog.py`、`gui/ode_dialog.py` 與 `gui/optimize_dialog.py` 只有設定的欄位。共用的部分在 `apps/workbench.py` 與 `gui/analysis_dialog.py`，後續的運算只需提供設定、計算與程式。
+程式在 `analysis/comparison.py` 的 `compare`，介面是 `apps/compare_tool.py` 與 `gui/compare_dialog.py`。
+
+- 在量測的時刻計算，只內插模擬：量測有雜訊與缺值，內插後的誤差不再是量測的誤差。模擬以線性內插，中間缺少資料時沿用 `interpolate` 的提醒。
+- 誤差固定是「模擬減量測」，延遲固定是「量測比模擬晚」，介面、程式與變數的說明都相同。
+- **延遲以相關係數尋找**，不以 RMSE：RMSE 最小的延遲會受固定的偏移與倍率影響，例如角度的零點不準時。代價是直線與指數曲線分不出延遲，因此先計算有多大的延遲範圍同樣符合，超過尋找範圍的一半時拒絕。
+- 先以取樣間隔的一半逐一嘗試，再由最好的 8 個位置細找，避免停在週期訊號的其他位置。資料很多時，第一步隨機取 4000 筆（固定的亂數種子，結果可以重現）；固定間隔的抽樣會和週期訊號同步。
+- 每個延遲都使用相同的量測資料，否則會偏向重疊較少的延遲。得到延遲後，指標再使用全部重疊的資料。
+- 穩態是否仍在改變，以 5 段平均的差異判斷，並和相鄰兩筆的差所估計的雜訊比較，因此雜訊不會被當成改變。
+- 速度（單次量測，4 核心）：480 筆約 3 ms；模擬與量測各 20 萬筆、嘗試 1 萬個延遲約 6 秒，在背景執行。
+- 還沒有列出延遲的不確定度。殘差多半來自模型的差異，不是獨立的雜訊，直接套用公式會低估，留到 R3-7 一起處理。
+
+### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式、最佳化與誤差比對已實作）
+
+- **分成三層**：`analysis/` 計算；`apps/time_tool.py`、`apps/spectrum_tool.py`、`apps/filter_tool.py`、`apps/fit_tool.py`、`apps/table_tool.py`、`apps/linear_tool.py`、`apps/ode_tool.py`、`apps/optimize_tool.py` 與 `apps/compare_tool.py` 依設定整理成圖、表格、變數與對應的程式，不依賴 Qt；`gui/time_dialog.py`、`gui/spectrum_dialog.py`、`gui/filter_dialog.py`、`gui/fit_dialog.py`、`gui/table_dialog.py`、`gui/linear_dialog.py`、`gui/ode_dialog.py`、`gui/optimize_dialog.py` 與 `gui/compare_dialog.py` 只有設定的欄位。共用的部分在 `apps/workbench.py` 與 `gui/analysis_dialog.py`，後續的運算只需提供設定、計算與程式。
 - **程式與計算分開撰寫，以測試確認相同**，不直接執行產生的文字：變數名稱可能來自別人的檔案，介面不應執行由它組成的程式。各種設定都逐位元比對，並在實際的主控台執行一次。
 - 變數可能和函式同名，因此產生程式時，匯入與暫時的名稱都避開變數與結果的名稱，重複執行也得到相同的結果。
 - 在背景執行緒計算，同一時間只有一件，並只留下最後一次的設定。計算完成前與發生錯誤時不能加入工作區，也不留下先前的結果，以免被當成目前設定的結果。

@@ -86,7 +86,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         place: Callable[[str, dict[str, Any]], str] | None = None,
     ) -> None:
         super().__init__()
-        self.resize(1180, 680)
+        self.resize(1250, 680)
         self.workspace = Workspace()
         self._result = result
         self._place = place
@@ -214,6 +214,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.optimize,
             "在參數的範圍內找出使目標最小或最大的值，例如最輕的尺寸",
         )
+        self.compare_action = action(
+            "誤差比對…",
+            "誤差比對",
+            "Ctrl+H",
+            self.compare,
+            "對齊模擬與量測的時間，計算 RMSE、最大誤差與穩態誤差",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -243,6 +250,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.linear_action,
             self.ode_action,
             self.optimize_action,
+            self.compare_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -566,6 +574,19 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         added = self._add_from(dialog)
         self._optimization = dialog.entries
         return added
+
+    def compare(self) -> bool:
+        """開啟誤差比對，由選取的兩個變數開始；回傳是否加入了結果。"""
+        from labcontrol.gui.compare_dialog import CompareDialog  # 會載入 scipy.optimize
+
+        build = partial(CompareDialog, together=self.selected())
+        return self._analyse(
+            "無法比對誤差",
+            "誤差比對",
+            build,
+            # 影片量測的結果附有誤差範圍，因此它是量測，不論在清單中的順序。
+            order=lambda variable: f"{variable.name}_誤差" not in self.workspace,
+        )
 
     def _analyse(
         self,
