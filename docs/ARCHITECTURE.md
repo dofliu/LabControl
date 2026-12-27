@@ -704,9 +704,9 @@
 - **是否為雜訊**以附近一段頻率的中位數判斷。只有 128 格時，估計本身的誤差約 18%，忽略它會使資料很長時誤判，因此以 gamma 分布計入。純雜訊的誤判率目標是 1%，實測約 1% 到 2%。
 - 加窗使雜訊中的頻率誤差約是理論下限的 2.2 倍；換得的是強弱懸殊的成分不互相干擾。
 
-### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數與常微分方程式已實作）
+### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式與最佳化已實作）
 
-- **分成三層**：`analysis/` 計算；`apps/time_tool.py`、`apps/spectrum_tool.py`、`apps/filter_tool.py`、`apps/fit_tool.py`、`apps/table_tool.py`、`apps/linear_tool.py` 與 `apps/ode_tool.py` 依設定整理成圖、表格、變數與對應的程式，不依賴 Qt；`gui/time_dialog.py`、`gui/spectrum_dialog.py`、`gui/filter_dialog.py`、`gui/fit_dialog.py`、`gui/table_dialog.py`、`gui/linear_dialog.py` 與 `gui/ode_dialog.py` 只有設定的欄位。共用的部分在 `apps/workbench.py` 與 `gui/analysis_dialog.py`，後續的運算只需提供設定、計算與程式。
+- **分成三層**：`analysis/` 計算；`apps/time_tool.py`、`apps/spectrum_tool.py`、`apps/filter_tool.py`、`apps/fit_tool.py`、`apps/table_tool.py`、`apps/linear_tool.py`、`apps/ode_tool.py` 與 `apps/optimize_tool.py` 依設定整理成圖、表格、變數與對應的程式，不依賴 Qt；`gui/time_dialog.py`、`gui/spectrum_dialog.py`、`gui/filter_dialog.py`、`gui/fit_dialog.py`、`gui/table_dialog.py`、`gui/linear_dialog.py`、`gui/ode_dialog.py` 與 `gui/optimize_dialog.py` 只有設定的欄位。共用的部分在 `apps/workbench.py` 與 `gui/analysis_dialog.py`，後續的運算只需提供設定、計算與程式。
 - **程式與計算分開撰寫，以測試確認相同**，不直接執行產生的文字：變數名稱可能來自別人的檔案，介面不應執行由它組成的程式。各種設定都逐位元比對，並在實際的主控台執行一次。
 - 變數可能和函式同名，因此產生程式時，匯入與暫時的名稱都避開變數與結果的名稱，重複執行也得到相同的結果。
 - 在背景執行緒計算，同一時間只有一件，並只留下最後一次的設定。計算完成前與發生錯誤時不能加入工作區，也不留下先前的結果，以免被當成目前設定的結果。
@@ -727,7 +727,10 @@
 - **常微分方程式**不需要選擇資料，因此可以由空白的工作區開始。方程式寫成 `x' = v` 或 `dx/dt = v`，由 `parse_equations` 換成 `solve_ode` 的格式；左邊寫成 `x` 時拒絕，因為那通常是代數式。高階的方程式說明如何拆開，不自動拆，否則結果會出現使用者沒有命名的變數。
 - 多行的方程式沒有「輸入完成」的動作，因此停止輸入 0.6 秒後才計算；途中先前的結果立即失效，不能加入工作區。初始值與參數沒有預設值，沒有填寫時列出名稱，不以 0 代替。
 - 填過的內容由工作區視窗保留（`OdeEntries`），再次開啟時恢復，方便修改參數後重新計算；不寫入工作區檔。結果的說明欄則記錄方程式與全部的數值。
-- 算式中每個名稱一列的表格由 `gui/term_table.py` 提供，曲線擬合與常微分方程式共用。
+- 算式中每個名稱一列的表格由 `gui/term_table.py` 提供，曲線擬合、常微分方程式與最佳化共用。後兩者另外共用 `SourceTable`：數值直接輸入或使用工作區的純量，並依名稱保留填過的內容。只有還沒有選過用途、也沒有填過數值時，才自動使用同名的變數，否則之後加入的變數會換掉使用者填的值。
+- **最佳化**的名稱預設是「固定」而不是「調整」，因為工程問題中已知的值通常比要找的參數多；沒有任何「調整」時說明如何修改，不猜測。
+- 最佳化的圖是 `Optimum.along`：只改變一個參數，其他固定在最佳值，並分開畫出違反限制條件的部分。參數超過兩個時，等高線圖也只能固定其他參數，因此先不加入。
+- 限制條件列出兩邊的 SI 數值，不換算成比例：寫成 `x - y <= 0` 時，相對於界線的比例沒有意義。
 
 ## 6. 模組註冊與外掛（模組部分已實作）
 

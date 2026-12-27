@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import scipy.optimize
@@ -55,19 +55,39 @@ class Range:
 
 
 @dataclass(frozen=True, eq=False)
+class Slice:
+    """只改變一個參數的結果。``at`` 由下限到上限，單位和範圍相同；``goal`` 的單位和目標相同，
+    不能計算的位置是 NaN。``met`` 是符合全部限制條件的位置；``logarithmic`` 表示 ``at`` 以等比排列。
+    """
+
+    at: np.ndarray
+    goal: np.ndarray
+    met: np.ndarray
+    logarithmic: bool
+
+
+@dataclass(frozen=True, eq=False)
 class Optimum:
     """最佳化的結果。
 
     ``value`` 是目標函數的值，``variables`` 是各參數，單位和範圍相同。``active`` 是剛好達到界線的
-    限制條件，放寬它們可能得到更好的結果。``starts`` 組起始值中有 ``agreed`` 組得到相同的結果。
+    限制條件，放寬它們可能得到更好的結果；``sides`` 是各限制條件左邊與右邊的值（SI），依寫出的順序。
+    ``starts`` 組起始值中有 ``agreed`` 組得到相同的結果。
     """
 
     value: Variable
     variables: tuple[Variable, ...]
     active: tuple[str, ...]
+    sides: tuple[tuple[float, float], ...]
     starts: int
     agreed: int
     notes: tuple[str, ...]
+    _along: Callable[[int, int], Slice] = field(repr=False)
+
+    def along(self, name: str, count: int = 1001) -> Slice:
+        """只改變一個參數、其他固定在最佳值時，目標函數在整個範圍的變化。"""
+        self[name]  # 名稱不存在時說明原因
+        return self._along([v.name for v in self.variables].index(name), count)
 
     def __getitem__(self, name: str) -> Variable:
         for variable in self.variables:
@@ -126,14 +146,30 @@ def optimize(
 
     best = found.best
     raw = problem.raw(best.at)
-    variables = []
-    for (name, (low, high)), at, x in zip(spans.items(), best.at, raw, strict=True):
-        ends = {0.0: low.values, 1.0: high.values}  # 換算後再換回來，會有捨入誤差
-        value = ends[at] if at in ends else change(low).invert(x)
-        variables.append(Variable(name, value, low.unit, temperature=low.temperature))
-    size = best.goal * problem.sign + 0.0
-    if shown is not None:
-        size = float(shown.invert(size))
+
+    def restored(i: int, at: np.ndarray, x: np.ndarray) -> np.ndarray:
+        """換回範圍的單位；兩端直接使用填寫的界限，避免捨入誤差。"""
+        low, high = tuple(spans.values())[i]
+        x = change(low).invert(x)
+        return np.where(at == 0, low.values, np.where(at == 1, high.values, x))
+
+    def goal_shown(size: np.ndarray) -> np.ndarray:
+        size = size * problem.sign + 0.0
+        return size if shown is None else shown.invert(size)
+
+    def along(i: int, count: int) -> Slice:
+        places = np.tile(best.at, (count, 1))
+        places[:, i] = np.linspace(0, 1, count)
+        points = problem.points(places)
+        size = np.where(np.isfinite(points.goal), points.goal, np.nan)
+        x = restored(i, places[:, i], problem.raw(places)[:, i])
+        return Slice(x, goal_shown(size), points.met, bool(problem.wide[i]))
+
+    variables = [
+        Variable(name, restored(i, best.at[i], raw[i]), low.unit, temperature=low.temperature)
+        for i, (name, (low, _)) in enumerate(spans.items())
+    ]
+    size = float(goal_shown(best.goal))
     notes = [
         *_result_notes(problem, found, variables),
         *_unit_notes(problem, spans, constants, unit),
@@ -142,9 +178,11 @@ def optimize(
         Variable("目標", np.asarray(size), unit),
         tuple(variables),
         tuple(one.text for one, tight in zip(limits, best.tight, strict=True) if tight),
+        problem.sides(best.at),
         found.starts,
         found.agreed,
         tuple(notes),
+        along,
     )
 
 
@@ -162,29 +200,37 @@ def _expression(text: str) -> Expression:
     return Expression(text)
 
 
+def split_constraint(text: str) -> tuple[str, str, str]:
+    """限制條件的左邊、比較符號與右邊；不檢查兩邊的算式。"""
+    parts = []
+    if isinstance(text, str):
+        clean = normalize(text).replace("≤", "<=").replace("≥", ">=")
+        parts = re.split("(<=|>=|==|=|<|>)", clean)
+    if len(parts) != 3 or parts[1] in "<>":
+        raise OptimizationError(
+            f"限制條件 {text!r} 的寫法不正確",
+            fix="以一個 <=、>= 或 = 連接兩個算式，例如 x + y <= 3；上下限分成兩個條件",
+        )
+    return parts[0], parts[1], parts[2]
+
+
 @dataclass(frozen=True, eq=False)
 class _Constraint:
-    """``low <= high``，或兩者相等。"""
+    """``low <= high``，或兩者相等。``swapped`` 表示寫成 ``high >= low``。"""
 
     text: str
     low: Expression
     high: Expression
     equal: bool
+    swapped: bool
 
     @classmethod
     def parse(cls, text: str) -> _Constraint:
-        parts = []
-        if isinstance(text, str):
-            clean = normalize(text).replace("≤", "<=").replace("≥", ">=")
-            parts = re.split("(<=|>=|==|=|<|>)", clean)
-        if len(parts) != 3 or parts[1] in "<>":
-            raise OptimizationError(
-                f"限制條件 {text!r} 的寫法不正確",
-                fix="以一個 <=、>= 或 = 連接兩個算式，例如 x + y <= 3；上下限分成兩個條件",
-            )
+        parts = split_constraint(text)
         left, sign, right = Expression(parts[0]), parts[1], Expression(parts[2])
-        low, high = (right, left) if sign == ">=" else (left, right)
-        return cls(clean, low, high, sign in ("=", "=="))
+        swapped = sign == ">="
+        low, high = (right, left) if swapped else (left, right)
+        return cls("".join(parts), low, high, sign in ("=", "=="), swapped)
 
     @property
     def names(self) -> frozenset[str]:
@@ -220,7 +266,7 @@ def _checked_range(name: str, one: Range) -> tuple[Variable, Variable]:
     if not (low.values < high.values and math.isfinite(si(high) - si(low))):
         raise OptimizationError(
             f"「{name}」的範圍 {one.low} 到 {one.high} 不合規定",
-            fix="讓下限小於上限；要固定時改放在 parameters",
+            fix="讓下限小於上限；不需要調整時改成固定的值（parameters）",
         )
     return low, high
 
@@ -237,7 +283,7 @@ def _check_names(
     if len(spans) > _MOST_RANGES:
         raise OptimizationError(
             f"有 {len(spans)} 個參數，超過上限 {_MOST_RANGES} 個",
-            fix="固定影響較小的參數，改放在 parameters",
+            fix="把影響較小的改成固定的值（parameters）",
         )
     both = [name for name in constants if name in spans]
     if both or (len(spans), len(constants)) != given:
@@ -384,6 +430,15 @@ class _Problem:
         return _Points(
             at, self.sign * goal, self.sign * slope, over, slopes, sizes, missed, met, valid
         )
+
+    def sides(self, at: np.ndarray) -> tuple[tuple[float, float], ...]:
+        """各限制條件左邊與右邊的值。"""
+        inputs = {**self.constants, **dict(zip(self.names, self.raw(at), strict=True))}
+        found = []
+        for one in self.limits:
+            low, high = float(one.low.array(inputs)), float(one.high.array(inputs))
+            found.append((high, low) if one.swapped else (low, high))
+        return tuple(found)
 
     def point(self, at: np.ndarray) -> _Point:
         return self.points(at[None])[0]
@@ -753,5 +808,5 @@ def _unit_notes(
         return []
     return [
         f"「{'」、「'.join(wrong)}」的單位不一致：確認算式與各參數的單位；"
-        "算式中的數字若代表有單位的量，須是 SI 的數值，或改放在 parameters 並指定單位"
+        "算式中的數字若代表有單位的量，須是 SI 的數值，或改用固定的值（parameters）並指定單位"
     ]

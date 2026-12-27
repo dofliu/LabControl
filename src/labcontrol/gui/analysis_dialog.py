@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import html
 from collections.abc import Callable, Sequence
 from enum import Enum
 
@@ -44,6 +45,7 @@ from labcontrol.gui.labels import Hint
 from labcontrol.gui.plotting import outline, plain_plot, plot_colors, swatch
 
 _POLL_MS = 30
+_PAUSE_MS = 600  # 停止輸入多行的文字這麼久之後才計算
 _NO_GAPS = np.empty(0, int)
 _FLOOR = 1e-12  # 對數的縱軸不顯示比最大值小這麼多倍的值，否則捨入誤差會占滿整張圖
 
@@ -220,6 +222,10 @@ class AnalysisDialog(QDialog):
         self._stale = False  # 進行中的工作完成後，結果已經不需要
         self._lines: list[QLineEdit] = []
         self._texts: list[str] = []
+        self._pause = QTimer(self)
+        self._pause.setSingleShot(True)
+        self._pause.setInterval(_PAUSE_MS)
+        self._pause.timeout.connect(self.refresh)
         self._build(every)
         if chosen is not None:
             self.source.setCurrentIndex([v is chosen for v in every].index(True))
@@ -335,6 +341,8 @@ class AnalysisDialog(QDialog):
                 field.valueChanged.connect(self._edited)
             elif isinstance(field, QCheckBox):
                 field.toggled.connect(self._edited)
+            elif isinstance(field, QPlainTextEdit):
+                field.textChanged.connect(self._typing)
             else:
                 assert isinstance(field, QLineEdit)
                 self._lines.append(field)
@@ -352,11 +360,20 @@ class AnalysisDialog(QDialog):
             self._texts = texts
             self.refresh()
 
+    def _typing(self) -> None:
+        """輸入途中不計算；先前的結果已經不是目前的內容，因此不能加入工作區。"""
+        self._outcome = None
+        self._next, self._stale = None, True
+        self.add_button.setEnabled(False)
+        self.copy_button.setEnabled(False)
+        self.message.show_text("停止輸入後就會計算")
+        self._pause.start()
+
     # --- 計算 ---
 
     @property
     def busy(self) -> bool:
-        return self._job is not None
+        return self._pause.isActive() or self._job is not None
 
     def _source_changed(self) -> None:
         places = self._places(self.source.currentData())
@@ -370,6 +387,7 @@ class AnalysisDialog(QDialog):
 
     def refresh(self) -> None:
         """依目前的設定重新計算；完成前不能加入工作區。"""
+        self._pause.stop()
         self._outcome = None
         self.add_button.setEnabled(False)
         self.copied.clear()
@@ -438,7 +456,10 @@ class AnalysisDialog(QDialog):
         self.table.setRowCount(len(rows))
         for i, row in enumerate(rows):
             for j, text in enumerate(row):
-                self.table.setItem(i, j, QTableWidgetItem(visible(text)))
+                item = QTableWidgetItem(visible(text))
+                # 內容太長而顯示不完時，可以看到全文；提示會被當成 HTML。
+                item.setToolTip(f"<span>{html.escape(visible(text))}</span>" if text else "")
+                self.table.setItem(i, j, item)
 
     def _fail(self, error: Exception) -> None:
         """清除先前的結果，否則會被當成目前設定的結果。"""
@@ -474,6 +495,7 @@ class AnalysisDialog(QDialog):
     def done(self, result: int) -> None:
         # 進行中的工作不能中斷，完成後結果直接丟棄。
         self._timer.stop()
+        self._pause.stop()
         self._job = self._next = None
         super().done(result)
 

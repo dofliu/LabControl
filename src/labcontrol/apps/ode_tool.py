@@ -41,6 +41,15 @@ class Entered:
     unit: str | None = None
     temperature: Temperature | None = None
 
+    def code(self, name: str, script: Script) -> str:
+        """在程式中的寫法。"""
+        if self.unit is None:
+            return repr(self.value)
+        if self.temperature is None:
+            return f"{script.use(Quantity)}({self.value!r}, {self.unit!r})"
+        options = f"temperature={script.literal(self.temperature)}"
+        return f"{script.use(Variable)}({name!r}, {self.value!r}, {self.unit!r}, {options})"
+
 
 type Given = Entered | Variable  # Variable 是工作區中的純量
 
@@ -227,15 +236,7 @@ def program(settings: OdeSettings) -> str:
 
     def value(name: str) -> str:
         given = _given(name, settings)
-        if isinstance(given, Variable):
-            return given.name
-        if given.unit is None:
-            return repr(given.value)
-        if given.temperature is None:
-            return f"{script.use(Quantity)}({given.value!r}, {given.unit!r})"
-        kind = script.literal(given.temperature)
-        options = f"{name!r}, {given.value!r}, {given.unit!r}, temperature={kind}"
-        return f"{script.use(Variable)}({options})"
+        return given.name if isinstance(given, Variable) else given.code(name, script)
 
     def table(names: Sequence[str]) -> str:
         return "{" + ", ".join(f"{name!r}: {value(name)}" for name in names) + "}"

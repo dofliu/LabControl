@@ -53,6 +53,7 @@ from labcontrol.gui.variable_plot import VariablePlot
 
 if TYPE_CHECKING:
     from labcontrol.gui.ode_dialog import OdeEntries
+    from labcontrol.gui.optimize_dialog import OptimizeEntries
 
 _FILTER = f"LabControl 工作區檔 (*{FORMAT.suffix});;所有檔案 (*)"
 _DATA_FILTER = "文字資料檔 (*.csv *.tsv *.txt *.dat);;所有檔案 (*)"
@@ -89,6 +90,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._digest: str | None = None  # 檔案在開啟或存檔時的指紋
         self._saved: tuple[Variable, ...] = ()
         self._equations: OdeEntries | None = None  # 上次填寫的方程式與數值
+        self._optimization: OptimizeEntries | None = None  # 上次填寫的目標與條件
         self._data_folder = ""  # 上次匯入的資料夾
         self._past: list[tuple[Variable, ...]] = []
         self._future: list[tuple[Variable, ...]] = []
@@ -193,6 +195,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.solve_equations,
             "由方程式與初始值計算各變數隨時間的變化，例如單擺、電路與水槽",
         )
+        self.optimize_action = action(
+            "最佳化…",
+            "最佳化",
+            "Ctrl+B",
+            self.optimize,
+            "在參數的範圍內找出使目標最小或最大的值，例如最輕的尺寸",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -221,6 +230,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.table_action,
             self.linear_action,
             self.ode_action,
+            self.optimize_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -516,6 +526,16 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         dialog = OdeDialog(tuple(self.workspace), self._equations, self)
         added = self._add_from(dialog)
         self._equations = dialog.entries  # 再次開啟時由上次的內容開始
+        return added
+
+    def optimize(self) -> bool:
+        """開啟最佳化，不需要先有變數；回傳是否加入了結果。"""
+        # 會載入 scipy.optimize，因此使用時才載入。
+        from labcontrol.gui.optimize_dialog import OptimizeDialog
+
+        dialog = OptimizeDialog(tuple(self.workspace), self._optimization, self)
+        added = self._add_from(dialog)
+        self._optimization = dialog.entries
         return added
 
     def _analyse(
