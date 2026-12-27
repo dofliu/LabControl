@@ -106,6 +106,7 @@
 | [最佳化](USER_GUIDE.md#最佳化)：在參數的範圍內求算式的最小或最大值，等式與不等式的限制條件，自動由多個位置開始 | 完成，可由工作區視窗或 Python 使用 | `test_optimization.py`、`test_optimize_gui.py` | M4-7b、M4-11h |
 | [濾波器設計](USER_GUIDE.md#濾波器設計)：低通、高通、帶通與帶拒的 IIR 與 FIR，頻率響應、群延遲與穩定性，並可用於時間序列 | 完成，可由工作區視窗或 Python 使用，並可加入方塊圖；另有[模組](blocks/signal.md)可用於模擬 | `test_filters.py`、`test_filter_gui.py` | M4-8、M4-11b |
 | [頻譜分析](USER_GUIDE.md#頻譜分析)：振幅頻譜、功率頻譜密度、找出弦波成分、RMS 與峰值 | 完成，可由工作區視窗或 Python 使用；RMS 與峰值另有[模組](blocks/signal.md)可用於模擬 | `test_spectrum.py`、`test_spectrum_gui.py` | M4-9、M4-11a |
+| [讀取影片](USER_GUIDE.md#讀取影片)：逐格的影像與時刻，由使用者指定拍攝影格率 | 核心完成，只能由 Python 使用；只以合成的影片測試過，需要選用套件 PyAV | `test_video.py` | R3-1 |
 
 由匯入到繪圖的完整流程由 `test_workbench_examples.py` 驗收，見 [M4 驗收報告](reports/M4.md)。
 

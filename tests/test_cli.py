@@ -21,6 +21,12 @@ def test_info_fails_when_required_package_is_missing(monkeypatch, capsys):
     assert "scipy: 未安裝" in capsys.readouterr().out
 
 
+def test_info_without_optional_video_package(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_package_version", lambda name: None if name == "av" else "1")
+    assert cli.main(["info"]) == 0
+    assert "[影片] av: 未安裝" in capsys.readouterr().out
+
+
 def test_gui_without_pyside_explains_how_to_install(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_package_version", lambda name: None)
     assert cli.main(["gui"]) == 2

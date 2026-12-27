@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 REQUIRED_PACKAGES = ("numpy", "scipy", "pint")
 GUI_PACKAGES = ("PySide6", "pyqtgraph")
+VIDEO_PACKAGES = ("av",)
 
 
 def _package_version(name: str) -> str | None:
@@ -42,7 +43,8 @@ def _show_info() -> int:
     print(f"LabControl {__version__}")
     print(f"Python {platform.python_version()}（{platform.system()}）")
     missing = False
-    for kind, names in (("必要", REQUIRED_PACKAGES), ("圖形介面", GUI_PACKAGES)):
+    groups = (("必要", REQUIRED_PACKAGES), ("圖形介面", GUI_PACKAGES), ("影片", VIDEO_PACKAGES))
+    for kind, names in groups:
         for name in names:
             version = _package_version(name)
             print(f"[{kind}] {name}: {version or '未安裝'}")

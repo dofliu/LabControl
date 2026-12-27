@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、讀取影片（`analysis/video.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -704,6 +704,20 @@
 - **是否為雜訊**以附近一段頻率的中位數判斷。只有 128 格時，估計本身的誤差約 18%，忽略它會使資料很長時誤判，因此以 gamma 分布計入。純雜訊的誤判率目標是 1%，實測約 1% 到 2%。
 - 加窗使雜訊中的頻率誤差約是理論下限的 2.2 倍；換得的是強弱懸殊的成分不互相干擾。
 
+### 讀取影片（已實作）
+
+程式在 `analysis/video.py`，由 `open_video` 取得 `Video`。
+
+- **沒有預設的時間**：慢動作影片的檔案時間不一定是實際的時間，因此 `Video` 只提供 `recorded_times`（確認檔案的時間正確）與 `times_at`（指定拍攝影格率），呼叫的一方必須選擇。Android 檔案記載的拍攝影格率只列在 `stated_rate` 與 `notes`，不自動採用。
+- 開啟時只讀取每個封包的時刻，不解碼，因此長的影片也很快；時刻以整數保存，讀取時逐格核對。數量或時刻不符就是損壞或被修改，丟出錯誤，不當成影片結束。
+- `Video` 不保留開啟的檔案，每次讀取各自開啟，因此多處同時讀取時互不影響。
+- 拍攝影格率以平均間隔換算，不使用單一的間隔：MKV 的時刻只精確到 1 ms，以 33 ms 計算會有 1% 的誤差。各格的間隔必須是同一個值的整數倍，相差在 0.25 格以內。
+- 跳到指定的影格時，沒有索引的格式（例如 MPEG-TS）可能跳過頭，這時由開頭重新讀取。
+- 方向使用檔案的顯示矩陣，包含左右相反的影像；只看旋轉角度時，左右相反會使量到的角度正負顛倒。
+- 只接受影片的格式。播放清單會使程式庫再開啟內容所指的檔案或網址，因此拒絕。
+- 只在開啟影片時才載入 PyAV，其他檔案不可直接使用它，日後需要更換時只須修改這一個檔案。
+- 速度（單次量測，4 核心，合成的 1920×1080、2400 格 H.264）：開啟 0.04 秒，依序讀取全部 4.2 秒，跳到其中一格 0.26 秒。
+
 ### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式與最佳化已實作）
 
 - **分成三層**：`analysis/` 計算；`apps/time_tool.py`、`apps/spectrum_tool.py`、`apps/filter_tool.py`、`apps/fit_tool.py`、`apps/table_tool.py`、`apps/linear_tool.py`、`apps/ode_tool.py` 與 `apps/optimize_tool.py` 依設定整理成圖、表格、變數與對應的程式，不依賴 Qt；`gui/time_dialog.py`、`gui/spectrum_dialog.py`、`gui/filter_dialog.py`、`gui/fit_dialog.py`、`gui/table_dialog.py`、`gui/linear_dialog.py`、`gui/ode_dialog.py` 與 `gui/optimize_dialog.py` 只有設定的欄位。共用的部分在 `apps/workbench.py` 與 `gui/analysis_dialog.py`，後續的運算只需提供設定、計算與程式。
@@ -922,6 +936,7 @@
 | pytest | 9.2.0 | 2026-10-27 | ≥3.10 | MIT | 測試 | `test` 選用 |
 | pytest-qt | 4.5.0 | 2025-07-01 | ≥3.9 | MIT | 介面測試 | `test` 選用 |
 | pyserial | 3.5 | 2020-11-23 | 未標示 | BSD-3-Clause | 序列埠 | `serial` 選用；2026-12-26 重新評估，見下方 |
+| av（PyAV） | 19.1.0 | 2026-12-12 | ≥3.12 | BSD-3-Clause；發布的檔案另含 GPL 的程式庫，見下方 | 讀取影片 | `video` 選用；2026-12-27 查得 |
 | paho-mqtt | 2.2.0 | 2026-11-04 | ≥3.9 | EPL-2.0 或 BSD-3-Clause | MQTT | 未導入 |
 | pymodbus | 3.16.3 | 2026-12-04 | ≥3.10 | BSD-3-Clause | Modbus | 未導入 |
 | asyncua | 3.0.0 | 2026-12-21 | ≥3.11 | LGPL-3.0 以上 | OPC UA | 未導入 |
@@ -935,6 +950,18 @@
 - **PySide6 與 pyqtgraph 的版本**：限制為 `PySide6>=6.8,<7` 與 `pyqtgraph>=0.13.7,<0.15`。已測試兩者最低與最新版的四種組合；放寬前先執行 `tests/test_waveform.py`。
 - **python-control 只用於測試**：控制演算法自行以 NumPy／SciPy 實作，再用它獨立比對。若之後改為運算工具，比對依據須換成其他來源。
 - **pyserial**：六年沒有發布新版，但授權寬鬆、只用 Python 寫成，並在 Python 3.12 與 3.13 通過虛擬序列埠的測試（Linux）。仍在維護的替代品是 serialx（1.15.1，2026-10-27，Apache-2.0），功能較多，也需要更多相依套件（Windows 需要 pywin32）。先使用 pyserial；它只出現在 `io/serial_port.py`，日後不相容時換掉 `SerialTransport` 與連接埠的列舉即可。
+- **PyAV**：2026-12-27 和 OpenCV（opencv-python-headless 5.1.0.95，2026-11-17，Apache-2.0）比較，兩者都提供 Windows 的安裝檔，也都能取得正確的時刻。
+
+  | 項目 | PyAV | OpenCV |
+  |---|---|---|
+  | Windows 安裝檔 | 30 MB | 48 MB |
+  | 檔案損壞或不完整 | 丟出錯誤 | 和影片結束相同，無法分辨 |
+  | 時刻 | 原始的整數與單位 | 換算後的毫秒 |
+  | 不解碼就取得全部的時刻、顯示矩陣與檔案的記載 | 可以 | 這次沒有找到方法 |
+  | 發布檔案所含的 FFmpeg | 含 x264 與 x265，屬於 GPL | 不含 x264 與 x265 |
+
+  量測資料不能把損壞當成結束，因此選擇 PyAV。imageio-ffmpeg 也附有 FFmpeg 執行檔，但只輸出影像，安裝檔也較大（39 MB）。
+  **授權**：目前由使用者自行安裝，不隨本軟體散布。M10 若要放進 Windows 安裝檔，散布的條件會受 GPL 影響，須先由使用者決定授權方式，或改用不含 x264 與 x265 的版本（只讀取影片不需要它們）。以 PyAV 15.0 到 19.1 測試過；14.2 對不完整的檔案行為不同，因此不支援。
 - **韌體的工具**：Arduino AVR 函式庫（PlatformIO 的套件 5.4.0，LGPL-2.1）與 arduino-esp32（4.0.0，LGPL-2.1）在燒錄時由使用者的工具下載，不放進 repo；散布編譯好的韌體前須確認授權的要求。PlatformIO 6.2.0（Apache-2.0）是編譯的選擇之一。simavr 1.6（GPL-3.0）只用於測試，不隨軟體散布。
 - **圖形介面為選用**：無介面環境只需安裝必要套件。
 - **setuptools**：只在建置時使用，MIT 授權。
