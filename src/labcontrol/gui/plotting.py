@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
@@ -27,9 +29,54 @@ def plot_colors(widget: QWidget) -> tuple[tuple[str, ...], str, str]:
     return LIGHT, "#444444", "#ffffff"
 
 
+class PlainAxis(pg.AxisItem):
+    """橫軸。使用對數時，以一般的數字標示，並只標出不會互相重疊的刻度。"""
+
+    _LABEL = 70  # 每個標示至少占用的寬度（像素）
+
+    def tickValues(self, low: float, high: float, size: float) -> list[tuple[float, list[float]]]:
+        """每一組是（間隔, 位置）；對數時，間隔 0 表示只畫格線，不標示。"""
+        if not self.logMode:
+            return super().tickValues(low, high, size)
+        room = max(2, int(size / self._LABEL))
+        decades = range(math.floor(low), math.ceil(high) + 1)
+        every = [math.log10(m) + k for k in decades for m in range(1, 10)]
+        for chosen in ((1, 2, 5), (1, 3), (1,)):
+            major = [math.log10(m) + k for k in decades for m in chosen]
+            shown = [v for v in major if low <= v <= high]
+            if len(shown) <= room and (high - low) / room <= _closest(major):
+                break
+        else:  # 範圍很大，連每個 10 倍都標示不下
+            step = math.ceil((high - low) / room)
+            shown = [float(k) for k in decades if k % step == 0 and low <= k <= high]
+        if len(shown) < 3:  # 範圍很小，改用等間隔的數值
+            start, end = 10**low, 10**high
+            step = _round_step((end - start) / min(room, 6))
+            while math.ceil(start / step) > math.floor(end / step):
+                step /= 2  # 圖很窄時可能剛好沒有刻度
+            count = range(math.ceil(start / step), math.floor(end / step) + 1)
+            return [(step, [math.log10(k * step) for k in count if k > 0])]
+        return [(1, shown), (0, [v for v in every if low <= v <= high and v not in shown])]
+
+    def tickStrings(self, values: list[float], scale: float, spacing: float) -> list[str]:
+        if not self.logMode:
+            return super().tickStrings(values, scale, spacing)
+        return [f"{10**v:.6g}" if spacing else "" for v in values]
+
+
+def _closest(places: list[float]) -> float:
+    return min(b - a for a, b in zip(places, places[1:], strict=False))
+
+
+def _round_step(step: float) -> float:
+    """不小於 ``step`` 的 1、2 或 5 乘以 10 的次方。"""
+    unit = 10.0 ** math.floor(math.log10(step))
+    return next((m * unit for m in (1, 2, 5) if m * unit >= step), 10 * unit)
+
+
 def plain_plot(background: str, ink: str) -> pg.PlotWidget:
     """空白的圖。"""
-    plot = pg.PlotWidget(background=background)
+    plot = pg.PlotWidget(background=background, axisItems={"bottom": PlainAxis("bottom")})
     item = plot.getPlotItem()
     item.setMenuEnabled(False)  # 內建選單只有英文，部分功能和介面的操作衝突
     item.hideButtons()

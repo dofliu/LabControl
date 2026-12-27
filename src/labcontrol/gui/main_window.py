@@ -10,6 +10,7 @@ from contextlib import closing, suppress
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
@@ -1429,13 +1430,21 @@ class MainWindow(FilePrompts, QMainWindow):
     def show_workspace(self) -> None:
         """工作區是獨立的視窗，和模型無關：更換模型時變數不變。"""
         if self._workspace is None:
-            self._workspace = WorkspaceWindow(self._finished_result, self.device_bar.emergency_stop)
+            self._workspace = WorkspaceWindow(
+                self._finished_result, self.device_bar.emergency_stop, self._place_block
+            )
         self._workspace.set_result_available(self._has_result)
         self._workspace.show()
         if self._workspace.isMinimized():
             self._workspace.showNormal()
         self._workspace.raise_()
         self._workspace.activateWindow()
+
+    def _place_block(self, type_id: str, params: Mapping[str, Any]) -> str:
+        """由工作區把設計的結果加入目前的方塊圖。"""
+        name = self.diagram.canvas.place_block(type_id, params)
+        self.views.setCurrentWidget(self.diagram)
+        return f"已在主視窗的方塊圖加入「{name}」，須自行連接"
 
     def show_console(self) -> None:
         self.show_workspace()

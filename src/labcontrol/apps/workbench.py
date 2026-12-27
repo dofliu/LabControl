@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from labcontrol.analysis.workspace import Variable
+from labcontrol.core.errors import LabControlError
 
 
 @dataclass(frozen=True, eq=False)
@@ -28,17 +29,36 @@ class Chart:
     x_label: str
     y_label: str
     logarithmic: bool | None = None  # 縱軸預設是否用對數；None 表示有負值，不能使用
+    title: str = ""  # 有多張圖時，用來選擇
+    log_x: bool = False  # 橫軸固定使用對數，``x`` 須大於 0
 
 
 @dataclass(frozen=True, eq=False)
 class Outcome:
-    """一次計算的結果。``variables`` 是可以加入工作區的變數，``rows`` 是表格的各列。"""
+    """一次計算的結果。``variables`` 是可以加入工作區的變數，``rows`` 是表格的各列。
+
+    ``block`` 是可以加入方塊圖的模組：類型代號與參數。
+    """
 
     variables: tuple[Variable, ...]
-    chart: Chart
+    charts: tuple[Chart, ...]
     titles: tuple[str, ...]
     rows: tuple[tuple[str, ...], ...]
     notes: tuple[str, ...] = ()
+    block: tuple[str, dict[str, Any]] | None = None
+
+
+class SettingsError(LabControlError):
+    """畫面上的設定不合規定。"""
+
+
+def usable(variable: Variable) -> bool:
+    """能否用於頻譜與濾波：有資料的實數時間序列。間隔是否固定在計算時檢查，並說明原因。"""
+    return (
+        variable.time is not None
+        and variable.values.dtype == np.float64
+        and variable.values.size > 0
+    )
 
 
 def labelled(name: str, unit: str | None) -> str:

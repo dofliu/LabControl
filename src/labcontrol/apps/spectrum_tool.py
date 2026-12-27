@@ -71,15 +71,6 @@ _LEVELS = {
 }
 
 
-def usable(variable: Variable) -> bool:
-    """能否分析：有資料的實數時間序列。間隔是否固定在計算時檢查，並說明原因。"""
-    return (
-        variable.time is not None
-        and variable.values.dtype == np.float64
-        and variable.values.size > 0
-    )
-
-
 def analyse(variable: Variable, settings: SpectrumSettings) -> Outcome:
     source = element(variable, settings.element)
     return _ANALYSES[settings.kind](source, settings)
@@ -100,7 +91,7 @@ def _tones(source: Variable, settings: SpectrumSettings) -> Outcome:
     notes = tones.notes if rows else ("沒有找到可以和雜訊分辨的弦波", *tones.notes)
     return Outcome(
         _collected(source, tones, _TONES, settings),
-        _spectrum_chart(lines.frequency, lines.amplitude, "振幅", found),
+        (_spectrum_chart(lines.frequency, lines.amplitude, "振幅", found),),
         ("編號", "頻率 (Hz)", labelled("振幅", unit), "相位 (deg)"),
         rows,
         notes,
@@ -117,7 +108,7 @@ def _amplitude(source: Variable, settings: SpectrumSettings) -> Outcome:
     )
     return Outcome(
         _collected(source, lines, _LINES, settings),
-        _spectrum_chart(lines.frequency, lines.amplitude, "振幅"),
+        (_spectrum_chart(lines.frequency, lines.amplitude, "振幅"),),
         _ITEMS,
         rows,
     )
@@ -140,7 +131,7 @@ def _density(source: Variable, settings: SpectrumSettings) -> Outcome:
             *_collected(source, density, _DENSITY, settings),
             named(band, f"{source.name}_{_BAND}", _note(source, settings)),
         ),
-        _spectrum_chart(density.frequency, density.density, "功率密度", logarithmic=True),
+        (_spectrum_chart(density.frequency, density.density, "功率密度", logarithmic=True),),
         _ITEMS,
         rows,
     )
@@ -154,10 +145,12 @@ def _levels(source: Variable, settings: SpectrumSettings) -> Outcome:
         notes = ("溫度的零點是任意的，因此不計算 RMS、峰值與峰值因數",)
     return Outcome(
         _collected(source, found, present, settings),
-        Chart(
-            (Trace(source.name, source.time, source.values),),
-            "時間 (s)",
-            labelled("數值", source.unit),
+        (
+            Chart(
+                (Trace(source.name, source.time, source.values),),
+                "時間 (s)",
+                labelled("數值", source.unit),
+            ),
         ),
         _ITEMS,
         tuple(value_row(name, getattr(found, field)) for field, name in present.items()),

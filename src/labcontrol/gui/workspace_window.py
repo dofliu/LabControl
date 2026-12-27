@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
@@ -28,11 +30,12 @@ from PySide6.QtWidgets import (
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, usable_name
 from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
 from labcontrol.apps.results import result_variables
-from labcontrol.apps.spectrum_tool import usable
+from labcontrol.apps.workbench import usable
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint
 from labcontrol.core.units import Temperature
 from labcontrol.engine.recording import Result
+from labcontrol.gui.analysis_dialog import AnalysisDialog
 from labcontrol.gui.console_panel import ConsolePanel
 from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.file_prompts import FilePrompts
@@ -59,15 +62,20 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
     ``result`` 取得目前可以使用的模擬結果，沒有時回傳 None。這個視窗可能蓋住主視窗，且主視窗的
     快速鍵在這裡沒有作用，因此也有緊急停止，按下時呼叫 ``emergency_stop``。
+    ``place`` 把模組（類型代號與參數）加入方塊圖並回傳說明，不能加入時丟出錯誤。
     """
 
     def __init__(
-        self, result: Callable[[], Result | None], emergency_stop: Callable[[], None]
+        self,
+        result: Callable[[], Result | None],
+        emergency_stop: Callable[[], None],
+        place: Callable[[str, dict[str, Any]], str] | None = None,
     ) -> None:
         super().__init__()
         self.resize(1100, 680)
         self.workspace = Workspace()
         self._result = result
+        self._place = place
         self._path: Path | None = None
         self._digest: str | None = None  # 檔案在開啟或存檔時的指紋
         self._saved: tuple[Variable, ...] = ()
@@ -126,6 +134,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.analyse_spectrum,
             "找出訊號中的頻率與振幅，或計算 RMS 與峰值",
         )
+        self.filter_action = action(
+            "濾波器設計…",
+            "濾波器",
+            "Ctrl+L",
+            self.design_filter,
+            "設計濾波器並用於選取的變數，移除不需要的頻率",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -144,7 +159,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
         self.menuBar().addMenu("資料").addActions([self.result_action, self.import_action])
-        self.menuBar().addMenu("分析").addAction(self.spectrum_action)
+        self.menuBar().addMenu("分析").addActions([self.spectrum_action, self.filter_action])
         self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
         bar.setMovable(False)
@@ -153,7 +168,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.addSeparator()
         bar.addActions([self.result_action, self.import_action])
         bar.addSeparator()
-        bar.addAction(self.spectrum_action)
+        bar.addActions([self.spectrum_action, self.filter_action])
         bar.addSeparator()
         bar.addActions([self.edit_action, self.remove_action])
         bar.addActions([self.undo_action, self.redo_action])
@@ -387,19 +402,29 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
     def analyse_spectrum(self) -> bool:
         """開啟頻譜分析，由選取的變數開始；回傳是否加入了結果。"""
+        return self._analyse("無法分析頻譜", "頻譜分析", SpectrumDialog)
+
+    def design_filter(self) -> bool:
+        """開啟濾波器設計，由選取的變數開始；回傳是否加入了結果。"""
+        # 會載入 scipy.signal，約需 0.5 秒，因此使用時才載入。
+        from labcontrol.gui.filter_dialog import FilterDialog
+
+        return self._analyse("無法設計濾波器", "濾波", partial(FilterDialog, place=self._place))
+
+    def _analyse(self, failed: str, what: str, build: Callable[..., AnalysisDialog]) -> bool:
         every = [v for v in self.workspace if usable(v)]
         if not every:
             error = WorkspaceError(
                 "工作區沒有可以分析的變數",
-                fix="先取得模擬結果或匯入資料；頻譜分析使用有時間的實數資料",
+                fix=f"先取得模擬結果或匯入資料；{what}使用有時間的實數資料",
             )
-            self._show_error("無法分析頻譜", error)
+            self._show_error(failed, error)
             return False
         chosen = next((v for v in self.selected() if usable(v)), every[0])
-        dialog = SpectrumDialog(every, chosen, self)
+        dialog = build(every, chosen, self)
         # 名稱重複而取消時回到對話框，不必重新設定。
         added = False
-        while not added and dialog.exec() == SpectrumDialog.DialogCode.Accepted:
+        while not added and dialog.exec() == AnalysisDialog.DialogCode.Accepted:
             added = self.add_variables(dialog.variables)
         dialog.deleteLater()
         return added

@@ -14,8 +14,8 @@ from test_main_window import errors  # noqa: F401
 
 from labcontrol.analysis.spectrum import Trend, Window, find_tones, power_density
 from labcontrol.analysis.workspace import Variable
-from labcontrol.apps.spectrum_tool import Kind, SpectrumSettings, analyse, program, usable
-from labcontrol.apps.workbench import Chart, Trace
+from labcontrol.apps.spectrum_tool import Kind, SpectrumSettings, analyse, program
+from labcontrol.apps.workbench import Chart, Trace, usable
 from labcontrol.core.signals import EnumSpec
 from labcontrol.core.units import Temperature
 from labcontrol.gui import spectrum_dialog
@@ -70,12 +70,15 @@ def choose(qtbot, box, text):
     index = box.model().index(box.findText(text), 0)
     view.scrollTo(index)
     place = view.visualRect(index).center()
-    qtbot.wait(QApplication.doubleClickInterval() // 4)
     qtbot.mouseMove(view.viewport(), place)
-    qtbot.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=place)
-    if box.currentText() != text:  # offscreen 時，剛開啟的選單可能忽略第一次放開
-        qtbot.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=place)
-    assert box.currentText() == text
+
+    def picked():
+        # 剛開啟的選單會忽略一段時間內的放開，因此仍開著時再按一次。
+        if view.isVisible() and box.currentText() != text:
+            qtbot.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=place)
+        return box.currentText() == text
+
+    qtbot.waitUntil(picked)
 
 
 def rows(dialog):

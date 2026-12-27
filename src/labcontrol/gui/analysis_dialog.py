@@ -1,11 +1,13 @@
 """運算工作台的對話框：選擇變數與設定，在背景計算，顯示圖、表格與對應的 Python 程式。
 
-各種分析繼承 ``AnalysisDialog``，只需提供設定的欄位、計算與程式。
+各種分析繼承 ``AnalysisDialog``，只需提供設定的欄位、計算與程式。欄位以 ``options``、
+``whole`` 與 ``number`` 等函式建立，並交給 ``_watch``，改變時就重新計算。
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from enum import Enum
 
 import numpy as np
 import pyqtgraph as pg
@@ -20,9 +22,12 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QSplitter,
+    QTabBar,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -32,7 +37,7 @@ from PySide6.QtWidgets import (
 
 from labcontrol.analysis.workspace import Variable
 from labcontrol.apps.background import Lookup
-from labcontrol.apps.workbench import Chart, Outcome, element_label, elements
+from labcontrol.apps.workbench import Chart, Outcome, SettingsError, element_label, elements
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.gui.console_text import fixed_font
 from labcontrol.gui.labels import Hint
@@ -51,6 +56,7 @@ class ChartView(QWidget):
         self._chart: Chart | None = None
         self.items: list[pg.PlotDataItem] = []
         self._drawing = False
+        self._log_x = False
         self._colors, ink, background = plot_colors(self)
         self.logarithmic = QCheckBox("縱軸使用對數")
         self.logarithmic.toggled.connect(self._change_scale)
@@ -84,6 +90,11 @@ class ChartView(QWidget):
         if logarithmic is None or before is not logarithmic:
             self.logarithmic.setChecked(bool(logarithmic))
         self._chart = chart
+        log_x = chart is not None and chart.log_x
+        if log_x is not self._log_x:
+            self._log_x = log_x
+            self.plot.getPlotItem().setLogMode(log_x, self.logarithmic.isChecked())
+            same = False
         for item in self.items:
             self.plot.removeItem(item)
         self.items = []
@@ -128,7 +139,7 @@ class ChartView(QWidget):
     def _change_scale(self, logarithmic: bool) -> None:
         low, high = self._view.viewRange()[0]
         self._drawing = True
-        self.plot.getPlotItem().setLogMode(False, logarithmic)  # 也會改變橫軸的範圍
+        self.plot.getPlotItem().setLogMode(self._log_x, logarithmic)  # 也會改變橫軸的範圍
         self._view.setXRange(low, high, padding=0.0)
         self._drawing = False
         self._view.enableAutoRange(axis="y")
@@ -137,12 +148,16 @@ class ChartView(QWidget):
     def show_all(self) -> None:
         if self._chart is None:
             return
-        low, high = _frame(self._chart)[1:]
+        low, high = self._shown(np.array(_frame(self._chart)[1:]))
         self._drawing = True
         self._view.setXRange(low, high if high > low else low + 1, padding=0.0)
         self._drawing = False
         self._view.enableAutoRange(axis="y")
         self._draw()
+
+    def _shown(self, x: np.ndarray) -> np.ndarray:
+        """橫軸上的位置；使用對數時是以 10 為底的對數。"""
+        return np.log10(x) if self._log_x else x
 
     def _range_changed(self, *_: object) -> None:
         if not self._drawing:
@@ -158,16 +173,20 @@ class ChartView(QWidget):
             if self.logarithmic.isChecked() and len(y):
                 y = np.where(y > _FLOOR * np.max(np.abs(y)), y, np.nan)
             if not trace.marks:
-                x, y = outline(x, y, _NO_GAPS, low, high, buckets, False)
+                x, y = outline(self._shown(x), y, _NO_GAPS, low, high, buckets, False)
+                x = 10**x if self._log_x else x  # setData 會自行換成對數
             item.setData(x, y)
 
 
 class AnalysisDialog(QDialog):
     """按「加入工作區」後，結果的變數在 ``variables``。
 
-    子類別在 ``_build_settings`` 建立欄位，並在改變時呼叫 ``refresh``；``_task`` 依目前的設定
-    傳回計算與程式，設定不合規定時丟出錯誤。
+    子類別在 ``_build_settings`` 建立欄位並交給 ``_watch``；``_task`` 依目前的設定傳回計算與程式，
+    設定不合規定時丟出錯誤。只顯示和目前的設定有關的欄位時，改寫 ``_show_fields``。
     """
+
+    element_title = "元素"
+    element_tip = "向量與矩陣一次分析一個元素"
 
     def __init__(
         self,
@@ -185,6 +204,8 @@ class AnalysisDialog(QDialog):
         self._job: Lookup[Outcome] | None = None
         self._next: Callable[[], Outcome] | None = None
         self._stale = False  # 進行中的工作完成後，結果已經不需要
+        self._lines: list[QLineEdit] = []
+        self._texts: list[str] = []
         self._build(every)
         if chosen is not None:
             self.source.setCurrentIndex([v is chosen for v in every].index(True))
@@ -200,12 +221,13 @@ class AnalysisDialog(QDialog):
         for variable in every:
             self.source.addItem(visible(variable.name), variable)
         self.element = QComboBox()
-        self.element.setToolTip("向量與矩陣一次分析一個元素")
+        self.element.setToolTip(self.element_tip)
         self.form = QFormLayout()
         self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.form.addRow("變數", self.source)
-        self.form.addRow("元素", self.element)
+        self.form.addRow(self.element_title, self.element)
         self._build_settings(self.form)
+        self._show_fields()
         self.message = Hint()
         left = QWidget()
         column = QVBoxLayout(left)
@@ -214,13 +236,23 @@ class AnalysisDialog(QDialog):
         column.addWidget(self.message)
         column.addStretch(1)
 
+        self.charts = QTabBar()
+        self.charts.setExpanding(False)
+        self.charts.setDrawBase(False)
+        self.charts.currentChanged.connect(self._show_chart)
+        self.charts.hide()
         self.chart = ChartView()
+        drawing = QWidget()
+        above = QVBoxLayout(drawing)
+        above.setContentsMargins(0, 0, 0, 0)
+        above.addWidget(self.charts)
+        above.addWidget(self.chart, 1)
         self.table = QTableWidget()
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         results = QSplitter(Qt.Orientation.Vertical)
-        results.addWidget(self.chart)
+        results.addWidget(drawing)
         results.addWidget(self.table)
         results.setSizes([400, 200])
         results.setChildrenCollapsible(False)
@@ -250,7 +282,7 @@ class AnalysisDialog(QDialog):
         parts.setSizes([320, 760])
         parts.setStretchFactor(1, 1)
         parts.setChildrenCollapsible(False)
-        buttons = QDialogButtonBox()
+        buttons = self.buttons = QDialogButtonBox()
         # 使用 AcceptRole 會成為預設的按鈕，在欄位中按 Enter 就關閉對話框，而不是套用設定。
         self.add_button = buttons.addButton("加入工作區", QDialogButtonBox.ButtonRole.ActionRole)
         self.add_button.setAutoDefault(False)
@@ -267,9 +299,38 @@ class AnalysisDialog(QDialog):
     def _build_settings(self, form: QFormLayout) -> None:
         raise NotImplementedError
 
+    def _show_fields(self) -> None:
+        """依目前的設定顯示或隱藏欄位。"""
+
     def _task(self, variable: Variable) -> tuple[Callable[[], Outcome], str]:
         """在背景執行的計算，以及對應的程式。計算不可使用畫面的元件。"""
         raise NotImplementedError
+
+    # --- 欄位 ---
+
+    def _watch(self, *fields: QWidget) -> None:
+        """欄位改變時更新顯示的欄位並重新計算。"""
+        for field in fields:
+            if isinstance(field, QComboBox):
+                field.currentIndexChanged.connect(self._edited)
+            elif isinstance(field, QSpinBox):
+                field.valueChanged.connect(self._edited)
+            else:
+                assert isinstance(field, QLineEdit)
+                self._lines.append(field)
+                self._texts.append(field.text())
+                field.editingFinished.connect(self._line_edited)
+
+    def _edited(self) -> None:
+        self._show_fields()
+        self.refresh()
+
+    def _line_edited(self) -> None:
+        """離開欄位時也會呼叫；內容沒有改變就不重新計算。"""
+        texts = [line.text() for line in self._lines]
+        if texts != self._texts:
+            self._texts = texts
+            self.refresh()
 
     # --- 計算 ---
 
@@ -329,9 +390,23 @@ class AnalysisDialog(QDialog):
     def _show(self, outcome: Outcome) -> None:
         self._outcome = outcome
         self.add_button.setEnabled(bool(outcome.rows))
-        self.chart.show_chart(outcome.chart)
+        titles = [chart.title for chart in outcome.charts]
+        if titles != [self.charts.tabText(i) for i in range(self.charts.count())]:
+            self.charts.blockSignals(True)
+            while self.charts.count():
+                self.charts.removeTab(0)
+            for title in titles:
+                self.charts.addTab(title)
+            self.charts.blockSignals(False)
+        self.charts.setVisible(len(titles) > 1)
+        self._show_chart()
         self._fill(outcome.titles, outcome.rows)
         self.message.show_text("\n".join(outcome.notes))
+
+    def _show_chart(self) -> None:
+        """只顯示選取的圖；沒有結果時清空。"""
+        charts = () if self._outcome is None else self._outcome.charts
+        self.chart.show_chart(charts[self.charts.currentIndex()] if charts else None)
 
     def _fill(self, titles: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
         self.table.setColumnCount(len(titles))
@@ -375,6 +450,34 @@ class AnalysisDialog(QDialog):
         self._timer.stop()
         self._job = self._next = None
         super().done(result)
+
+
+def options(kind: type[Enum], default: Enum) -> QComboBox:
+    box = QComboBox()
+    for member in kind:
+        box.addItem(member.value, member)
+    box.setCurrentIndex(list(kind).index(default))
+    return box
+
+
+def whole(low: int, high: int, value: int) -> QSpinBox:
+    box = QSpinBox()
+    box.setRange(low, high)
+    box.setValue(value)
+    box.setKeyboardTracking(False)  # 輸入到一半時不計算
+    return box
+
+
+def number(name: str, text: str, unit: str = "Hz") -> float | None:
+    """欄位中的數字；空白時是 None。"""
+    if not text.strip():
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        raise SettingsError(
+            f"{name}「{text}」不是數字", fix=f"填入以 {unit} 為單位的數字"
+        ) from None
 
 
 def _frame(chart: Chart) -> tuple[str, float, float]:
