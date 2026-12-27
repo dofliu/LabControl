@@ -22,6 +22,24 @@ from labcontrol.core.units import Temperature, UnitError, is_temperature
 from labcontrol.gui.labels import Hint, plain_label
 
 _CONVERT, _RELABEL = "convert", "relabel"
+UNIT_EXAMPLE = "例如 V、rad/s；空白表示未指定，無單位填 1"
+
+
+def temperature_box(chosen: Temperature | None) -> QComboBox:
+    box = QComboBox()
+    box.addItem("還沒有選擇", None)
+    box.addItem("溫度", Temperature.ABSOLUTE)
+    box.addItem("溫差", Temperature.DIFFERENCE)
+    box.setCurrentIndex(box.findData(chosen))
+    return box
+
+
+def may_be_temperature(unit: str | None) -> bool:
+    """是否必須選擇溫度或溫差；單位還沒輸入完時是 False。"""
+    try:
+        return unit is not None and is_temperature(unit)
+    except UnitError:
+        return False
 
 
 class VariableDialog(QDialog):
@@ -40,13 +58,9 @@ class VariableDialog(QDialog):
         self._numeric = variable.enum is None and variable.values.dtype != np.bool_
         self.name = QLineEdit(variable.name)
         self.unit = QLineEdit(variable.unit or "")
-        self.unit.setPlaceholderText("例如 V、rad/s；空白表示未指定，無單位填 1")
+        self.unit.setPlaceholderText(UNIT_EXAMPLE)
         self.unit.setEnabled(self._numeric)
-        self.temperature = QComboBox()
-        self.temperature.addItem("還沒有選擇", None)
-        self.temperature.addItem("溫度", Temperature.ABSOLUTE)
-        self.temperature.addItem("溫差", Temperature.DIFFERENCE)
-        self.temperature.setCurrentIndex(self.temperature.findData(variable.temperature))
+        self.temperature = temperature_box(variable.temperature)
         self.how = QComboBox()
         self.how.addItem("還沒有選擇", None)
         self.how.addItem("換算數值，代表相同的量", _CONVERT)
@@ -90,10 +104,7 @@ class VariableDialog(QDialog):
         self._form.setRowVisible(self.how, self._must_choose())
 
     def _thermal(self) -> bool:
-        try:
-            return self._unit is not None and is_temperature(self._unit)
-        except UnitError:  # 還沒輸入完
-            return False
+        return may_be_temperature(self._unit)
 
     def _must_choose(self) -> bool:
         """原本有單位而改成另一個時，不猜測是換算還是更正。"""

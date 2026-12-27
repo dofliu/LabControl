@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, usable_name
 from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
+from labcontrol.apps.linear_tool import usable_matrix
 from labcontrol.apps.results import result_variables
 from labcontrol.apps.workbench import fittable, timed, usable
 from labcontrol.core.errors import LabControlError, visible
@@ -38,8 +39,10 @@ from labcontrol.engine.recording import Result
 from labcontrol.gui.analysis_dialog import AnalysisDialog
 from labcontrol.gui.console_panel import ConsolePanel
 from labcontrol.gui.device_bar import STOP_KEY, stop_button
+from labcontrol.gui.entry_dialog import EntryDialog
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.import_dialog import ImportDialog
+from labcontrol.gui.linear_dialog import LinearDialog
 from labcontrol.gui.spectrum_dialog import SpectrumDialog
 from labcontrol.gui.table_dialog import TableDialog
 from labcontrol.gui.time_dialog import TimeDialog
@@ -129,6 +132,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.choose_data,
             "把 CSV 等文字檔的內容加入工作區",
         )
+        self.enter_action = action(
+            "輸入數值…",
+            "輸入數值",
+            "Ctrl+D",
+            self.enter_values,
+            "直接輸入矩陣、向量或一個數字，也可以由試算表貼上",
+        )
         self.time_action = action(
             "時間整理…",
             "時間整理",
@@ -164,6 +174,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.convert_readings,
             "以校正表把讀值換算成另一個量，例如電壓換算成流量",
         )
+        self.linear_action = action(
+            "線性代數…",
+            "線性代數",
+            "Ctrl+M",
+            self.solve_linear,
+            "解聯立方程式與最小平方，或計算特徵值與矩陣分解",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -181,13 +198,16 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addActions([self.undo_action, self.redo_action])
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
-        self.menuBar().addMenu("資料").addActions([self.result_action, self.import_action])
+        self.menuBar().addMenu("資料").addActions(
+            [self.result_action, self.import_action, self.enter_action]
+        )
         analyses = [
             self.time_action,
             self.spectrum_action,
             self.filter_action,
             self.fit_action,
             self.table_action,
+            self.linear_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -196,7 +216,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.toggleViewAction().setEnabled(False)
         bar.addActions([self.new_action, self.open_action, self.save_action])
         bar.addSeparator()
-        bar.addActions([self.result_action, self.import_action])
+        bar.addActions([self.result_action, self.import_action, self.enter_action])
         bar.addSeparator()
         bar.addActions(analyses)
         bar.addSeparator()
@@ -236,7 +256,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.table.addActions([self.edit_action, self.remove_action])
         self.empty = QLabel(
             "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，"
-            "按「匯入資料」讀取 CSV 等文字檔，或按「開啟」選擇工作區檔。"
+            "按「匯入資料」讀取 CSV 等文字檔，按「輸入數值」直接輸入，或按「開啟」選擇工作區檔。"
         )
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -381,6 +401,15 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         dialog.deleteLater()
         return added
 
+    def enter_values(self) -> bool:
+        """開啟輸入數值的對話框；回傳是否加入了變數。"""
+        dialog = EntryDialog(usable_name("A", self.workspace), self)
+        added = False
+        while not added and dialog.exec() == EntryDialog.DialogCode.Accepted:
+            added = self.add_variables(dialog.variables)
+        dialog.deleteLater()
+        return added
+
     def _may_read(self, path: Path) -> bool:
         """檔案很大時先詢問：匯入和介面共用直譯器鎖，緊急停止會延後；記憶體用盡時程式會結束。"""
         try:
@@ -458,6 +487,17 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             "無法換算讀值", "查表換算", TableDialog, fittable, "有時間或一維的實數資料"
         )
 
+    def solve_linear(self) -> bool:
+        """開啟線性代數，以選取的矩陣為 A；回傳是否加入了結果。"""
+        return self._analyse(
+            "無法計算線性代數",
+            "線性代數",
+            partial(LinearDialog, others=tuple(self.workspace), together=self.selected()),
+            usable_matrix,
+            "矩陣，可以按「輸入數值」直接輸入",
+            order=lambda variable: variable.time is not None,
+        )
+
     def _analyse(
         self,
         failed: str,
@@ -465,7 +505,9 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         build: Callable[..., AnalysisDialog],
         usable: Callable[[Variable], bool] = usable,
         needed: str = "有時間的實數資料",
+        order: Callable[[Variable], Any] = lambda variable: 0,
     ) -> bool:
+        """由選取的變數開始；有多個可以使用時，選擇 ``order`` 最小的。"""
         every = [v for v in self.workspace if usable(v)]
         if not every:
             error = WorkspaceError(
@@ -474,7 +516,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             )
             self._show_error(failed, error)
             return False
-        chosen = next((v for v in self.selected() if usable(v)), every[0])
+        chosen = min([v for v in self.selected() if usable(v)] or every, key=order)
         dialog = build(every, chosen, self)
         # 名稱重複而取消時回到對話框，不必重新設定。
         added = False

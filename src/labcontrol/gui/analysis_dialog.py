@@ -159,7 +159,10 @@ class ChartView(QWidget):
         # 圓點剛好在邊緣時留出空間，否則只看得到一半。
         ends = _frame(self._chart)[1:]
         edge = any(t.marks and len(t.x) and {t.x[0], t.x[-1]} & {*ends} for t in self._chart.traces)
-        self._view.setXRange(low, high if high > low else low + 1, padding=0.02 if edge else 0.0)
+        if high <= low:  # 只有一個位置時放在中央
+            half = max(0.5, abs(low) / 10)
+            low, high = low - half, high + half
+        self._view.setXRange(low, high, padding=0.02 if edge else 0.0)
         self._drawing = False
         self._view.enableAutoRange(axis="y")
         self._draw()
@@ -253,8 +256,8 @@ class AnalysisDialog(QDialog):
         self.charts.currentChanged.connect(self._show_chart)
         self.charts.hide()
         self.chart = ChartView()
-        drawing = QWidget()
-        above = QVBoxLayout(drawing)
+        self.drawing = QWidget()
+        above = QVBoxLayout(self.drawing)
         above.setContentsMargins(0, 0, 0, 0)
         above.addWidget(self.charts)
         above.addWidget(self.chart, 1)
@@ -263,7 +266,7 @@ class AnalysisDialog(QDialog):
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         results = QSplitter(Qt.Orientation.Vertical)
-        results.addWidget(drawing)
+        results.addWidget(self.drawing)
         results.addWidget(self.table)
         results.setSizes([400, 200])
         results.setChildrenCollapsible(False)
@@ -416,6 +419,7 @@ class AnalysisDialog(QDialog):
                 self.charts.addTab(title)
             self.charts.blockSignals(False)
         self.charts.setVisible(len(titles) > 1)
+        self.drawing.setVisible(bool(titles))  # 沒有圖時，把空間留給表格
         self._show_chart()
         self._fill(outcome.titles, outcome.rows)
         if outcome.problem:
