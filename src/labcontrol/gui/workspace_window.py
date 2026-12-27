@@ -34,7 +34,7 @@ from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, u
 from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
 from labcontrol.apps.linear_tool import usable_matrix
 from labcontrol.apps.results import result_variables
-from labcontrol.apps.workbench import fittable, timed, usable
+from labcontrol.apps.workbench import ERROR_SUFFIX, fittable, timed, usable
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint
 from labcontrol.core.units import Temperature
@@ -86,7 +86,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         place: Callable[[str, dict[str, Any]], str] | None = None,
     ) -> None:
         super().__init__()
-        self.resize(1250, 680)
+        self.resize(1300, 680)  # 工具列的按鈕都看得到
         self.workspace = Workspace()
         self._result = result
         self._place = place
@@ -221,6 +221,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.compare,
             "對齊模擬與量測的時間，計算 RMSE、最大誤差與穩態誤差",
         )
+        self.positioning_action = action(
+            "速度、延遲與死區…",
+            "速度與死區",
+            "Ctrl+U",
+            self.measure_positioning,
+            "由量測的位置與命令估計伺服機、滑台等機構的速度上限、延遲與死區",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -251,6 +258,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.ode_action,
             self.optimize_action,
             self.compare_action,
+            self.positioning_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -586,6 +594,24 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             build,
             # 影片量測的結果附有誤差範圍，因此它是量測，不論在清單中的順序。
             order=lambda variable: f"{variable.name}_誤差" not in self.workspace,
+        )
+
+    def measure_positioning(self) -> bool:
+        """開啟速度、延遲與死區的估計，由選取的位置開始；回傳是否加入了結果。"""
+        # 會載入 scipy.stats，因此使用時才載入。
+        from labcontrol.apps.positioning_tool import looks_like_command
+        from labcontrol.gui.positioning_dialog import PositioningDialog
+
+        return self._analyse(
+            "無法估計速度、延遲與死區",
+            "估計",
+            partial(PositioningDialog, others=tuple(self.workspace), together=self.selected()),
+            fittable,
+            "位置，須有時間或是一維的實數資料",
+            # 一起選取時，誤差範圍與命令不是位置。
+            order=lambda variable: (
+                variable.name.endswith(ERROR_SUFFIX) or looks_like_command(variable)
+            ),
         )
 
     def _analyse(

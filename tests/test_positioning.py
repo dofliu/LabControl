@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from labcontrol.analysis.positioning import (
+    Change,
     PositioningError,
     command_times,
     measure_dead_band,
@@ -422,3 +423,26 @@ def test_examples_in_the_guide(capsys):
     for code, output in codes:
         exec(compile(code, "USER_GUIDE.md", "exec"), {})
         assert capsys.readouterr().out == output
+
+
+def test_only_one_edge_of_a_flash_is_a_command():
+    lamp = np.zeros(20, dtype=bool)
+    lamp[[5, 12, 13]] = True  # 第一次只有一格，亮起與熄滅相鄰
+    flash = Variable("燈", lamp, None, np.arange(20.0))
+    assert command_times(flash, Change.RISE) == ((4.5, 11.5), 0.5)
+    assert command_times(flash, Change.FALL) == ((5.5, 13.5), 0.5)
+    with pytest.raises(PositioningError, match="連續改變"):
+        command_times(flash)
+    rising = Variable("燈", np.arange(20) > 5, None, np.arange(20.0))
+    with pytest.raises(PositioningError, match="沒有減少或熄滅"):
+        command_times(rising, Change.FALL)
+
+
+def test_gap_and_margin():
+    commands, places = staircase(10e-6, 4e-6, 1500.0, 0.0)
+    found = measure_dead_band(Variable("u", commands, "s"), Variable("y", places, "rad"), 0.0)
+    assert np.isnan(found.gap[0])
+    # 停止的位置由幾何得知，差距是新的命令減去它。
+    assert found.gap[1:] == pytest.approx(np.abs(commands[1:] - 1.5e-3 - places[:-1] / 1500))
+    margin = found.band.margin("死區_誤差")
+    assert (margin.values, margin.unit) == (found.band.error, "s")

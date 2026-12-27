@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from functools import partial
 
-import numpy as np
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLineEdit, QWidget
 
 from labcontrol.analysis.workspace import Variable
@@ -16,11 +15,17 @@ from labcontrol.apps.compare_tool import (
     program,
     usual_reach,
 )
-from labcontrol.apps.workbench import Outcome, Pick, SettingsError, element, picks
+from labcontrol.apps.workbench import (
+    ERROR_SUFFIX,
+    Outcome,
+    Pick,
+    SettingsError,
+    element,
+    error_of,
+    picks,
+)
 from labcontrol.core.errors import visible
 from labcontrol.gui.analysis_dialog import AnalysisDialog, number, options
-
-_ERROR_SUFFIX = "_誤差"  # 影片量測的誤差範圍的名稱
 
 
 class CompareDialog(AnalysisDialog):
@@ -102,16 +107,13 @@ class CompareDialog(AnalysisDialog):
             return now
         others = [i for i, pick in enumerate(self._picks) if pick.variable is not source]
         chosen = [i for i in others if any(self._picks[i].variable is v for v in self._together)]
-        usual = [i for i in others if not self._picks[i].variable.name.endswith(_ERROR_SUFFIX)]
+        usual = [i for i in others if not self._picks[i].variable.name.endswith(ERROR_SUFFIX)]
         return next(iter([*chosen, *usual, *others]), -1)
 
     def _usual_uncertainty(self, source: Variable) -> int:
         """影片量測得到的誤差範圍和量測同名，自動使用；其他情形由使用者選擇。"""
-        for i, pick in enumerate(self._picks, 1):
-            same = pick.variable.name == source.name + _ERROR_SUFFIX
-            if same and np.array_equal(pick.variable.time, source.time):
-                return i
-        return 0
+        found = error_of(source, self._picks)
+        return 0 if found is None else found + 1
 
     def settings(self) -> CompareSettings:
         alignment = self.alignment.currentData()

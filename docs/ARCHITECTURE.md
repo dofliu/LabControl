@@ -755,9 +755,9 @@
 - 速度（單次量測，4 核心）：480 筆約 3 ms；模擬與量測各 20 萬筆、嘗試 1 萬個延遲約 6 秒，在背景執行。
 - 沒有列出延遲的不確定度。殘差多半來自模型的差異，不是獨立的雜訊，直接套用公式會低估。以固定速度移動的機構改用 `analysis/positioning.py`，它不需要模擬。
 
-### 速度、延遲與死區（核心已實作）
+### 速度、延遲與死區（已實作）
 
-程式在 `analysis/positioning.py`，不使用「位置伺服」模組，因此可以用來檢查該模組的假設。
+程式在 `analysis/positioning.py`，介面是 `apps/positioning_tool.py` 與 `gui/positioning_dialog.py`。它不使用「位置伺服」模組，因此可以用來檢查該模組的假設。
 
 - **速度只使用距離的 20% 到 80%**：完整的梯形速度模型多兩個參數，每秒 240 格時一次移動只有約 24 格，加速時間和延遲難以分辨。先依數值選取，再改以直線到達邊緣的時刻選取，否則邊緣的雜訊會使斜率偏小。
 - **延遲**由中段的直線往回延伸，因此包含加速時間的一半。這是等速模型需要的延遲，不是馬達開始出力的時刻。
@@ -765,10 +765,12 @@
 - 各次的差異以卡方檢定（99%）判斷；明顯較大時，改由各次的分散計算，並提醒平均值不代表每一次。
 - **死區是上下界**：沒有移動的最大差距與有移動的最小差距。差距以「停止的位置所對應的命令」計算，直線由移動後的位置擬合，並包含方向的一項，才能區分會到達目標與停在死區邊緣的機構。因此兩個方向都要有資料。
 - 停在死區邊緣的機構，移動可以是任何大小，小於讀值門檻的移動會被漏掉，因此把門檻計入不確定度。
+- **介面自動選擇命令**時，只列入改變次數少、像命令的變數，以及指示燈；指示燈被遮住而多出改變時仍選擇它並說明原因，不自動移除，因為軟體分不出哪一次是真正的命令。改為直接填入時刻時帶入偵測到的時刻，由使用者刪除。
+- 沒有時間的讀值只能估計死區，且必須填入讀值的誤差，不以 0 代替，否則雜訊會被當成移動。
 
-### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式、最佳化與誤差比對已實作）
+### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式、最佳化、誤差比對與速度、延遲與死區已實作）
 
-- **分成三層**：`analysis/` 計算；`apps/time_tool.py`、`apps/spectrum_tool.py`、`apps/filter_tool.py`、`apps/fit_tool.py`、`apps/table_tool.py`、`apps/linear_tool.py`、`apps/ode_tool.py`、`apps/optimize_tool.py` 與 `apps/compare_tool.py` 依設定整理成圖、表格、變數與對應的程式，不依賴 Qt；`gui/time_dialog.py`、`gui/spectrum_dialog.py`、`gui/filter_dialog.py`、`gui/fit_dialog.py`、`gui/table_dialog.py`、`gui/linear_dialog.py`、`gui/ode_dialog.py`、`gui/optimize_dialog.py` 與 `gui/compare_dialog.py` 只有設定的欄位。共用的部分在 `apps/workbench.py` 與 `gui/analysis_dialog.py`，後續的運算只需提供設定、計算與程式。
+- **分成三層**：`analysis/` 計算；`apps/time_tool.py`、`apps/spectrum_tool.py`、`apps/filter_tool.py`、`apps/fit_tool.py`、`apps/table_tool.py`、`apps/linear_tool.py`、`apps/ode_tool.py`、`apps/optimize_tool.py`、`apps/compare_tool.py` 與 `apps/positioning_tool.py` 依設定整理成圖、表格、變數與對應的程式，不依賴 Qt；`gui/time_dialog.py`、`gui/spectrum_dialog.py`、`gui/filter_dialog.py`、`gui/fit_dialog.py`、`gui/table_dialog.py`、`gui/linear_dialog.py`、`gui/ode_dialog.py`、`gui/optimize_dialog.py`、`gui/compare_dialog.py` 與 `gui/positioning_dialog.py` 只有設定的欄位。共用的部分在 `apps/workbench.py` 與 `gui/analysis_dialog.py`，後續的運算只需提供設定、計算與程式。
 - **程式與計算分開撰寫，以測試確認相同**，不直接執行產生的文字：變數名稱可能來自別人的檔案，介面不應執行由它組成的程式。各種設定都逐位元比對，並在實際的主控台執行一次。
 - 變數可能和函式同名，因此產生程式時，匯入與暫時的名稱都避開變數與結果的名稱，重複執行也得到相同的結果。
 - 在背景執行緒計算，同一時間只有一件，並只留下最後一次的設定。計算完成前與發生錯誤時不能加入工作區，也不留下先前的結果，以免被當成目前設定的結果。

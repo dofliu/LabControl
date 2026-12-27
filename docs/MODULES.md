@@ -111,7 +111,7 @@
 | [讀取影片](USER_GUIDE.md#讀取影片)：逐格的影像與時刻，由使用者指定拍攝影格率 | 完成，由影片量測或 Python 使用；只以合成的影片測試過，需要選用套件 PyAV | `test_video.py` | R3-1 |
 | [影片量測](USER_GUIDE.md#影片量測)：追蹤顏色標記，換算角度或位置，由指示燈找出命令的時刻，並列出誤差範圍 | 完成，可由工作區視窗或 Python 使用；只以合成的影像與影片測試過，尚未以實際拍攝的影片確認 | `test_tracking.py`、`test_video_gui.py` | R3-2、R3-3 |
 | [誤差比對](USER_GUIDE.md#誤差比對)：對齊模擬與量測的時間，RMSE、最大誤差、平均誤差與穩態誤差，並和量測的誤差範圍比較 | 完成，可由工作區視窗或 Python 使用；只以產生的資料與合成的影片測試過，尚未以實際的量測確認 | `test_comparison.py`、`test_compare_gui.py` | R3-4 |
-| [速度、延遲與死區](USER_GUIDE.md#速度延遲與死區)：由量測的位置估計定位機構的速度上限、延遲與死區，並列出不確定度 | 核心完成，只能以 Python 使用，介面在 R3-7b；只以模擬與產生的資料測試過，尚未以實際的量測確認 | `test_positioning.py` | R3-7a |
+| [速度、延遲與死區](USER_GUIDE.md#速度延遲與死區)：由量測的位置估計定位機構的速度上限、延遲與死區，並列出不確定度 | 完成，可由工作區視窗或 Python 使用；只以模擬、產生的資料與合成的影片測試過，尚未以實際的量測確認 | `test_positioning.py`、`test_positioning_gui.py` | R3-7a、R3-7b |
 
 由匯入到繪圖的完整流程由 `test_workbench_examples.py` 驗收，見 [M4 驗收報告](reports/M4.md)。
 

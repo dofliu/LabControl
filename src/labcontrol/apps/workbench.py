@@ -15,6 +15,7 @@ from labcontrol.core.errors import LabControlError
 from labcontrol.core.expression import Expression, normalize
 
 MOST_MARKS = 2000  # 更多的資料連成線，否則畫面很慢，點也會互相蓋住
+ERROR_SUFFIX = "_誤差"  # 量測的誤差範圍，名稱是量測的名稱加上這個
 _MOST_ELEMENTS = 100  # 元素更多的矩陣不列在選單中，否則選單會太長
 
 
@@ -155,6 +156,15 @@ def picks(every: Iterable[Variable]) -> list[Pick]:
     return [
         Pick(v, place) for v in every if len(places(v)) <= _MOST_ELEMENTS for place in places(v)
     ]
+
+
+def error_of(variable: Variable, every: Sequence[Pick]) -> int | None:
+    """``variable`` 的誤差範圍在 ``every`` 中的位置；影片量測的兩者名稱對應，時刻相同。"""
+    for i, pick in enumerate(every):
+        same = pick.variable.name == variable.name + ERROR_SUFFIX
+        if same and np.array_equal(pick.variable.time, variable.time):
+            return i
+    return None
 
 
 def reading_axis(variable: Variable) -> tuple[str, np.ndarray]:

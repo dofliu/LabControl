@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import enum
 import itertools
 import math
 from collections.abc import Sequence
@@ -35,6 +36,14 @@ class PositioningError(LabControlError):
     """資料不足以估計速度、延遲或死區。"""
 
 
+class Change(enum.Enum):
+    """哪些改變是命令。指示燈閃一下代表一次命令時，只使用亮起或熄滅。"""
+
+    ANY = "每次改變"
+    RISE = "只有增加或亮起"
+    FALL = "只有減少或熄滅"
+
+
 @dataclass(frozen=True)
 class Estimate:
     """估計值與不確定度：真正的值約有 95% 的機會在 ``value ± error`` 以內。
@@ -49,6 +58,10 @@ class Estimate:
 
     def variable(self, name: str) -> Variable:
         return Variable(name, self.value, self.unit, note=f"不確定度 ±{self.error:.6g}")
+
+    def margin(self, name: str) -> Variable:
+        """不確定度本身。"""
+        return Variable(name, self.error, self.unit, note="不確定度（95%）")
 
 
 @dataclass(frozen=True)
@@ -84,7 +97,8 @@ class DeadBand:
 
     ``below`` 是沒有造成移動的最大差距，``above`` 是造成移動的最小差距，死區在兩者之間。
     ``slope`` 是每單位命令的位置改變，``shortfall`` 是停止的位置和命令的差距：接近 0 表示會到達
-    目標，和死區相近表示停在死區的邊緣。``moved`` 是各個命令有沒有造成移動，第一個不使用，是 False。
+    目標，和死區相近表示停在死區的邊緣。``moved`` 是各個命令有沒有造成移動，``gap`` 是命令和
+    送出之前停止的位置的差距；第一個命令不使用，分別是 False 與缺值。
     """
 
     band: Estimate
@@ -93,6 +107,7 @@ class DeadBand:
     slope: Estimate
     shortfall: Estimate
     moved: np.ndarray
+    gap: np.ndarray
     notes: tuple[str, ...]
 
 
@@ -108,7 +123,9 @@ class Rests:
 # --- 命令的時刻 ---
 
 
-def command_times(command: Variable) -> tuple[tuple[float, ...], float]:
+def command_times(
+    command: Variable, change: Change = Change.ANY
+) -> tuple[tuple[float, ...], float]:
     """命令每次改變的時刻，以及時刻的最大誤差（s）。
 
     ``command`` 是命令或指示燈的時間序列。改變發生在前後兩筆之間，因此取中間，誤差是間隔的一半。
@@ -116,16 +133,23 @@ def command_times(command: Variable) -> tuple[tuple[float, ...], float]:
     time, values = _series(command, "命令", (np.float64, np.bool_, np.int64))
     if values.dtype == np.float64 and not np.isfinite(values).all():
         raise PositioningError(f"「{command.name}」有缺值", fix="使用完整的命令，或直接填入時刻")
-    changed = np.flatnonzero(values[1:] != values[:-1])
+    before, after = values[:-1], values[1:]
+    if change is Change.RISE:
+        changed = np.flatnonzero(after > before)
+    elif change is Change.FALL:
+        changed = np.flatnonzero(after < before)
+    else:
+        changed = np.flatnonzero(after != before)
     if not len(changed):
-        raise PositioningError(f"「{command.name}」沒有改變", fix="選擇包含命令改變的資料")
+        kind = {Change.ANY: "改變", Change.RISE: "增加或亮起", Change.FALL: "減少或熄滅"}[change]
+        raise PositioningError(f"「{command.name}」沒有{kind}", fix="選擇包含命令改變的資料")
     if len(changed) > 1 and (np.diff(changed) == 1).any():
         raise PositioningError(
             f"「{command.name}」連續改變，不是一次到位的命令",
-            fix="使用步階的命令；取樣太慢時提高取樣率",
+            fix="使用步階的命令；指示燈只亮一格或曾被遮住時，只使用亮起的時刻並移除多餘的",
         )
-    before, after = time[changed], time[changed + 1]
-    return tuple(((before + after) / 2).tolist()), float((after - before).max() / 2)
+    early, late = time[changed], time[changed + 1]
+    return tuple(((early + late) / 2).tolist()), float((late - early).max() / 2)
 
 
 # --- 速度與延遲 ---
@@ -440,7 +464,8 @@ def measure_dead_band(commands: Variable, positions: Variable, noise: float) -> 
     ratio = None
     if positions.unit is not None and unit is not None:
         ratio = combined_unit((positions.unit, 1), (unit, -1))
-    moved.flags.writeable = False
+    gaps = np.r_[math.nan, gap]
+    moved.flags.writeable = gaps.flags.writeable = False
     return DeadBand(
         Estimate(middle, half + random + missed, random, unit),
         below,
@@ -448,6 +473,7 @@ def measure_dead_band(commands: Variable, positions: Variable, noise: float) -> 
         Estimate(slope, slope_error, slope_error, ratio),
         Estimate(shortfall, shortfall_error + missed, shortfall_error, unit),
         moved,
+        gaps,
         tuple(notes),
     )
 
