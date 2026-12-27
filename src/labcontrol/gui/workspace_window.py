@@ -41,6 +41,7 @@ from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.import_dialog import ImportDialog
 from labcontrol.gui.spectrum_dialog import SpectrumDialog
+from labcontrol.gui.table_dialog import TableDialog
 from labcontrol.gui.time_dialog import TimeDialog
 from labcontrol.gui.value_table import ValueTable
 from labcontrol.gui.variable_dialog import VariableDialog
@@ -156,6 +157,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.fit_curve,
             "由資料估計多項式或自訂算式的係數，並列出信賴區間",
         )
+        self.table_action = action(
+            "查表換算…",
+            "查表換算",
+            "Ctrl+K",
+            self.convert_readings,
+            "以校正表把讀值換算成另一個量，例如電壓換算成流量",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -179,6 +187,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.spectrum_action,
             self.filter_action,
             self.fit_action,
+            self.table_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -442,6 +451,12 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         from labcontrol.gui.fit_dialog import FitDialog  # 會載入 scipy.stats，因此使用時才載入
 
         return self._analyse("無法擬合曲線", "擬合", FitDialog, fittable, "有時間或一維的實數資料")
+
+    def convert_readings(self) -> bool:
+        """開啟查表換算，以選取的變數為讀值；回傳是否加入了結果。"""
+        return self._analyse(
+            "無法換算讀值", "查表換算", TableDialog, fittable, "有時間或一維的實數資料"
+        )
 
     def _analyse(
         self,

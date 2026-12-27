@@ -123,7 +123,7 @@ def interpolate(
             raise InterpolationError(
                 message + only,
                 fix="縮小範圍或增加資料"
-                + ("" if only else "，或以 outside_as_nan=True 把這些位置填入 NaN"),
+                + ("" if only else "，或把這些位置填入 NaN（outside_as_nan=True）"),
             )
         notes.append(message + "，已填入 NaN")
     fill = np.nan if len(missing) else 0

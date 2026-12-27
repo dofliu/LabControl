@@ -13,6 +13,7 @@ from labcontrol.analysis.interpolation import Method, resample, select_time
 from labcontrol.analysis.sampling import SamplingError, sampling_rate
 from labcontrol.analysis.workspace import Variable
 from labcontrol.apps.workbench import (
+    MOST_MARKS,
     Chart,
     Outcome,
     Script,
@@ -23,7 +24,6 @@ from labcontrol.apps.workbench import (
 )
 
 _MOST_ELEMENTS = 3  # 每個元素有整理前後兩條線，更多時難以分辨
-_MOST_MARKS = 2000  # 更多的資料連成線，否則畫面很慢，點也會互相蓋住
 
 
 class Kind(enum.Enum):
@@ -101,7 +101,7 @@ def _given(variable: Variable, settings: TimeSettings) -> tuple[Variable, ...]:
 
 def _chart(old: Variable, new: Variable, moved: bool) -> Chart:
     """整理前後的曲線。時間重新由 0 開始時橫軸不同，因此只畫出結果。"""
-    marks = not moved and len(new.values) <= _MOST_MARKS
+    marks = not moved and len(new.values) <= MOST_MARKS
     traces = []
     for name, variable in (("結果", new),) if moved else (("原本", old), ("結果", new)):
         points = marks and variable is new

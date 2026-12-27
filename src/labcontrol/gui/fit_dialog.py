@@ -22,13 +22,12 @@ from PySide6.QtWidgets import (
 from labcontrol.analysis.expression_fitting import Start
 from labcontrol.analysis.fitting import MAX_DEGREE
 from labcontrol.analysis.workspace import Variable
-from labcontrol.apps.fit_tool import FitSettings, Kind, Pick, analyse, names_in, places, program
-from labcontrol.apps.workbench import Outcome, SettingsError
+from labcontrol.apps.fit_tool import FitSettings, Kind, analyse, names_in, program
+from labcontrol.apps.workbench import Outcome, Pick, SettingsError, picks, places
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.units import Temperature, UnitError, is_temperature
 from labcontrol.gui.analysis_dialog import AnalysisDialog, number, options, whole
 
-_MOST_ELEMENTS = 100  # 元素更多的矩陣不列在選單中，否則選單會太長
 _COEFFICIENT = "係數"  # 「用途」選單的第一項；其他項目是 Pick 或 None（時間）
 _TITLES = ("名稱", "用途", "起始值", "單位", "下限", "上限", "溫度的種類")
 _NAME, _ROLE, _VALUE, _UNIT, _LOW, _HIGH, _KIND = range(len(_TITLES))
@@ -49,9 +48,7 @@ class FitDialog(AnalysisDialog):
         chosen: Variable | None = None,
         parent: QWidget | None = None,
     ) -> None:
-        self._picks = [
-            Pick(v, place) for v in every if len(places(v)) <= _MOST_ELEMENTS for place in places(v)
-        ]
+        self._picks = picks(every)
         self._typed: dict[str, dict[int, str]] = {}  # 名稱暫時從算式消失時，保留填過的內容
         super().__init__("曲線擬合", every, chosen, parent)
         self.resize(1240, 700)
@@ -70,13 +67,18 @@ class FitDialog(AnalysisDialog):
         self.terms.itemChanged.connect(self._term_edited)
         self.confidence = QLineEdit()
         self.confidence.setPlaceholderText(f"{100 * default.confidence:g}")
+        self.reading = QComboBox()
+        self.reading.setToolTip("以擬合的結果把讀值換算成 y，並列出區間；讀值和 x 是同一種量")
+        self.reading.addItem("不換算", None)
+        self._add_picks(self.reading)
         form.addRow("算式的種類", self.kind)
         form.addRow("次數", self.degree)
         form.addRow("x", self.x)
         form.addRow("y =", self.expression)
         form.addRow(self.terms)
         form.addRow("信賴水準 (%)", self.confidence)
-        self._watch(self.kind, self.degree, self.x, self.expression, self.confidence)
+        form.addRow("換算讀值", self.reading)
+        self._watch(self.kind, self.degree, self.x, self.expression, self.confidence, self.reading)
 
     def _show_fields(self) -> None:
         polynomial = self.kind.currentData() is Kind.POLYNOMIAL
@@ -95,6 +97,9 @@ class FitDialog(AnalysisDialog):
 
     def _add_sources(self, box: QComboBox) -> None:
         box.addItem("時間", None)
+        self._add_picks(box)
+
+    def _add_picks(self, box: QComboBox) -> None:
         for pick in self._picks:
             box.addItem(visible(pick.value.name), pick)
 
@@ -269,7 +274,12 @@ class FitDialog(AnalysisDialog):
                 f"信賴水準「{self.confidence.text()}」不合規定",
                 fix="填入 0 與 100 之間的數，例如 95",
             )
-        common = {"kind": kind, "element": self.element.currentData(), "confidence": confidence}
+        common = {
+            "kind": kind,
+            "element": self.element.currentData(),
+            "confidence": confidence,
+            "reading": self.reading.currentData(),
+        }
         if kind is Kind.POLYNOMIAL:
             return FitSettings(**common, degree=self.degree.value(), x=self.x.currentData())
         text = self.expression.text()

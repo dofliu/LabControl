@@ -12,6 +12,9 @@ import numpy as np
 from labcontrol.analysis.workspace import Variable
 from labcontrol.core.errors import LabControlError
 
+MOST_MARKS = 2000  # 更多的資料連成線，否則畫面很慢，點也會互相蓋住
+_MOST_ELEMENTS = 100  # 元素更多的矩陣不列在選單中，否則選單會太長
+
 
 @dataclass(frozen=True, eq=False)
 class Trace:
@@ -119,6 +122,37 @@ def element(variable: Variable, index: tuple[int, ...]) -> Variable:
         return variable
     name = _element_name(variable, index)
     return replace(variable, name=name, values=variable.values[(slice(None), *index)])
+
+
+def places(variable: Variable) -> tuple[tuple[int, ...], ...]:
+    """每筆是一個數值的資料；沒有時間的向量整個是一組資料。"""
+    return ((),) if variable.time is None else elements(variable)
+
+
+@dataclass(frozen=True, eq=False)
+class Pick:
+    """選取的變數，以及其中的一個元素。"""
+
+    variable: Variable
+    index: tuple[int, ...] = ()
+
+    @property
+    def value(self) -> Variable:
+        return element(self.variable, self.index)
+
+
+def picks(every: Iterable[Variable]) -> list[Pick]:
+    """可以列在選單中的變數與元素。"""
+    return [
+        Pick(v, place) for v in every if len(places(v)) <= _MOST_ELEMENTS for place in places(v)
+    ]
+
+
+def reading_axis(variable: Variable) -> tuple[str, np.ndarray]:
+    """逐筆畫出時的橫軸：時間，沒有時間時是由 1 開始的第幾筆。"""
+    if variable.time is not None:
+        return "時間 (s)", variable.time
+    return "第幾筆", np.arange(1.0, len(variable.values) + 1)
 
 
 def _element_name(variable: Variable, index: tuple[int, ...]) -> str:

@@ -11,26 +11,36 @@ from dataclasses import dataclass, fields, replace
 import numpy as np
 
 from labcontrol.analysis.expression_fitting import Start, fit_expression
-from labcontrol.analysis.fitting import Fit, FitError, aligned, fit_polynomial
+from labcontrol.analysis.fitting import Fit, FitError, Prediction, aligned, fit_polynomial
 from labcontrol.analysis.workspace import Variable
 from labcontrol.apps.workbench import (
+    MOST_MARKS,
     Chart,
     Outcome,
+    Pick,
     Script,
     SettingsError,
     Trace,
     element,
-    elements,
     labelled,
     named,
     number,
+    reading_axis,
 )
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.expression import Expression, normalize
 
 _GRID = 401  # 資料點之間另外計算的點數，稀疏的資料才會畫成平滑的曲線
-_MOST_MARKS = 2000  # 更多的資料連成線，否則畫面很慢，點也會互相蓋住
 _RESULTS = {"fitted": "擬合", "residual": "殘差"}
+# 由讀值換算的結果，名稱以讀值開頭；單一讀值的區間另外包含量測的誤差。
+_CONVERTED = {
+    "value": "換算",
+    "low": "曲線下限",
+    "high": "曲線上限",
+    "new_low": "單一讀值下限",
+    "new_high": "單一讀值上限",
+}
+_MOST_ROWS = 20  # 表格列出的換算結果；全部的結果在變數中
 
 
 class Kind(enum.Enum):
@@ -39,22 +49,11 @@ class Kind(enum.Enum):
 
 
 @dataclass(frozen=True, eq=False)
-class Pick:
-    """選取的變數，以及其中的一個元素。"""
-
-    variable: Variable
-    index: tuple[int, ...] = ()
-
-    @property
-    def value(self) -> Variable:
-        return element(self.variable, self.index)
-
-
-@dataclass(frozen=True, eq=False)
 class FitSettings:
     """``element`` 是 y 的元素；``x`` 與 ``variables`` 中的 None 表示 y 的時間。
 
     ``variables`` 是算式中的名稱與對應的資料，``starts`` 是各係數的起始值；多項式不使用這些設定。
+    ``reading`` 是以擬合的結果換算的讀值，和 x 是同一種量；None 表示不換算。
     """
 
     kind: Kind = Kind.POLYNOMIAL
@@ -65,11 +64,7 @@ class FitSettings:
     expression: str = ""
     variables: tuple[tuple[str, Pick | None], ...] = ()
     starts: tuple[tuple[str, Start], ...] = ()
-
-
-def places(variable: Variable) -> tuple[tuple[int, ...], ...]:
-    """可以用於擬合的元素；沒有時間的向量整個是一組資料。"""
-    return ((),) if variable.time is None else elements(variable)
+    reading: Pick | None = None
 
 
 def names_in(expression: str) -> tuple[str, ...]:
@@ -81,7 +76,7 @@ def names_in(expression: str) -> tuple[str, ...]:
 
 def analyse(variable: Variable, settings: FitSettings) -> Outcome:
     y = element(variable, settings.element)
-    _check_result_names(settings)
+    _check(y, settings)
     if settings.kind is Kind.POLYNOMIAL:
         x = None if settings.x is None else settings.x.value
         fit = fit_polynomial(x, y, settings.degree, confidence=settings.confidence)
@@ -96,20 +91,49 @@ def analyse(variable: Variable, settings: FitSettings) -> Outcome:
         except FitError as error:
             return _without_answer(y, terms, settings, error)
     level = f"{100 * settings.confidence:.6g}%"
+    variables = _collected(y, fit, settings, level)
+    charts = [_comparison(y, terms, fit, level), _residuals(y, terms, fit)]
+    rows, notes = _rows(y, fit), fit.notes
+    if settings.reading is not None:
+        reading = settings.reading.value
+        done = fit.predict(reading)
+        variables += _converted(reading, done, fit, _note(y, settings), level)
+        charts.append(_conversion(reading, done, fit, labelled(y.name, y.unit), level))
+        rows = _converted_rows(reading, done) + rows  # 不必捲動就看得到
+        notes += done.notes
+        if len(reading.values) > _MOST_ROWS:
+            notes += (
+                f"表格只列出前 {_MOST_ROWS} 筆換算的結果，"
+                f"加入工作區的變數包含全部 {len(reading.values)} 筆",
+            )
     return Outcome(
-        _collected(y, fit, settings, level),
-        (_comparison(y, terms, fit, level), _residuals(y, terms, fit)),
+        variables,
+        tuple(charts),
         ("項目", "數值", "單位", "標準誤差", f"{level} 下限", f"{level} 上限"),
-        _rows(y, fit),
-        fit.notes,
+        rows,
+        notes,
     )
 
 
-def _check_result_names(settings: FitSettings) -> None:
+def _check(y: Variable, settings: FitSettings) -> None:
     for name, _ in settings.starts:
         if name in _RESULTS.values():
             raise SettingsError(
                 f"係數的名稱「{name}」和加入工作區的結果重複", fix="係數改用其他名稱"
+            )
+    if settings.reading is None:
+        return
+    if settings.kind is Kind.EXPRESSION and len(settings.variables) != 1:
+        raise SettingsError(
+            f"算式有 {len(settings.variables)} 個變數，不能只由一個讀值換算",
+            fix="換算讀值選擇「不換算」，或在主控台以 predict 依序提供各變數",
+        )
+    converted = {f"{settings.reading.value.name}_{name}" for name in _CONVERTED.values()}
+    for name, _ in settings.starts:
+        if f"{y.name}_{name}" in converted:
+            raise SettingsError(
+                f"係數「{name}」和換算的結果都會命名為「{y.name}_{name}」",
+                fix="係數改用其他名稱",
             )
 
 
@@ -130,9 +154,7 @@ def _axis(y: Variable, terms: Sequence[Variable | None]) -> _Axis:
     if len(given) == 1:
         term = given[0]
         return _Axis(labelled(term.name, term.unit), term.values, term)
-    if y.time is not None:
-        return _Axis("時間 (s)", y.time, None)
-    return _Axis("第幾筆", np.arange(1.0, len(y.values) + 1), None)
+    return _Axis(*reading_axis(y), None)
 
 
 def _dense(axis: _Axis) -> np.ndarray:
@@ -143,7 +165,7 @@ def _dense(axis: _Axis) -> np.ndarray:
 
 def _points(name: str, axis: _Axis, values: np.ndarray) -> Trace:
     order = np.argsort(axis.values, kind="stable")
-    marks = len(values) <= _MOST_MARKS
+    marks = len(values) <= MOST_MARKS
     return Trace(name, axis.values[order], values[order], marks=marks)
 
 
@@ -181,6 +203,25 @@ def _residuals(y: Variable, terms: Sequence[Variable | None], fit: Fit) -> Chart
         labelled("資料 − 擬合", residual.unit),
         title="殘差",
     )
+
+
+def _conversion(reading: Variable, done: Prediction, fit: Fit, y_label: str, level: str) -> Chart:
+    """各讀值換算的結果與區間。沒有時間的讀值彼此沒有先後，因此只畫點。"""
+    label, at = reading_axis(reading)
+    marks = len(at) == 1 or (reading.time is None and len(at) <= MOST_MARKS)
+
+    def trace(name: str, variable: Variable, joined: bool = False, layer: int = 0) -> Trace:
+        return Trace(name, at, variable.values, marks=marks, joined=joined, layer=layer)
+
+    traces = [trace("換算", done.value, layer=1)]
+    if fit.freedom:
+        traces += [
+            trace(f"曲線的 {level} 區間", done.low),
+            trace("", done.high, joined=True),
+            trace(f"單一讀值的 {level} 區間", done.new_low),
+            trace("", done.new_high, joined=True),
+        ]
+    return Chart(tuple(traces), label, y_label, title="換算的結果")
 
 
 def _without_answer(
@@ -245,6 +286,35 @@ def _collected(y: Variable, fit: Fit, settings: FitSettings, level: str) -> tupl
     return tuple(results)
 
 
+def _converted_rows(reading: Variable, done: Prediction) -> tuple[tuple[str, ...], ...]:
+    """單一讀值的區間；沒有誤差的估計時是「—」。"""
+    unit = labelled("", reading.unit)
+    columns = (reading.values, done.value.values, done.new_low.values, done.new_high.values)
+    return tuple(
+        (f"讀值 {number(at)}{unit}", number(value), done.value.unit or "", "", number(a), number(b))
+        for at, value, a, b in zip(*(c[:_MOST_ROWS] for c in columns), strict=True)
+    )
+
+
+def _converted(
+    reading: Variable, done: Prediction, fit: Fit, note: str, level: str
+) -> tuple[Variable, ...]:
+    note = f"由「{reading.name}」換算，{note}"
+    return tuple(
+        named(
+            getattr(done, field),
+            f"{reading.name}_{name}",
+            note if field == "value" else f"{note}，{level} 區間",
+        )
+        for field, name in _converted_fields(fit.freedom)
+    )
+
+
+def _converted_fields(freedom: int) -> tuple[tuple[str, str], ...]:
+    """沒有自由度時不能估計誤差，因此只有換算的結果。"""
+    return tuple(_CONVERTED.items()) if freedom else (("value", _CONVERTED["value"]),)
+
+
 def _note(y: Variable, settings: FitSettings) -> str:
     """寫在變數的說明，之後才知道是如何算出來的。"""
 
@@ -273,9 +343,17 @@ def program(variable: Variable, settings: FitSettings) -> str:
         picks = [pick for _, pick in settings.variables]
         coefficients = [name for name, _ in settings.starts]
     names = {name: f"{base}_{name}" for name in (*_RESULTS.values(), *coefficients)}
-    script = Script(variable, names.values(), [p.variable for p in picks if p is not None])
+    converted = {}
+    if settings.reading is not None:
+        freedom = len(variable.values) - len(coefficients)
+        start = settings.reading.value.name
+        converted = {field: f"{start}_{name}" for field, name in _converted_fields(freedom)}
+    others = [p.variable for p in (*picks, settings.reading) if p is not None]
+    script = Script(variable, [*names.values(), *converted.values()], others)
     y = script.element(settings.element)
     given = ["None" if p is None else script.element(p.index, p.variable) for p in picks]
+    if settings.reading is not None:
+        reading = script.element(settings.reading.index, settings.reading.variable)
     fit = script.temporary("fit")
     level = {"confidence": settings.confidence}
     if polynomial:
@@ -302,6 +380,13 @@ def program(variable: Variable, settings: FitSettings) -> str:
     script.add(f'    print({name}, {c}.value.values, {c}.value.unit, "區間", {c}.low, {c}.high)')
     script.add(f'print("殘差的標準差", {fit}.residual_std, "R²", {fit}.r_squared)')
     script.add(f'print(*{fit}.notes, sep="\\n")')
+    if settings.reading is not None:
+        done = script.temporary("converted")
+        script.add(f"{done} = {fit}.predict({reading})")
+        for field, name in converted.items():
+            script.add(f"{name} = {done}.{field}")
+        script.add(f"print({done}.value.values, {done}.value.unit)")
+        script.add(f'print(*{done}.notes, sep="\\n")')
     return script.text()
 
 
