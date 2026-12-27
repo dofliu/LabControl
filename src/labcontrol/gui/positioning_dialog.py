@@ -108,7 +108,7 @@ class PositioningDialog(AnalysisDialog):
         self.uncertainty.setCurrentIndex(0 if found is None else found + 1)
         self.uncertainty.blockSignals(False)
         timed = source.time is not None
-        self.noise.setPlaceholderText("由停止時的起伏估計" if timed else "")
+        self.noise.setPlaceholderText("由沒有移動時的偏差與起伏估計" if timed else "")
         self._list_commands()
         super()._source_changed()
 

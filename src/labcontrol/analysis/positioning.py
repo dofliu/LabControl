@@ -30,6 +30,8 @@ _CLEAR = 8.0  # 移動的距離至少是停止時起伏（標準差）的幾倍
 _STILL = 0.05  # 停止期間的改變超過移動距離的這個比例時，視為還沒有停止
 _BENT = 0.1  # 中段的速度改變超過這個比例時提醒
 _RESOLVED = 3.5  # 兩次讀值的差超過讀值誤差的幾倍時，視為有移動；命令很多時也不會誤判
+_LEAST_STILL = 5  # 至少有幾次沒有移動，才由它們估計讀值的誤差
+_ONE_WAY = 0.8  # 改變的平均達到方均根的這個比例時，都朝同一個方向，是移動而不是誤差
 
 
 class PositioningError(LabControlError):
@@ -113,11 +115,12 @@ class DeadBand:
 
 @dataclass(frozen=True, eq=False)
 class Rests:
-    """各個命令之後停止的位置。``noise`` 是每個位置隨機的誤差（95%）。"""
+    """各個命令之後停止的位置。``noise`` 是每個位置隨機的誤差（95%），``notes`` 說明它的依據。"""
 
     commands: Variable
     positions: Variable
     noise: float
+    notes: tuple[str, ...]
 
 
 # --- 命令的時刻 ---
@@ -364,6 +367,9 @@ def resting_positions(position: Variable, command: Variable) -> Rests:
 
     ``command`` 是命令的時間序列，使用相同的時間起點。取每次命令期間最後 20% 的平均，
     第一個位置是命令第一次改變之前的位置。
+
+    讀值的誤差取停止期間的起伏與各次停止之間的偏差較大的一個。後者由沒有移動的命令估計，
+    分不出哪些命令沒有移動時，在 ``notes`` 說明。
     """
     time, values, _ = _position(position, None)
     at, late = command_times(command)
@@ -383,11 +389,63 @@ def resting_positions(position: Variable, command: Variable) -> Rests:
         counts.append(np.count_nonzero(rest) - 1)
     # 相鄰影格的誤差不一定互相獨立，因此不因筆數多而縮小。
     noise = 2 * math.sqrt(float(np.average(variances, weights=counts)))
+    between, notes = _between_rests(given[changed], np.array(means)), []
+    if between is None:
+        if not _always_moves(given[changed], np.array(means)):
+            notes.append(
+                "分不出哪些命令沒有造成移動，讀值的誤差只包含停止期間的起伏，可能太小；"
+                "在同一個位置重複讀取數次，自行填入誤差"
+            )
+    elif between > noise:
+        notes.append(
+            f"沒有移動時，各次停止的位置相差比停止期間的起伏（{noise:.2g}）大，"
+            f"因此讀值的誤差使用 {between:.2g}"
+        )
+        noise = between
     return Rests(
         Variable(command.name, given[changed], command.unit),
         Variable(position.name, means, position.unit),
         noise,
+        tuple(notes),
     )
+
+
+def _between_rests(u: np.ndarray, y: np.ndarray) -> float | None:
+    """由沒有造成移動的命令，估計各次停止的讀值誤差（95%）；分不出來時是 None。
+
+    沒有移動時的改變只有讀值的誤差，和移動之間有明顯的空隙。依改變的大小排列，
+    逐一假設最小的幾次沒有移動，選擇空隙最明顯的一種。
+    """
+    change = np.diff(y)
+    size = np.abs(change)
+    along = change * np.sign(np.diff(u))
+    order = np.argsort(size, kind="stable")
+    best, noise = 0.0, None
+    for count in range(_LEAST_STILL, len(order)):
+        still = np.zeros(len(order), dtype=bool)
+        still[order[:count]] = True
+        # 兩次移動之間的讀值都在同一個位置，自由度的總和剛好是沒有移動的次數。
+        place = np.r_[0, np.cumsum(~still)]
+        mean = np.bincount(place, y) / np.bincount(place)
+        spread = math.sqrt(float(np.sum((y - mean[place]) ** 2)) / count)
+        found = float(student.ppf((1 + _LEVEL) / 2, count)) * spread
+        following = float(size[order[count]])
+        if following <= _RESOLVED * found:
+            continue
+        rms = math.sqrt(float(np.mean(along[still] ** 2)))
+        if rms > 0 and abs(float(along[still].mean())) > _ONE_WAY * rms:
+            continue
+        clear = following / found if found > 0 else math.inf
+        if clear > best:
+            best, noise = clear, found
+    return noise
+
+
+def _always_moves(u: np.ndarray, y: np.ndarray) -> bool:
+    """每次命令都造成大小相近、方向一致的移動，因此讀值的誤差不影響有沒有移動的判斷。"""
+    ratio = np.diff(y) / np.diff(u)
+    middle = float(np.median(ratio))
+    return middle != 0 and bool((ratio / middle > 0.5).all())
 
 
 def measure_dead_band(commands: Variable, positions: Variable, noise: float) -> DeadBand:

@@ -50,7 +50,7 @@ class PositioningSettings:
 
     ``command`` 是命令或指示燈；估計速度與延遲時可以沒有，改用 ``times`` 與 ``late``（s）。
     ``uncertainty`` 只用於速度與延遲。``noise`` 只用於死區，單位和位置相同；None 表示由停止時的
-    起伏估計，位置沒有時間時必須填入。
+    起伏與沒有移動時的偏差估計，位置沒有時間時必須填入。
     """
 
     kind: Kind = Kind.MOTION
@@ -164,12 +164,15 @@ def _motion(source: Variable, settings: PositioningSettings) -> Outcome:
 
 def _dead_band(source: Variable, settings: PositioningSettings) -> Outcome:
     command = _needed(settings, source).value
+    basis: tuple[str, ...] = ()
     if source.time is None:
         commands, positions, noise = command, source, settings.noise
     else:
         rests = resting_positions(source, command)
         commands, positions = rests.commands, rests.positions
-        noise = rests.noise if settings.noise is None else settings.noise
+        noise = settings.noise
+        if noise is None:
+            noise, basis = rests.noise, rests.notes
     assert noise is not None
     found = measure_dead_band(commands, positions, noise)
     unit = commands.unit or ""
@@ -193,7 +196,7 @@ def _dead_band(source: Variable, settings: PositioningSettings) -> Outcome:
         (_gap_chart(commands, found), _rest_chart(commands, positions)),
         _TITLES,
         tuple(rows),
-        found.notes,
+        (*basis, *found.notes),
     )
 
 
@@ -326,21 +329,22 @@ def program(position: Variable, settings: PositioningSettings) -> str:
         arguments = [place, times, f"command_error={late}"]
         if limits is not None:
             arguments.append(f"uncertainty={script.element(limits.index, limits.variable)}")
-        call = script.call(measure_motion, *arguments)
+        call, basis = script.call(measure_motion, *arguments), ""
     else:
         assert given is not None
         commands, positions, noise = given, place, script.literal(settings.noise)
+        basis = ""
         if source.time is not None:
             rests = script.temporary("rests")
             script.add(f"{rests} = {script.call(resting_positions, place, given)}")
             commands, positions = f"{rests}.commands", f"{rests}.positions"
             if settings.noise is None:
-                noise = f"{rests}.noise"
+                noise, basis = f"{rests}.noise", f"*{rests}.notes, "
         call = script.call(measure_dead_band, commands, positions, noise)
     result = script.temporary("result")
     script.add(f"{result} = {call}")
     for name, attribute in results.items():
         script.add(f'{name} = {result}.{attribute}.variable("{name}")')
         script.add(f'{name}{ERROR_SUFFIX} = {result}.{attribute}.margin("{name}{ERROR_SUFFIX}")')
-    script.add(f'print(*{result}.notes, sep="\\n")')
+    script.add(f'print({basis}*{result}.notes, sep="\\n")')
     return script.text()

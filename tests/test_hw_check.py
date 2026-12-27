@@ -1159,10 +1159,11 @@ def test_r3_steps_recover_the_dead_band(r3, tmp_path, band, most):
     angle += rng.normal(0, 0.01, len(angle))
     rests = resting_positions(Variable("角度", angle, "deg", time_), given["脈寬"])
     assert rests.commands.values.tolist() == pulses
-    assert rests.noise < 0.03
-    # 因此程序要求使用者自行填入讀值的誤差，由沒有移動的相鄰位置得到。
-    found = measure_dead_band(rests.commands, rests.positions, 0.1)
-    assert abs(found.band.value - band) < found.band.error < most
+    # 由沒有移動的命令得到每次停止之間的偏差，因此程序不要求使用者自行填入。
+    assert rests.noise == pytest.approx(0.07, rel=0.35) and "沒有移動時" in rests.notes[0]
+    for noise in (rests.noise, 0.1):
+        found = measure_dead_band(rests.commands, rests.positions, noise)
+        assert abs(found.band.value - band) < found.band.error < most
     assert found.slope.value == pytest.approx(180 / 1900, rel=0.03)
 
 

@@ -327,6 +327,26 @@ def test_program_for_a_time_series_dead_band(noise):
     assert used == pytest.approx(0.001 if noise is None else noise, rel=0.1)
 
 
+def test_scatter_between_stops_without_a_typed_error(qtbot, opened, capsys):
+    """留白時由沒有移動的命令得到誤差並說明；填入後使用填入的值，不再說明。"""
+    time = np.arange(len(STEPS) * 20) / 200
+    at = np.arange(len(time)) // 20
+    shifts = 0.0005 * np.random.default_rng(4).normal(size=len(STEPS))
+    angle = Variable("角度", (PLACES + shifts)[at], "rad", time)
+    dialog = opened(angle, Variable("脈寬", STEPS[at], "s", time).to("us"))
+    choose(qtbot, dialog.kind, Kind.DEAD_BAND.value)
+    settled(qtbot, dialog)
+    assert dialog.noise.text() == "" and "沒有移動時的偏差" in dialog.noise.placeholderText()
+    assert close_to(row(dialog, "死區"), 10, 4)
+    (used,) = [r for r in rows(dialog) if r[0] == "位置讀值的誤差"]
+    assert float(used[1]) == pytest.approx(0.001, rel=0.35)
+    assert "沒有移動時，各次停止的位置" in dialog.message.text()
+    exec(dialog.code.toPlainText(), {"角度": angle, "脈寬": dialog.command.currentData().variable})
+    assert "沒有移動時，各次停止的位置" in capsys.readouterr().out
+    write(qtbot, dialog, dialog.noise, "0.002")
+    assert "沒有移動時，各次停止的位置" not in dialog.message.text()
+
+
 def test_motion_chart_and_rows():
     done = analyse(ANGLE, PositioningSettings(command=Pick(LAMP), uncertainty=Pick(LIMIT)))
     measured, line, commands = done.charts[0].traces

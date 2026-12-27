@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy import ndimage
 
 from labcontrol.analysis.positioning import (
     Change,
@@ -413,6 +414,129 @@ def test_rests_need_time_to_settle():
     pulse = Variable("脈寬", np.where(time > 0.45, 2.0, 1.0), "ms", time)
     with pytest.raises(PositioningError, match="不到 3 筆"):
         resting_positions(seen(time, time), pulse)
+
+
+def stops(commands, places, spread, seed, inside=0.001):
+    """每個命令停留 20 筆的時間序列：每次停止各有固定的偏差，停止期間另有較小的起伏。"""
+    random = np.random.default_rng(seed)
+    time = np.arange(20 * len(commands)) / 20
+    at = np.arange(len(time)) // 20
+    shifted = places + spread * random.normal(size=len(places))
+    values = shifted[at] + inside * random.normal(size=len(time))
+    return seen(values, time, unit="deg"), Variable("脈寬", commands[at], "us", time)
+
+
+UNDECIDED = "分不出哪些命令"
+
+
+@pytest.mark.parametrize("slope", [0.09, -0.09])
+@pytest.mark.parametrize("band, most", [(5, 6), (10, 4), (18, 4)])
+def test_scatter_between_stops_is_found(band, most, slope):
+    """停止期間的起伏只有 0.001，每次停止的偏差是 0.03 度；估計值應接近兩倍的標準差。"""
+    found = []
+    for seed in range(40):
+        commands, places = staircase(band, 4, slope, seed / 20 - 1)
+        rests = resting_positions(*stops(commands, places, 0.03, seed))
+        assert len(rests.notes) == 1 and "沒有移動時" in rests.notes[0]
+        result = measure_dead_band(rests.commands, rests.positions, rests.noise)
+        assert abs(result.band.value - band) <= result.band.error < most
+        found.append(rests.noise)
+    assert np.median(found) == pytest.approx(0.06, rel=0.1)
+    assert 0.6 * 0.06 < min(found) and max(found) < 1.6 * 0.06
+
+
+def test_scatter_by_hand():
+    """兩次移動之間的讀值在同一個位置，因此由各段對自己平均的偏差計算。"""
+    places = np.array([0, 0.1, 0, 5, 5.1, 5, 10, 10.1, 10, 5, 5.1, 5, 0, 0.1, 0])
+    commands = np.r_[0:8, 6:-1:-1] * 1.0
+    rests = resting_positions(*stops(commands, places, 0, 0, inside=0))
+    # 五段各是 0、0.1、0：平方和各 0.02／3，自由度共 10；t 分布 97.5% 是 2.228139。
+    assert rests.noise == pytest.approx(2.228139 * np.sqrt(5 * 0.02 / 3 / 10), rel=1e-6)
+
+
+def test_the_clearest_gap_is_used():
+    """偏差有大有小時，小的偏差之間也有空隙；移動之前的空隙最明顯，因此全部的偏差都要計入。"""
+    small, large = np.array([0, 0.001, 0]), np.array([0, 0.012, 0])
+    places = np.concatenate([small, 5 + small, 10 + small, 15 + large, 10 + large, 5 + large])
+    commands = np.r_[0:10, 8:-1:-1][:18] * 1.0
+    rests = resting_positions(*stops(commands, places, 0, 0, inside=0))
+    squares = 3 * (0.001**2 + 0.012**2) * 2 / 3
+    assert rests.noise == pytest.approx(2.178813 * np.sqrt(squares / 12), rel=1e-6)
+
+
+def test_a_few_still_commands_are_not_enough():
+    """只有兩次沒有移動，即使空隙很明顯也不由它們決定誤差。"""
+    commands, places = staircase(1, 4, 0.09, 0.0, count=12)
+    places[1], places[13] = places[0] + 0.004, places[12] + 0.004  # 一次順著命令，一次相反
+    rests = resting_positions(*stops(commands, places, 0, 2, inside=0.0001))
+    assert UNDECIDED in rests.notes[0] and rests.noise < 0.001
+
+
+@pytest.mark.parametrize("spread", [0.0, 0.03])
+def test_every_command_moves(spread):
+    """死區小於命令的間隔：移動不可被當成讀值的誤差。"""
+    for seed in range(40):
+        commands, places = staircase(1, 4, 0.09, 0.0)
+        rests = resting_positions(*stops(commands, places, spread, seed))
+        assert rests.noise < 0.003 and rests.notes == ()
+        result = measure_dead_band(rests.commands, rests.positions, rests.noise)
+        assert result.moved[1:].all() and any("更小的間隔" in n for n in result.notes)
+        assert abs(result.band.value - 1) <= result.band.error
+
+
+def test_uneven_commands_that_all_move():
+    """小的移動和大的移動之間也有空隙，但都朝命令的方向，因此不是讀值的誤差。"""
+    steps = np.tile([1.0, 1.0, 40.0], 6)
+    commands = np.r_[0, np.cumsum(np.r_[steps, -steps[::-1]])]
+    rests = resting_positions(*stops(commands, 0.09 * commands, 0.004, 3))
+    assert rests.noise < 0.003
+
+
+@pytest.mark.parametrize("band, spread", [(1, 0.2), (10, 0.3), (1000, 0.03)])
+def test_undecided_scatter_is_explained(band, spread):
+    """偏差和移動一樣大，或完全沒有移動時，不猜測誤差。"""
+    commands, places = staircase(band, 4, 0.09, 0.0)
+    measured, pulse = stops(commands, places, spread, 1)
+    rests = resting_positions(measured, pulse)
+    assert UNDECIDED in rests.notes[0] and rests.noise < 0.003
+
+
+def test_stopping_at_the_edge_of_the_band():
+    """停在死區邊緣的機構移動可以很小：標示的範圍仍包含真正的值，誤差不會大到一次命令的移動。"""
+    for seed in range(60):
+        commands, places = staircase(10, 4, 0.09, seed / 30 - 1, edge=True)
+        rests = resting_positions(*stops(commands, places, 0.02, seed))
+        assert rests.noise < 0.09 * 4 / 2
+        result = measure_dead_band(rests.commands, rests.positions, rests.noise)
+        assert abs(result.band.value - 10) <= result.band.error
+
+
+@pytest.mark.parametrize("band, most", [(10, 4), (2, 6)])
+def test_dead_band_from_a_compressed_video(tmp_path, band, most):
+    """由影片檔走完：不填讀值的誤差。影片是程式畫出的，不是實際拍攝。"""
+    pytest.importorskip("av")
+    from test_tracking import PIVOT, draw, marker_at, on_arm, pixels
+    from test_video import even, record
+
+    from labcontrol.analysis.tracking import track
+    from labcontrol.analysis.video import open_video
+
+    commands, places = staircase(band, 4, np.radians(0.0947), 0.0, count=12)
+    random, images = np.random.default_rng(0), []
+    for place in places:
+        image = ndimage.gaussian_filter(draw(on_arm(place)), (0.8, 0.8, 0))
+        images += [pixels(image + random.normal(0, 8, image.shape)) for _ in range(20)]
+    video = open_video(record(tmp_path / "死區.mp4", even(len(images)), images=images))
+    time = video.times_at(30)
+    marker = marker_at(video.frame(0).image, on_arm(places[0]))
+    angle = track(video.frames(), marker).angle(time, PIVOT, pivot_error=0).value.to("deg")
+    pulse = Variable("脈寬", commands[np.arange(len(time)) // 20], "us", angle.time)
+    rests = resting_positions(angle, pulse)
+    result = measure_dead_band(rests.commands, rests.positions, rests.noise)
+    assert abs(result.band.value - band) <= result.band.error < most
+    assert result.slope.value == pytest.approx(0.0947, rel=0.05)
+    assert result.moved[1:].all() == (band == 2)
+    assert not any(UNDECIDED in note for note in rests.notes)
 
 
 def test_examples_in_the_guide(capsys):
