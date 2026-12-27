@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
 _FILTER = f"LabControl 工作區檔 (*{FORMAT.suffix});;所有檔案 (*)"
 _DATA_FILTER = "文字資料檔 (*.csv *.tsv *.txt *.dat);;所有檔案 (*)"
+_VIDEO_FILTER = "影片 (*.mp4 *.mov *.m4v *.mkv *.webm *.avi *.ts);;所有檔案 (*)"
 _LARGE = 20_000_000  # 位元組；匯入更大的檔案前先詢問
 # 匯入需要的記憶體約為檔案大小的幾倍，以及每 100 MB 最長的停頓秒數；量測結果見 docs/ARCHITECTURE.md。
 _MEMORY, _PAUSE = 14, 1.1
@@ -85,7 +86,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         place: Callable[[str, dict[str, Any]], str] | None = None,
     ) -> None:
         super().__init__()
-        self.resize(1100, 680)
+        self.resize(1180, 680)
         self.workspace = Workspace()
         self._result = result
         self._place = place
@@ -95,6 +96,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._equations: OdeEntries | None = None  # 上次填寫的方程式與數值
         self._optimization: OptimizeEntries | None = None  # 上次填寫的目標與條件
         self._data_folder = ""  # 上次匯入的資料夾
+        self._video_folder = ""  # 上次開啟影片的資料夾
         self._past: list[tuple[Variable, ...]] = []
         self._future: list[tuple[Variable, ...]] = []
         self._build_actions()
@@ -141,6 +143,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             "Ctrl+I",
             self.choose_data,
             "把 CSV 等文字檔的內容加入工作區",
+        )
+        self.video_action = action(
+            "影片量測…",
+            "影片量測",
+            "Ctrl+P",
+            self.choose_video,
+            "由影片中的顏色標記量測角度或位置，例如伺服馬達、單擺與滑車",
         )
         self.enter_action = action(
             "輸入數值…",
@@ -223,7 +232,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
         self.menuBar().addMenu("資料").addActions(
-            [self.result_action, self.import_action, self.enter_action]
+            [self.result_action, self.import_action, self.video_action, self.enter_action]
         )
         analyses = [
             self.time_action,
@@ -242,7 +251,9 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.toggleViewAction().setEnabled(False)
         bar.addActions([self.new_action, self.open_action, self.save_action])
         bar.addSeparator()
-        bar.addActions([self.result_action, self.import_action, self.enter_action])
+        bar.addActions(
+            [self.result_action, self.import_action, self.video_action, self.enter_action]
+        )
         bar.addSeparator()
         bar.addActions(analyses)
         bar.addSeparator()
@@ -284,8 +295,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.table.addActions([self.edit_action, self.remove_action])
         self.empty = QLabel(
             "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，"
-            "按「匯入資料」讀取 CSV 等文字檔，按「輸入數值」直接輸入，"
-            "按「微分方程式」由方程式計算，或按「開啟」選擇工作區檔。"
+            "按「匯入資料」讀取 CSV 等文字檔，按「影片量測」由影片量測角度，"
+            "按「輸入數值」直接輸入，按「微分方程式」由方程式計算，或按「開啟」選擇工作區檔。"
         )
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -423,6 +434,19 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         if not self._may_read(path):
             return False
         return self._add_from(ImportDialog(path, self))
+
+    def choose_video(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "影片量測", self._video_folder, _VIDEO_FILTER)
+        if path:
+            self.measure_video(path)
+
+    def measure_video(self, path: str | os.PathLike[str]) -> bool:
+        """開啟影片量測；回傳是否加入了變數。"""
+        from labcontrol.gui.video_dialog import VideoDialog  # 會載入 scipy.ndimage
+
+        path = Path(path)
+        self._video_folder = str(path.parent)
+        return self._add_from(VideoDialog(path, self))
 
     def enter_values(self) -> bool:
         """開啟輸入數值的對話框；回傳是否加入了變數。"""

@@ -199,14 +199,17 @@ class Track:
             self._measurement(names[1], (oy - self.y) * size, error, unit, time, self.notes),
         )
 
+    def steady_light(self) -> np.ndarray:
+        """指示燈的亮度，已依畫面其他部分修正：自動曝光與室內的燈光會使整個畫面一起改變。"""
+        if self.light is None or self.surroundings is None:
+            raise TrackError("沒有指定指示燈的範圍", fix="追蹤時以 light 指定指示燈的範圍")
+        around = np.maximum(self.surroundings, _DARK)
+        return self.light / around * float(np.median(around))
+
     def light_changes(self, times: np.ndarray) -> tuple[LightChange, ...]:
         """指示燈每次亮起與熄滅的時刻；分不出亮與暗，或整個畫面一起變亮時丟出錯誤。"""
         time = self._time(times)
-        if self.light is None or self.surroundings is None:
-            raise TrackError("沒有指定指示燈的範圍", fix="追蹤時以 light 指定指示燈的範圍")
-        # 自動曝光與室內的燈光使整個畫面一起改變，因此以其他部分的亮度修正
-        around = np.maximum(self.surroundings, _DARK)
-        level = self.light / around * float(np.median(around))
+        level = self.steady_light()
         limit = (float(level.min()) + float(level.max())) / 2
         for _ in range(3):  # 由最大與最小開始，再改用兩群各自的中位數
             lit = level > limit
@@ -226,6 +229,14 @@ class Track:
             "指示燈的範圍中，分不出亮與暗",
             fix="讓範圍只包含指示燈，並確認影片中有燈亮與燈暗的部分；太亮時降低曝光",
         )
+
+    def light_on(self, times: np.ndarray, name: str = "指示燈") -> Variable:
+        """每一格的指示燈是否亮著，布林的時間序列；分不出亮與暗時丟出錯誤。"""
+        changes = self.light_changes(times)
+        lit = np.full(len(self), not changes[0].on)
+        for change in changes:
+            lit[self.index >= change.index] = change.on
+        return Variable(name, lit, None, self._time(times), note="由影片量測")
 
     def _position_error(self) -> np.ndarray:
         return 2 * np.hypot(self.noise, _FLOOR) + self.bias
@@ -417,7 +428,8 @@ def _refined(
     if np.count_nonzero(around) < 20:
         return "標記的周圍都是相近的顏色"
     own = tuple((pixels - (top, left)).T)
-    full = float(np.percentile(vivid[own], 75))
+    # NumPy 2.1 對 float32 的結果在主執行緒與其他執行緒不同，因此使用 float64
+    full = float(np.percentile(vivid[own].astype(np.float64), 75))
     background = _background(vivid, around, margin / 2)
     contrast = full - background
     if np.median(contrast[own]) < _LEVEL * full:

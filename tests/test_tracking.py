@@ -2,6 +2,7 @@
 
 import math
 import re
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -330,6 +331,19 @@ def test_bad_settings(marker, call, reason):
         call(result)
 
 
+def test_result_is_the_same_in_another_thread(marker):
+    # 介面在背景執行緒追蹤，顯示的程式則在主執行緒執行
+    rng = np.random.default_rng(5)
+    clean = swing(np.linspace(0, 1, 12))
+    images = frames([image + rng.normal(0, 4, image.shape) for image in clean])
+    here, there = track(images, marker), []
+    worker = threading.Thread(target=lambda: there.append(track(images, marker)))
+    worker.start()
+    worker.join()
+    for name in ("x", "y", "noise", "bias"):
+        assert np.array_equal(getattr(here, name), getattr(there[0], name))
+
+
 def test_nothing_to_measure(marker):
     with pytest.raises(TrackError, match="沒有任何影格"):
         track([], marker)
@@ -378,6 +392,15 @@ def test_every_change_of_the_light(marker):
     changes = track(lit_frames(shares), marker, light=LAMP).light_changes(np.arange(11.0))
     assert [(c.on, c.index) for c in changes] == [(True, 2), (False, 5), (True, 7), (False, 8)]
     assert (changes[1].earliest, changes[1].latest) == (4, 5)
+
+
+@pytest.mark.parametrize("shares", [[0, 0, 1, 1, 0, 1], [1, 1, 1, 0, 0, 1, 0, 0]])
+def test_light_state_of_every_frame(marker, shares):
+    images = lit_frames([0, *shares])[1:]  # 追蹤的影格不是由 0 開始
+    lit = track(images, marker, light=LAMP).light_on(np.arange(9.0), "燈")
+    assert lit.values.tolist() == [bool(share) for share in shares]
+    assert (lit.name, lit.values.dtype) == ("燈", bool)
+    assert lit.time.tolist() == list(range(1, len(shares) + 1))
 
 
 @pytest.mark.parametrize("shares", [[0] * 20, [1] * 20, list(np.linspace(0, 1, 20))])
