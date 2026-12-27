@@ -78,6 +78,11 @@ def fittable(variable: Variable) -> bool:
     )
 
 
+def timed(variable: Variable) -> bool:
+    """能否整理時間：有資料的時間序列，包含布林、列舉與複數。"""
+    return variable.time is not None and len(variable.time) > 0
+
+
 def labelled(name: str, unit: str | None) -> str:
     return name if unit is None or unit == "1" else f"{name} ({unit})"
 

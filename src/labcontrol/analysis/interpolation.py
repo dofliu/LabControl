@@ -1,4 +1,4 @@
-"""內插：由已知的資料點計算兩點之間的值，並把不同時刻的時間序列換到相同的時刻。
+"""內插：由已知的資料點計算兩點之間的值，把不同時刻的時間序列換到相同的時刻，或只取出一段時間。
 
 只計算資料範圍以內的值，不外插。結果可能不可靠的情形寫在 ``notes``。
 資料含有明顯的量測誤差時應使用擬合（``fitting``）：內插的曲線通過每一點，也包含誤差。
@@ -44,6 +44,14 @@ class Interpolated:
     """內插的結果。"""
 
     value: Variable
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True, eq=False)
+class Section:
+    """取出的一段時間，順序和輸入相同；各變數保留自己的時刻。"""
+
+    variables: tuple[Variable, ...]
     notes: tuple[str, ...]
 
 
@@ -129,6 +137,80 @@ def interpolate(
     )
 
 
+def select_time(
+    variables: Variable | Sequence[Variable],
+    start: float | None = None,
+    stop: float | None = None,
+    *,
+    from_zero: bool = False,
+) -> Section:
+    """只保留 ``start`` 到 ``stop`` 秒的資料，包含兩端；None 表示到資料的一端。數值不變。
+
+    ``from_zero`` 表示把時間減去 ``start``；沒有指定 ``start``，或資料都在它之後時，減去最早的一筆。
+    全部的變數減去相同的時間，因此先後關係不變。
+    """
+    given = _series(variables)
+    for name, limit in (("開始", start), ("結束", stop)):
+        if limit is not None and not (_is_number(limit) and math.isfinite(limit)):
+            raise InterpolationError(f"{name}的時間 {limit!r} 不合規定", fix="使用以秒為單位的數字")
+    if start is not None and stop is not None and start >= stop:
+        raise InterpolationError(
+            f"開始的時間 {start:.6g} 秒沒有早於結束的 {stop:.6g} 秒", fix="讓開始早於結束"
+        )
+    low, high = -math.inf if start is None else start, math.inf if stop is None else stop
+    parts, notes = [], []
+    for variable in given:
+        time = variable.time
+        assert time is not None
+        margin = _margin(time)  # 例如 3 * 0.1 略大於 0.3，仍視為 0.3
+        inside = (time >= low - margin) & (time <= high + margin)
+        if not inside.any():
+            raise InterpolationError(
+                f"「{variable.name}」在指定的時段沒有資料，它的時間是 {time[0]:.6g} 到"
+                f" {time[-1]:.6g} 秒",
+                fix="把開始與結束改到這個範圍",
+            )
+        short = [
+            text
+            for text, wrong in (
+                (f"由 {time[0]:.6g} 秒才開始", start is not None and time[0] - margin[0] > low),
+                (f"只到 {time[-1]:.6g} 秒", stop is not None and time[-1] + margin[-1] < high),
+            )
+            if wrong
+        ]
+        if short:
+            notes.append(f"「{variable.name}」的資料{'，'.join(short)}，沒有包含整個指定的時段")
+        parts.append((variable, inside, time[inside]))
+    zero = max(low, min(float(v.time[0]) for v in given)) if from_zero else 0.0
+    return Section(
+        tuple(
+            replace(
+                variable,
+                name=f"{variable.name}_區段",
+                values=variable.values[inside],
+                time=np.maximum(time - zero, 0.0) if from_zero else time,
+            )
+            for variable, inside, time in parts
+        ),
+        tuple(notes),
+    )
+
+
+def _series(variables: Variable | Sequence[Variable]) -> list[Variable]:
+    """確認都是有資料的時間序列。"""
+    given = [variables] if isinstance(variables, Variable) else list(variables)
+    if not given:
+        raise InterpolationError("沒有指定變數", fix="至少指定一個時間序列")
+    for variable in given:
+        if variable.time is None:
+            raise InterpolationError(
+                f"「{variable.name}」不是時間序列", fix="使用有時間的變數，或改用 interpolate"
+            )
+        if not len(variable.time):
+            raise InterpolationError(f"「{variable.name}」沒有資料", fix="選擇有資料的變數")
+    return given
+
+
 def resample(
     variables: Variable | Sequence[Variable],
     *,
@@ -141,20 +223,13 @@ def resample(
     ``step`` 是固定的間隔（秒），由共同時段的起點開始；``like`` 表示使用這個變數的時刻。
     兩者指定一個。布林與列舉一律沿用前值，其他變數使用 ``method``。
     """
-    given = [variables] if isinstance(variables, Variable) else list(variables)
-    if not given:
-        raise InterpolationError("沒有指定變數", fix="至少指定一個時間序列")
+    given = _series(variables)
     if (step is None) == (like is None):
         raise InterpolationError(
             "step 與 like 必須指定其中一個", fix="固定的間隔使用 step，沿用其他變數的時刻使用 like"
         )
-    for variable in (*given, *([like] if like is not None else [])):
-        if variable.time is None:
-            raise InterpolationError(
-                f"「{variable.name}」不是時間序列", fix="使用有時間的變數，或改用 interpolate"
-            )
-        if not len(variable.time):
-            raise InterpolationError(f"「{variable.name}」沒有資料", fix="選擇有資料的變數")
+    if like is not None:
+        _series(like)
 
     notes: list[str] = []
     series = []
@@ -210,8 +285,7 @@ def resample(
 
 def even_times(start: float, stop: float, step: float | None) -> np.ndarray:
     """由 ``start`` 開始、間隔 ``step`` 秒，不超過 ``stop`` 的時刻。"""
-    number = isinstance(step, (int, float, np.integer, np.floating)) and not isinstance(step, bool)
-    if not number or not math.isfinite(step) or step <= 0:  # type: ignore[arg-type,operator]
+    if not _is_number(step) or not math.isfinite(step) or step <= 0:  # type: ignore[arg-type,operator]
         raise InterpolationError(f"間隔 {step!r} 不合規定", fix="使用大於 0 的秒數")
     interval = float(step)  # type: ignore[arg-type]
     # 稍微加長，避免捨入誤差使最後一筆消失。
@@ -229,6 +303,20 @@ def even_times(start: float, stop: float, step: float | None) -> np.ndarray:
             fix="增加間隔，或先把時間減去起點",
         )
     return time
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
+
+
+def _margin(x: np.ndarray) -> np.ndarray:
+    """和各資料點相差多少以內時，視為捨入誤差造成的同一點。"""
+    if len(x) > 1:
+        steps = np.diff(x)
+        nearest = np.minimum(np.append(steps, steps[-1]), np.insert(steps, 0, steps[0]))
+    else:
+        nearest = np.zeros(1)
+    return np.maximum(_SAME_POINT * nearest, 4 * np.spacing(np.abs(x)))
 
 
 def _check_position(variable: Variable) -> None:
@@ -291,7 +379,8 @@ class _Points:
         if len(x) < least:
             raise InterpolationError(
                 f"「{y.name}」只有 {len(x)} 筆可以使用的資料，{method.value}至少需要 {least} 筆",
-                fix="增加資料" + ("，或改用 Method.MONOTONE" if method is Method.SPLINE else ""),
+                fix="增加資料"
+                + ("，或改用保形三次（Method.MONOTONE）" if method is Method.SPLINE else ""),
             )
         return cls(y, x, values, method), notes
 
@@ -300,18 +389,12 @@ class _Points:
 
         例如 ``3 * 0.1`` 略大於 0.3；不修正時，沿用前值會取到相差一筆的資料。
         """
-        if len(self.x) > 1:
-            steps = np.diff(self.x)
-            nearest = np.minimum(np.append(steps, steps[-1]), np.insert(steps, 0, steps[0]))
-        else:
-            nearest = np.zeros(1)
         after = np.searchsorted(self.x, at).clip(1, max(len(self.x) - 1, 1))
         after = np.minimum(after, len(self.x) - 1)
         before = np.maximum(after - 1, 0)
         closest = np.where(at - self.x[before] < self.x[after] - at, before, after)
         point = self.x[closest]
-        margin = np.maximum(_SAME_POINT * nearest[closest], 4 * np.spacing(np.abs(point)))
-        moved = np.where(np.abs(at - point) <= margin, point, at)
+        moved = np.where(np.abs(at - point) <= _margin(self.x)[closest], point, at)
         return (moved >= self.x[0]) & (moved <= self.x[-1]), moved
 
     def evaluate(self, at: np.ndarray, *, gaps: bool) -> tuple[np.ndarray, list[str]]:
@@ -376,7 +459,7 @@ class _Points:
         note = (
             f"三次樣條在「{self.y.name}」的資料點之間有明顯的起伏，第一處在 {where:.6g}，"
             f"超出相鄰兩點達全部變化範圍的 {_OVERSHOOT:.0%} 以上：可能不是真實的變化，"
-            "資料有突然的改變時改用 Method.MONOTONE"
+            "資料有突然的改變時改用保形三次（Method.MONOTONE）"
         )
         return [note]
 

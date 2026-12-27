@@ -99,7 +99,9 @@ class ChartView(QWidget):
             self.plot.removeItem(item)
         self.items = []
         while self.legend.count():
-            self.legend.takeAt(0).widget().deleteLater()
+            old = self.legend.takeAt(0).widget()
+            old.hide()  # 真正刪除之前不可和新的圖例重疊
+            old.deleteLater()
         plot = self.plot.getPlotItem()
         plot.setLabel("bottom", _plain(chart.x_label) if chart else "")
         plot.setLabel("left", _plain(chart.y_label) if chart else "")
@@ -328,6 +330,8 @@ class AnalysisDialog(QDialog):
                 field.currentIndexChanged.connect(self._edited)
             elif isinstance(field, QSpinBox):
                 field.valueChanged.connect(self._edited)
+            elif isinstance(field, QCheckBox):
+                field.toggled.connect(self._edited)
             else:
                 assert isinstance(field, QLineEdit)
                 self._lines.append(field)

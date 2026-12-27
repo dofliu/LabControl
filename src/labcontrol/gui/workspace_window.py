@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, usable_name
 from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
 from labcontrol.apps.results import result_variables
-from labcontrol.apps.workbench import fittable, usable
+from labcontrol.apps.workbench import fittable, timed, usable
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint
 from labcontrol.core.units import Temperature
@@ -41,6 +41,7 @@ from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.import_dialog import ImportDialog
 from labcontrol.gui.spectrum_dialog import SpectrumDialog
+from labcontrol.gui.time_dialog import TimeDialog
 from labcontrol.gui.value_table import ValueTable
 from labcontrol.gui.variable_dialog import VariableDialog
 from labcontrol.gui.variable_plot import VariablePlot
@@ -127,6 +128,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.choose_data,
             "把 CSV 等文字檔的內容加入工作區",
         )
+        self.time_action = action(
+            "時間整理…",
+            "時間整理",
+            "Ctrl+E",
+            self.arrange_time,
+            "取出一段時間、換成固定的間隔，或使用其他變數的時刻",
+        )
         self.spectrum_action = action(
             "頻譜分析…",
             "頻譜分析",
@@ -166,7 +174,12 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
         self.menuBar().addMenu("資料").addActions([self.result_action, self.import_action])
-        analyses = [self.spectrum_action, self.filter_action, self.fit_action]
+        analyses = [
+            self.time_action,
+            self.spectrum_action,
+            self.filter_action,
+            self.fit_action,
+        ]
         self.menuBar().addMenu("分析").addActions(analyses)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
@@ -407,6 +420,11 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         return self._ask("變數的名稱重複", visible(text), labels)
 
     # --- 分析 ---
+
+    def arrange_time(self) -> bool:
+        """開啟時間整理，選取的變數一起處理；回傳是否加入了結果。"""
+        build = partial(TimeDialog, together=self.selected())
+        return self._analyse("無法整理時間", "時間整理", build, timed, "有時間的資料")
 
     def analyse_spectrum(self) -> bool:
         """開啟頻譜分析，由選取的變數開始；回傳是否加入了結果。"""

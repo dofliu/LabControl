@@ -1,6 +1,7 @@
 """內插：和獨立的聯立方程式、有理數及公式比對，並確認時間對齊與不可靠結果的說明。"""
 
 import itertools
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from labcontrol.analysis.interpolation import (
     Method,
     interpolate,
     resample,
+    select_time,
 )
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError
 from labcontrol.core.signals import EnumSpec
@@ -394,13 +396,83 @@ def test_fewer_samples_than_the_data():
     assert resample(y, step=0.001).notes == resample(y, step=0.0005).notes == ()
 
 
+def test_section_keeps_both_ends_despite_rounding():
+    time = np.arange(11) * 0.1  # 第 4 筆是 0.30000000000000004，第 8 筆是 0.7000000000000001
+    y = var("y", np.arange(11.0), "V", time=time)
+    done = select_time(y, 0.3, 0.7)
+    (part,) = done.variables
+    assert part.name == "y_區段" and part.unit == "V" and done.notes == ()
+    assert part.values.tolist() == [3, 4, 5, 6, 7]
+    assert np.array_equal(part.time, time[3:8])
+    (part,) = select_time(y, 0.3 + 1e-6, 0.7 - 1e-6).variables
+    assert part.values.tolist() == [4, 5, 6]
+    assert select_time(y, stop=0.25).variables[0].values.tolist() == [0, 1, 2]
+    assert select_time(y, 0.95).variables[0].values.tolist() == [10]
+    assert np.array_equal(select_time(y).variables[0].values, y.values)
+
+
+def test_section_moves_every_variable_by_the_same_time():
+    a = var("a", np.arange(5.0), time=[0.0, 1, 2, 3, 4])
+    b = var("b", [[1, 2], [3, 4], [5, 6]], time=[0.5, 2.5, 4.5])
+    first, second = select_time([a, b], 1.5, from_zero=True).variables
+    assert first.time.tolist() == [0.5, 1.5, 2.5] and first.values.tolist() == [2, 3, 4]
+    assert second.time.tolist() == [1.0, 3.0] and second.values.tolist() == [[3, 4], [5, 6]]
+    # 沒有指定開始，或開始早於資料時，最早的一筆是 0。
+    late = [replace(v, time=v.time + 10) for v in (a, b)]
+    for start in (None, 3.0):
+        first, second = select_time(late, start, from_zero=True).variables
+        assert first.time[0] == 0.0 and second.time[0] == 0.5
+    time = np.arange(11) * 0.1
+    (part,) = select_time(var("y", time, time=time), time[3] + 1e-16, from_zero=True).variables
+    assert part.time[0] == 0.0  # 捨入誤差不產生負的時間
+
+
+def test_section_of_other_kinds_and_missing_values():
+    time = [0.0, 1, 2]
+    mode = EnumSpec("模式", {0: "停", 1: "開"})
+    given = [
+        var("a", [True, False, True], time=time),
+        var("b", [0, 1, 1], time=time, enum=mode),
+        var("c", [1j, 2, 3], time=time),
+        var("d", [np.nan, np.nan, 1], time=time),
+    ]
+    a, b, c, d = select_time(given, stop=1).variables
+    assert a.values.tolist() == [True, False] and b.enum is mode and c.values[0] == 1j
+    assert np.isnan(d.values).all()
+
+
+def test_section_longer_than_the_data_is_reported():
+    y = var("y", [1.0, 2, 3], time=[1.0, 2, 3])
+    assert "由 1 秒才開始，只到 3 秒" in select_time(y, 0, 5).notes[0]
+    assert "由 1 秒才開始，沒有" in select_time(y, 0, 3).notes[0]
+    assert select_time(y, 1, 3).notes == ()
+
+
+@pytest.mark.parametrize(
+    "given, limits, message",
+    [
+        ([], (), "沒有指定變數"),
+        (var("y", [1.0]), (), "不是時間序列"),
+        (var("y", [], time=[]), (), "沒有資料"),
+        (var("y", [1.0, 2], time=[0, 1]), (1, 1), "沒有早於"),
+        (var("y", [1.0, 2], time=[0, 1]), (2, 3), "時間是 0 到 1 秒"),
+        (var("y", [1.0, 2], time=[0, 1]), (0.2, 0.8), "沒有資料"),
+        (var("y", [1.0, 2], time=[0, 1]), (np.nan,), "開始的時間 nan"),
+        (var("y", [1.0, 2], time=[0, 1]), (None, "2"), "結束的時間"),
+    ],
+)
+def test_refused_section(given, limits, message):
+    with pytest.raises(InterpolationError, match=message):
+        select_time(given, *limits)
+
+
 def test_spline_overshoot_is_reported():
     x = np.arange(10.0)
     step = np.where(x < 5, 0.0, 1.0)
     at = var("a", np.linspace(0, 9, 200))
     result = interpolate(var("x", x), var("y", step), at, SPLINE)
     assert result.value.values.max() > 1.1
-    assert "改用 Method.MONOTONE" in result.notes[0]
+    assert "改用保形三次（Method.MONOTONE）" in result.notes[0]
     assert interpolate(var("x", x), var("y", step), at, MONOTONE).notes == ()
     # 突然改變的前後都會起伏；和資料的大小無關，向量與複數檢查每個部分。
     for wanted, size in itertools.product((4.0 - 0.3, 5.3), (1e-6, 1.0, 1e6)):

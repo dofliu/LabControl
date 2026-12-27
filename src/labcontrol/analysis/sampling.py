@@ -37,7 +37,7 @@ def sampling_rate(variable: Variable) -> float:
         raise SamplingError(
             f"「{variable.name}」的間隔不固定：一般是 {usual:.6g} 秒，"
             f"第 {i + 1} 筆到第 {i + 2} 筆是 {steps[i]:.6g} 秒",
-            fix="先以 resample 換成固定的間隔",
+            fix="先以「時間整理」或 resample 換成固定的間隔",
         )
     return 1 / step
 
