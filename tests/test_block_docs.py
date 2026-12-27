@@ -17,6 +17,7 @@ from labcontrol.blocks import (
     math_ops,
     nonlinear,
     output,
+    signal_processing,
     sources,
 )
 from labcontrol.blocks.library import BUILTIN_BLOCKS
@@ -32,6 +33,7 @@ DOCS = {
     "nonlinear.md": nonlinear.BLOCKS,
     "output.md": output.BLOCKS,
     "control.md": control.BLOCKS,
+    "signal.md": signal_processing.BLOCKS,
     "custom.md": custom.BLOCKS,
     "hardware.md": hardware.BLOCKS,
 }

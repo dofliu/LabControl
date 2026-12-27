@@ -5,9 +5,11 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個與 5 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、6 個訊號處理與 5 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
-## 首批模組
+## 基本模組
+
+訊號處理以外的模組是 M1 的首批模組。
 
 | 類別 | 名稱 | 狀態 | 測試 | 實機驗證 | 工作項目 |
 |---|---|---|---|---|---|
@@ -42,6 +44,12 @@
 | 輸出與顯示 | [終端](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 輸出與顯示 | [記錄到工作區](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 控制器 | [PID](blocks/control.md) | 完成 | `test_control.py` | 不適用 | M1-14 |
+| 訊號處理 | [濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
+| 訊號處理 | [二階區段濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
+| 訊號處理 | [FIR 濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
+| 訊號處理 | [移動平均](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
+| 訊號處理 | [RMS](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
+| 訊號處理 | [峰值](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
 
 ## 硬體 I/O 模組
@@ -96,8 +104,8 @@
 | [內插與時間對齊](USER_GUIDE.md#內插與時間對齊)：線性、保形三次、三次樣條與沿用前值，不同時刻的時間序列換到相同的時刻 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_interpolation.py` | M4-6c |
 | [常微分方程式](USER_GUIDE.md#常微分方程式)：由算式定義的聯立方程式與初始值，單位換算與檢查，誤差估計，自動處理僵硬的方程式 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_ode.py` | M4-7a |
 | [最佳化](USER_GUIDE.md#最佳化)：在參數的範圍內求算式的最小或最大值，等式與不等式的限制條件，自動由多個位置開始 | 核心完成，目前只能以 Python 使用；介面是 M4-11 | `test_optimization.py` | M4-7b |
-| [濾波器設計](USER_GUIDE.md#濾波器設計)：低通、高通、帶通與帶拒的 IIR 與 FIR，頻率響應、群延遲與穩定性，並可用於時間序列 | 核心完成，目前只能以 Python 使用；模組是 M4-10，介面是 M4-11 | `test_filters.py` | M4-8 |
-| [頻譜分析](USER_GUIDE.md#頻譜分析)：振幅頻譜、功率頻譜密度、找出弦波成分、RMS 與峰值 | 核心完成，目前只能以 Python 使用；模組是 M4-10，介面是 M4-11 | `test_spectrum.py` | M4-9 |
+| [濾波器設計](USER_GUIDE.md#濾波器設計)：低通、高通、帶通與帶拒的 IIR 與 FIR，頻率響應、群延遲與穩定性，並可用於時間序列 | 核心完成，另有[模組](blocks/signal.md)可用於模擬；設計目前只能以 Python 使用，介面是 M4-11 | `test_filters.py` | M4-8 |
+| [頻譜分析](USER_GUIDE.md#頻譜分析)：振幅頻譜、功率頻譜密度、找出弦波成分、RMS 與峰值 | 核心完成，RMS 與峰值另有[模組](blocks/signal.md)可用於模擬；其他目前只能以 Python 使用，介面是 M4-11 | `test_spectrum.py` | M4-9 |
 
 ## 後續模組
 

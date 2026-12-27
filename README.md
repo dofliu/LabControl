@@ -18,11 +18,12 @@
 - **內插與時間對齊**：由校正表換算讀值，或把取樣時刻不同的紀錄換到相同的時刻，不外插；目前以 Python 或主控台使用。
 - **常微分方程式**：由算式計算單擺、電路與水槽等隨時間的變化，單位自動換算，並確認結果的誤差符合要求；目前以 Python 或主控台使用。
 - **最佳化**：在參數的範圍內找出最輕的尺寸、最大的功率等，可以加上限制條件，並提示可能不是唯一或最好的結果；目前以 Python 或主控台使用。
-- **濾波器設計**：設計低通、高通、帶通與帶拒濾波器，檢查頻率響應、延遲與穩定性，並用於量測資料；目前以 Python 或主控台使用。
+- **濾波器設計**：設計低通、高通、帶通與帶拒濾波器，檢查頻率響應、延遲與穩定性，並用於量測資料；設計目前以 Python 或主控台使用。
+- **訊號處理模組**：在模型中使用濾波器、移動平均、RMS 與峰值，執行中可以調整濾波器的截止頻率。
 - **頻譜分析**：找出訊號中的頻率、振幅與相位，計算雜訊的功率頻譜密度、RMS 與峰值；目前以 Python 或主控台使用。
 - **Python 與命令列**：用 Python 建立並執行模型，或在命令列執行模型檔並輸出 CSV。
 
-內建 7 個訊號源、6 個數學、5 個邏輯與路由、3 個連續動態、3 個離散動態、3 個非線性、3 個輸出模組、PID 控制器與自訂 Python 函數，另有 5 個硬體 I/O 模組（可以使用模擬值、模擬裝置或控制板，尚未實機驗證）。
+內建 7 個訊號源、6 個數學、5 個邏輯與路由、3 個連續動態、3 個離散動態、3 個非線性、3 個輸出模組、PID 控制器、6 個訊號處理模組與自訂 Python 函數，另有 5 個硬體 I/O 模組（可以使用模擬值、模擬裝置或控制板，尚未實機驗證）。
 
 連接裝置後輸出預設關閉，須按「啟用輸出」才會送出命令，使用控制板時還須確認各輸出的限制；視窗上方隨時有緊急停止按鈕。它**不能取代實體急停**。
 
@@ -72,7 +73,7 @@ labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用�
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | Arduino 與 ESP32 韌體的燒錄與腳位（尚未實機驗證） |
 | [docs/hw_tests/](docs/hw_tests/README.md) | 由使用者執行的實機測試與結果（目前還沒有結果） |
 | [docs/MODULES.md](docs/MODULES.md) | 模組目錄與驗證情形 |
-| [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[自訂](docs/blocks/custom.md)、[硬體 I/O](docs/blocks/hardware.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
+| [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[訊號處理](docs/blocks/signal.md)、[自訂](docs/blocks/custom.md)、[硬體 I/O](docs/blocks/hardware.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
 | [docs/TESTING.md](docs/TESTING.md) | 測試方法 |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | 開發紀錄 |
 

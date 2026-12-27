@@ -12,6 +12,7 @@ from labcontrol.blocks import (
     math_ops,
     nonlinear,
     output,
+    signal_processing,
     sources,
 )
 from labcontrol.core.block import Block
@@ -27,6 +28,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *nonlinear.BLOCKS,
     *output.BLOCKS,
     *control.BLOCKS,
+    *signal_processing.BLOCKS,
     *custom.BLOCKS,
     *hardware.BLOCKS,
 )

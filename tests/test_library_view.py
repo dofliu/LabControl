@@ -373,7 +373,7 @@ def change_gain(inner, value):
 def test_missing_broken_and_conflicting_files_are_explained(
     window, qtbot, tmp_path, dialogs, others, folder
 ):
-    module, kept = others.create("濾波", lag()), others.create("保留", lag(3.0))
+    module, kept = others.create("濾波", lag()), others.create("備用", lag(3.0))
     model, block = wired(lambda m: insert(m, module, "甲<b>"))
     model = show(window, model, tmp_path)
     palette = window.diagram.palette_view
@@ -389,7 +389,7 @@ def test_missing_broken_and_conflicting_files_are_explained(
     palette.tree.setCurrentItem(palette._broken_group.child(0))
     assert "濾波.lcblock" in palette.details.toPlainText()
     assert "修正方式" in palette.details.toPlainText()
-    palette.search_box.setText("保留")
+    palette.search_box.setText("備用")
     assert palette._broken_group.isHidden() and palette.shown == [user_key(kept)]
     palette.search_box.clear()
 
@@ -610,18 +610,18 @@ def test_library_actions_are_disabled_while_running(window, qtbot, tmp_path, oth
 
 
 def test_reloading_keeps_the_search_and_the_selected_module(window, others):
-    first = others.create("濾波甲", lag())
+    first = others.create("自製甲", lag())
     window.new_action.trigger()
     palette = window.diagram.palette_view
     palette._user_group.setExpanded(False)
-    palette.search_box.setText("濾波")
+    palette.search_box.setText("自製")
     assert palette.shown == [user_key(first)]
-    second = others.create("濾波乙", lag(3.0), "說明")
-    third = others.create("放大", lag(4.0), "濾波之後放大")
+    second = others.create("自製乙", lag(3.0), "說明")
+    third = others.create("放大", lag(4.0), "自製之後放大")
     window.reload_action.trigger()
     assert palette.shown == [user_key(m) for m in others.modules]
     assert palette.tree.currentItem() is palette._items[user_key(first)]
-    assert "濾波甲" in palette.details.toPlainText()
+    assert "自製甲" in palette.details.toPlainText()
     palette.search_box.clear()
     assert not palette._user_group.isExpanded()
     second.path.unlink()

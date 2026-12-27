@@ -123,6 +123,36 @@ CASES = [
     ),
     ("control.pid", {"ki": 3, "kd": 0.05, "limit": "upper", "timing": "discrete", "period": 0.05}),
     (
+        "signal.filter",
+        {
+            "band": "bandstop",
+            "family": "chebyshev",
+            "order": 3,
+            "cutoff": Quantity(500, "mHz"),
+            "upper": 1.7,
+            "ripple": 0.5,
+            "initial": "zero",
+            "period": 0.05,
+            "offset": 0.01,
+        },
+    ),
+    (
+        "signal.sections",
+        {
+            "sections": [[0.1, 0.2, 0.1, 1, -1.1, 0.5], [1, 1 / 3, 0, 2, -0.6, 0]],
+            "initial": "zero",
+            "period": 0.05,
+            "offset": 0.01,
+        },
+    ),
+    (
+        "signal.fir",
+        {"coefficients": [0.1, 1 / 3, -2], "initial": "zero", "period": 0.05, "offset": 0.01},
+    ),
+    ("signal.moving_average", {"count": 4, "period": 0.05, "offset": 0.01}),
+    ("signal.rms", {"count": 7, "remove_mean": True, "period": 0.05, "offset": 0.01}),
+    ("signal.peak", {"count": 3, "kind": "peak_to_peak", "period": 0.05, "offset": 0.01}),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",
