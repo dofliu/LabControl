@@ -88,7 +88,8 @@ class _Cascade(_Elementwise):
     """
 
     def _set_sections(self, sections: np.ndarray) -> None:
-        """每一列是 b0 b1 b2 a0 a1 a2，a0 是 1。"""
+        """每一列是 b0 b1 b2 a0 a1 a2，a0 是 1。``sections`` 另供產生控制板的程式使用。"""
+        self.sections = sections
         size = 2 * len(sections) + 2
         unit = np.eye(size)
         a, b, steady = np.zeros((size, size)), np.zeros(size), np.ones(size)

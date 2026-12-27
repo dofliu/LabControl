@@ -11,11 +11,22 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import scipy.signal
 
 from labcontrol import cli
-from labcontrol.apps.controller_code import _EMITTERS, ControllerCodeError, generate_controller
+from labcontrol.analysis.filters import Band, Family, design_fir, design_iir
+from labcontrol.apps import controller_code
+from labcontrol.apps.controller_code import (
+    _EMITTERS,
+    FILTER_TOLERANCE,
+    MAX_MEMORY,
+    ControllerCodeError,
+    _single_precision_error,
+    generate_controller,
+)
 from labcontrol.blocks.library import BUILTIN_BLOCKS, load_library
 from labcontrol.blocks.math_ops import _FUNCTIONS
+from labcontrol.blocks.signal_processing import add_filter
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.hierarchy import expand, trace
 from labcontrol.core.model import Model, PortRef
@@ -38,6 +49,9 @@ ABS, TF = "labcontrol.math.abs", "labcontrol.continuous.transfer_function"
 SATURATION, DEAD_ZONE, HYSTERESIS = (
     f"labcontrol.nonlinear.{name}" for name in ("saturation", "dead_zone", "hysteresis")
 )
+FILTER, SECTIONS, FIR, AVERAGE = (
+    f"labcontrol.signal.{name}" for name in ("filter", "sections", "fir", "moving_average")
+)
 PERIOD = 0.1
 
 compiler = shutil.which("g++") or shutil.which("clang++")
@@ -53,6 +67,9 @@ int lc_inputs() { return labcontrol::controller::kInputs; }
 int lc_outputs() { return labcontrol::controller::kOutputs; }
 void lc_reset() { labcontrol::controller::reset(); }
 void lc_step(const LC_REAL *u, LC_REAL *y) { labcontrol::controller::step(u, y); }
+void lc_run(int n, const LC_REAL *u, LC_REAL *y) {
+  for (; n > 0; --n, u += lc_inputs(), y += lc_outputs()) labcontrol::controller::step(u, y);
+}
 }
 """
 
@@ -86,6 +103,16 @@ class Compiled:
         y = (kind * self.outputs)()
         self._library.lc_step((kind * max(1, len(values)))(*values), y)
         return list(y)
+
+    def run(self, values):
+        """由起始狀態計算多步；``values`` 與結果的每一列是一步。"""
+        self.reset()
+        u = np.ascontiguousarray(values, "f8" if self.real == "double" else "f4").reshape(
+            -1, self.inputs
+        )
+        y = np.zeros((len(u), self.outputs), u.dtype)
+        self._library.lc_run(len(u), *(ctypes.c_void_p(a.ctypes.data) for a in (u, y)))
+        return y
 
 
 def flat(values):
@@ -176,7 +203,9 @@ def check(harness, folder, seed=0, steps=60, rtol=1e-12, atol=1e-12):
     model, path = harness.build()
     rows = simulate(model, path, steps, drive=harness.drive(np.random.default_rng(seed)))
     code = generate_controller(model, path)
-    replay(Compiled(code, folder), rows, rtol, atol)
+    compiled = Compiled(code, folder)
+    for _ in range(2):  # 重設後的結果相同
+        replay(compiled, rows, rtol, atol)
     return code, rows
 
 
@@ -195,6 +224,9 @@ def one(type_id, params=None, shapes=((),), kinds=None):
 
 V, M = (3,), (2, 2)
 TIMED = {"period": PERIOD}
+# 第二個區段的 b0 是 0；由 0 開始時，目前的輸入不影響目前的輸出。
+DELAYED = [[0.3, 0.1, 0, 1, -0.6, 0], [0, 0.5, 0.2, 2, -1, 0.3], [1, 0.4, 0.1, 1, 0.2, -0.3]]
+BAND = {"order": 3, "cutoff": 0.8, "upper": 2.5}
 PID_BASE = {"timing": "discrete", "period": PERIOD, "kp": 1.3, "ki": 0.7}
 CASES = {
     "加減": one(SUM, {"signs": "-+-"}, ((), V, V)),
@@ -247,6 +279,30 @@ CASES = {
             "微分量測": {"kd": 0.2, "derivative_on": "measurement", "manual_start": "direct"},
         }.items()
     },
+    **{
+        f"濾波器 {band} {initial}": one(
+            FILTER, {**TIMED, **BAND, "band": band, "family": family, "initial": initial}, (shape,)
+        )
+        for band, family, shape in (
+            ("lowpass", "butterworth", ()),
+            ("highpass", "chebyshev", V),
+            ("bandpass", "bessel", M),
+            ("bandstop", "butterworth", (1,)),
+        )
+        for initial in ("hold", "zero")
+    },
+    "二階區段延遲": one(SECTIONS, {**TIMED, "sections": DELAYED, "initial": "zero"}, (V,)),
+    "二階區段延遲保持": one(SECTIONS, {**TIMED, "sections": DELAYED}, (V,)),
+    "二階區段第一段延遲": one(SECTIONS, {**TIMED, "sections": DELAYED[1:], "initial": "zero"}),
+    "FIR": one(FIR, {**TIMED, "coefficients": [0.4, -0.3, 0.2, 1.5]}, (M,)),
+    "FIR 由零開始": one(FIR, {**TIMED, "coefficients": [0.4, -0.3, 2], "initial": "zero"}, (V,)),
+    "FIR 延遲": one(FIR, {**TIMED, "coefficients": [0, 0.5, 0.25], "initial": "zero"}),
+    "FIR 延遲保持": one(FIR, {**TIMED, "coefficients": [0, 0.5, 0.5]}, ((1,),)),
+    "FIR 一個係數": one(FIR, {**TIMED, "coefficients": [2.5]}, (V,)),
+    "FIR 兩個係數": one(FIR, {**TIMED, "coefficients": [2.5, 1]}, (V,)),
+    "移動平均": one(AVERAGE, {**TIMED, "count": 7}, (M,)),
+    "移動平均兩筆": one(AVERAGE, {**TIMED, "count": 2}),
+    "移動平均一筆": one(AVERAGE, {**TIMED, "count": 1}, (V,)),
     "PID 預設輸入": one(PID, PID_BASE, ((), ())),
     "PID 一開始就自動": one(PID, {**PID_BASE, "kd": 0.2, "derivative_on": "measurement"}, ((), ())),
 }
@@ -351,6 +407,8 @@ def random_controller(seed):
                 lambda: harness.add(
                     DTF, {**TIMED, "numerator": [0.3], "denominator": [1, -0.4, 0.2]}, a
                 ),
+                lambda: harness.add(FILTER, {**TIMED, **BAND, "order": 2}, a),
+                lambda: harness.add(AVERAGE, {**TIMED, "count": 4}, a),
                 lambda: harness.add(SATURATION, None, a),
                 lambda: harness.add(HYSTERESIS, None, a),
                 lambda: harness.add(SWITCH, None, pick.choice(booleans), a, b),
@@ -451,6 +509,178 @@ def test_reset_restores_the_initial_state(tmp_path):
     assert compiled.step(inputs[0]) != first[0]
     compiled.reset()
     assert [compiled.step(u) for u in inputs] == first
+
+
+# --- 濾波器 ---
+
+
+def filtered(design, **options):
+    """只含一個濾波器的控制器，由設計的結果建立。"""
+    harness = Harness()
+    a = harness.input()
+    node = add_filter(harness.inner, design)
+    if options:
+        harness.inner.set_params(node, options)
+    harness.inner.connect(a, (node, "u"))
+    harness.output((node, "y"))
+    return harness
+
+
+@needs_compiler
+@pytest.mark.parametrize(
+    ("type_id", "params"),
+    [
+        (SECTIONS, {"sections": DELAYED}),
+        (SECTIONS, {"sections": DELAYED[1:]}),
+        (SECTIONS, {"sections": DELAYED[:2]}),
+        (FIR, {"coefficients": [0, 0.5, 0.25]}),
+    ],
+)
+def test_feedback_through_a_delayed_filter(tmp_path, type_id, params):
+    # 輸出不需要目前的輸入，因此可以直接接成回授；程式必須先算出濾波器的輸出，才有它的輸入。
+    harness = Harness()
+    a = harness.input()
+    total = harness.add(SUM, {"signs": "+-"}, a)
+    node = harness.add(type_id, {**TIMED, **params, "initial": "zero"}, total)
+    harness.inner.connect(node, (total[0], "u2"))
+    harness.output(node)
+    harness.output(total)
+    check(harness, tmp_path)
+
+
+@needs_compiler
+@pytest.mark.parametrize("band", ["lowpass", "highpass", "bandpass", "bandstop"])
+def test_filters_match_scipy_without_the_engine(tmp_path, band):
+    edges = (0.4, 1.1) if band.startswith("band") else 0.6
+    design = design_iir(Band[band.upper()], edges, 1 / PERIOD, 4)
+    u = np.random.default_rng(2).normal(size=500)
+    code = generate_controller(*filtered(design, initial="zero").build())
+    expected = scipy.signal.sosfilt(np.array(design.sections), u)
+    np.testing.assert_allclose(Compiled(code, tmp_path).run(u)[:, 0], expected, 0, 1e-12)
+
+
+@needs_compiler
+def test_single_precision_error_is_within_the_estimate(tmp_path):
+    """單精度和雙精度的差不超過估計值，而估計值也不會離譜地大。"""
+    cases = [
+        (band, family, order, cutoff)
+        for band in ("lowpass", "highpass", "bandpass", "bandstop")
+        for family, order in (("butterworth", 1), ("butterworth", 2), ("chebyshev", 4))
+        for cutoff in (2e-4, 5e-3, 0.1, 0.44)
+    ]
+
+    def run(item):
+        number, (band, family, order, cutoff) = item
+        edges = (cutoff, 1.3 * cutoff) if cutoff < 0.4 else (cutoff, cutoff + 0.04)
+        edges = np.array(edges if band.startswith("band") else cutoff) / PERIOD
+        design = design_iir(
+            Band[band.upper()],
+            edges.tolist(),
+            1 / PERIOD,
+            order,
+            family=Family[family.upper()],
+            ripple=1.0 if family == "chebyshev" else None,
+        )
+        estimate = _single_precision_error(design.sections)
+        harness = filtered(design)
+        if estimate > FILTER_TOLERANCE:
+            assert any("單精度" in reason for _, reason in reasons(harness))
+            return False
+        code = generate_controller(*harness.build())
+        count = int(np.clip(20 / cutoff, 2000, 100_000))
+        t, rng = np.arange(count), np.random.default_rng(number)
+        kinds = [Compiled(code, tmp_path / str(number), real) for real in ("float", "double")]
+        errors = []
+        for u in (
+            0.4 + 0.6 * np.sin(2 * np.pi * cutoff * 0.3 * t),
+            np.sin(2 * np.pi * cutoff * 1.05 * t),
+            np.where(np.sin(np.pi * cutoff / 3 * t + 0.1) > 0, 1.0, -1.0),
+            rng.uniform(-1, 1, count),
+        ):
+            single, double = (compiled.run(u) for compiled in kinds)
+            errors.append(np.abs(single - double).max())
+        assert max(errors) <= estimate <= 1000 * max(errors), (item, errors, estimate)
+        return True
+
+    with ThreadPoolExecutor(4) as pool:
+        accepted = list(pool.map(run, enumerate(cases)))
+    assert 30 <= sum(accepted) < len(cases)
+
+
+@needs_compiler
+def test_estimate_covers_a_very_narrow_band(tmp_path, monkeypatch):
+    # 頻帶極窄時，誤差來自係數的捨入改變了頻帶，而不是隨機的捨入。這種濾波器平常會被拒絕。
+    monkeypatch.setattr(controller_code, "FILTER_TOLERANCE", 1.0)
+    for number, center in enumerate((0.05, 0.11, 0.23, 0.31)):
+        edges = [(center + d) / PERIOD for d in (-1e-5, 1e-5)]
+        design = design_iir(Band.BANDPASS, edges, 1 / PERIOD, 1)
+        code = generate_controller(*filtered(design).build())
+        u = np.sin(2 * np.pi * center * np.arange(100_000))
+        single, double = (
+            Compiled(code, tmp_path / str(number), r).run(u) for r in ("float", "double")
+        )
+        error = np.abs(single - double).max()
+        estimate = _single_precision_error(design.sections)
+        assert FILTER_TOLERANCE < estimate and error <= estimate <= 1000 * error
+
+
+def test_estimate_does_not_depend_on_the_gain():
+    sections = np.array(design_iir(Band.HIGHPASS, 0.02, 1 / PERIOD, 3).sections)
+    estimate = _single_precision_error(sections)
+    sections[0, :3] *= 1000  # 誤差和輸出一起放大，比例不變
+    assert _single_precision_error(sections) == pytest.approx(estimate, rel=1e-9)
+
+
+@needs_compiler
+def test_low_cutoff_keeps_its_accuracy_in_single_precision(tmp_path):
+    # 截止頻率是取樣率的 1/5000。逐項相減的寫法在單精度的誤差大得多，因此才改為累加差值。
+    design = design_iir(Band.LOWPASS, 2e-3, 1 / PERIOD, 2)
+    u = np.ones(40_000)
+    code = generate_controller(*filtered(design, initial="zero").build())
+    exact = scipy.signal.sosfilt(np.array(design.sections), u)
+    direct = scipy.signal.sosfilt(design.sections.astype("f4"), u.astype("f4"))
+    error = np.abs(Compiled(code, tmp_path, "float").run(u)[:, 0] - exact).max()
+    assert error < 1e-4 < 0.01 * np.abs(direct - exact).max()
+
+
+@needs_compiler
+def test_first_value_is_held_in_single_precision(tmp_path):
+    for number, band in enumerate(("lowpass", "highpass", "bandstop")):
+        design = design_iir(Band[band.upper()], (0.5, 1.0) if band == "bandstop" else 0.5, 10.0, 3)
+        code = generate_controller(*filtered(design).build())
+        y = Compiled(code, tmp_path / str(number), "float").run(np.full(2000, 0.3))
+        np.testing.assert_allclose(y, 0 if band == "highpass" else 0.3, 0, 1e-6)
+
+
+@needs_compiler
+def test_fir_design_and_long_average_in_single_precision(tmp_path):
+    design = design_fir(Band.LOWPASS, 1.0, 10.0, transition=1.0)
+    u = np.random.default_rng(3).normal(size=3000)
+    code = generate_controller(*filtered(design, initial="zero").build())
+    expected = np.convolve(u, design.numerator)[: len(u)]
+    y = Compiled(code, tmp_path / "fir", "float").run(u)[:, 0]
+    np.testing.assert_allclose(y, expected, 0, 5e-6)
+
+    code = generate_controller(*one(AVERAGE, {**TIMED, "count": 1000}).build())
+    sums = np.concatenate(([0], np.cumsum(u + 5)))
+    first = np.maximum(np.arange(len(u)) - 999, 0)
+    expected = (sums[1:] - sums[first]) / (np.arange(len(u)) + 1 - first)
+    y = Compiled(code, tmp_path / "average", "float").run(u + 5)[:, 0]
+    np.testing.assert_allclose(y, expected, 1e-5)
+
+
+@needs_compiler
+def test_section_with_no_output(tmp_path):
+    params = {**TIMED, "sections": [[0, 0, 0, 1, -0.5, 0], [1, 0, 0, 1, 0, 0]]}
+    code = generate_controller(*one(SECTIONS, params, (V,)).build())
+    assert Compiled(code, tmp_path).step([1, 2, 3]) == [0, 0, 0]
+
+
+def test_too_little_precision_is_explained():
+    params = {**TIMED, "band": "highpass", "order": 4, "cutoff": 0.001}
+    ((block, reason),) = reasons(one(FILTER, params))
+    assert block == "控制器 › 模組3" and "單精度" in reason and "超過 0.001 倍" in reason
+    generate_controller(*one(FILTER, {**params, "cutoff": 0.1}).build())
 
 
 # --- 子系統的埠 ---
@@ -591,6 +821,29 @@ def test_memory_counts_every_variable():
     code = generate_controller(*harness.build())
     # 零階保持的輸出 5 與 12；延遲的初值、狀態與輸出各 12；反相的輸出 5。
     assert code.memory == 5 + 12 + 3 * 12 + 5
+
+
+def test_memory_of_the_signal_blocks():
+    def memory(type_id, params):
+        # 扣除零階保持的輸出與模組的輸出，各 3 個數值。
+        return generate_controller(*one(type_id, {**TIMED, **params}, (V,)).build()).memory - 24
+
+    # 各元素：輸入與兩個區段的（差，值）；另有一個旗標與計算時的 du、u、d。
+    assert memory(FILTER, {"order": 4}) == 3 * 6 * 4 + 1 + 12
+    # 前 4 筆、4 個係數與總和，另有一個旗標。
+    assert memory(FIR, {"coefficients": [1, 2, 3, 4, 5]}) == 3 * 4 * 4 + 4 * 4 + 12 + 1
+    assert memory(AVERAGE, {"count": 5}) == 3 * 4 * 4 + 12 + 2
+
+
+def test_too_much_memory_names_the_largest_block():
+    harness = Harness()
+    a = harness.input(V)
+    b = harness.add(AVERAGE, {**TIMED, "count": 10}, a)
+    harness.output(harness.add(AVERAGE, {**TIMED, "count": 9000}, b))
+    ((block, reason),) = reasons(harness)
+    assert block == "控制器 › 模組4"
+    assert f"{MAX_MEMORY:,}" in reason and f"{12 * 8999 + 12 + 2 + 12:,}" in reason
+    assert generate_controller(*one(AVERAGE, {**TIMED, "count": 8000}, (V,)).build()).memory < 1e5
 
 
 @pytest.mark.parametrize("value", [1e39, -1e39, 1e-60])

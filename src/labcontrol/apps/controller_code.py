@@ -32,6 +32,12 @@ UNO_MEMORY = 400
 2048 個位元組扣除韌體本身與它的堆疊，再保留餘裕；``test_firmware.py`` 以 simavr 確認。
 """
 
+MAX_MEMORY = 100_000
+"""任何控制板的上限（位元組）。ESP32 的靜態變數最多約 160 KB，其中一部分由韌體與系統使用。"""
+
+FILTER_TOLERANCE = 1e-3
+"""濾波器以單精度計算時可以接受的誤差，相對於最大的輸出；約是 10 位元類比讀值的一個刻度。"""
+
 
 class ControllerCodeError(LabControlError):
     """子系統不能轉成控制器程式。``problems`` 列出每一個原因。"""
@@ -138,6 +144,15 @@ def generate_controller(model: Model, path: str) -> ControllerCode:
     if problems:
         raise ControllerCodeError(problems)
     code = writer.finish(outputs)
+    if (memory := _memory(code)) > MAX_MEMORY:
+        largest = max(writer.memory, key=lambda block: writer.memory[block])
+        error = LabControlError(
+            f"控制器需要 {memory:,} 個位元組的記憶體，超過控制板的上限 {MAX_MEMORY:,} 個；"
+            f"這個模組使用 {writer.memory[largest]:,} 個，是最多的",
+            fix="減少筆數、係數的個數或向量的長度；低通等濾波可以改用濾波器模組，需要的記憶體較少",
+            block=tree.nodes[largest].name,
+        )
+        raise ControllerCodeError([Problem(Severity.ERROR, largest, error)])
     # 註解含有名稱，不影響計算；其餘任何改變都會得到不同的識別碼。
     essence = re.sub(r"\s*//.*", "", code) + f"\nperiod {period}"
     number = int.from_bytes(hashlib.sha256(essence.encode()).digest()[:4], "big")
@@ -151,7 +166,7 @@ def generate_controller(model: Model, path: str) -> ControllerCode:
         outputs,
         tuple(skipped),
         number,
-        _memory(code),
+        memory,
         f"{head}\n{code}",
     )
 
@@ -168,11 +183,10 @@ def save_controller(path: str | os.PathLike[str], code: ControllerCode) -> None:
 
 def _memory(code: str) -> int:
     """全部變數的大小。暫時的變數視為同時存在，因此是上限；AVR 的常數也會占用記憶體。"""
-    pattern = r"\b(Real|bool|uint8_t) \w+(?:\[(\d+)\])?(?: =|;)"
+    pattern = r"\b(Real|bool|uint8_t|uint16_t) \w+(?:\[(\d+)\])?(?: =|;)"
     text = re.sub(r"//.*", "", code)
-    return sum(
-        (4 if kind == "Real" else 1) * int(size or 1) for kind, size in re.findall(pattern, text)
-    )
+    sizes = {"Real": 4, "uint16_t": 2}
+    return sum(sizes.get(kind, 1) * int(size or 1) for kind, size in re.findall(pattern, text))
 
 
 # --- 檢查 ---
@@ -328,6 +342,7 @@ class _Writer:
         self.reset: list[str] = []
         self.output: list[str] = []
         self.update: list[str] = []
+        self.memory: dict[str, int] = {}  # 各模組使用的位元組數
 
     def add(self, number: int, step: Step) -> None:
         title = f"  // 「{step.block.name}」"
@@ -338,6 +353,8 @@ class _Writer:
         except LabControlError as error:
             error.block = step.block.name
             raise
+        added = [line for s, start in zip(sections, before, strict=True) for line in s[start:]]
+        self.memory[step.block_id] = _memory("\n".join(added))
         for section, start in zip(sections, before, strict=True):
             if len(section) > start:
                 section.insert(start, title if section is not self.data else title.strip())
@@ -372,8 +389,12 @@ class _Writer:
                 results.append(f"  y[{port.offset + i}] = {text};")
         body = [*self.output, *results, *self.update]
         # 沒有使用的訊號（例如接到終端）明確標示，編譯時才不會出現警告。
-        words = re.findall(r"\b(?:s\d+|u)\b", re.sub(r"//.*", "", "\n".join(body)))
-        unused = sorted({w for w in words if w != "u" and words.count(w) == 1})
+        text = re.sub(r"//.*", "", "\n".join(body))
+        declared = set(re.findall(r"\b(?:Real|bool) (s\d+)\b", text))
+        # 去除宣告與指定值的部分，剩下的才是讀取。
+        text = re.sub(r"\b(?:Real|bool) s\d+\b|\bs\d+\[\w+\] = ", "", text)
+        words = set(re.findall(r"\b(?:s\d+|u)\b", text))
+        unused = sorted(declared - words)
         unused += [] if "u" in words else ["u"]
         lines = [_HELPERS[name] for name in _HELPERS if name in self.helpers]
         lines += [*self.data, "", "void reset() {", *self.reset, "}", ""]
@@ -513,6 +534,17 @@ _HELPERS = {
         "static inline Real modulo(Real a, Real b) {\n"
         "  const Real r = fmod(a, b);\n"
         "  return (r != 0 && (r < 0) != (b < 0)) ? r + b : r;\n"
+        "}"
+    ),
+    # 一個二階區段。x 的前兩個值是區段的輸入，之後兩個是輸出，各是（和前一筆的差，目前的值）；
+    # du 與 u 是輸入在前一筆的這兩個值，結束時換成輸出的，供下一個區段使用。
+    "section": (
+        "static void section(Real *x, Real &du, Real &u, Real b0, Real b2, Real b, Real a2, Real a) {\n"
+        "  const Real d = b0 * x[0] - b2 * du + a2 * x[2] + (b * u - a * x[3]);\n"
+        "  du = x[2];\n"
+        "  u = x[3];\n"
+        "  x[2] = d;\n"
+        "  x[3] = u + d;\n"
         "}"
     ),
 }
@@ -781,6 +813,190 @@ def _pid(e: _Emitter) -> None:
     e.update(f"{phase} = {want} ? 1 : 2;")
 
 
+def _single_precision_error(sections: np.ndarray) -> float:
+    """``section`` 以單精度計算時的誤差估計，相對於最大的輸出。
+
+    每次計算的捨入誤差視為由差值 d 或輸出加入的雜訊，再乘上它到最後輸出的倍率。和輸入同頻率的部分
+    （包含固定的輸入）取各頻率中最大的，其餘視為隨機，取 3 倍標準差。
+    """
+    unit = 2.0**-24
+    b0, b1, b2, _, a1, a2 = sections.T[:, :, None]
+    b, a = b0 + b1 + b2, 1 + a1 + a2
+    # 由極低的頻率到取樣頻率的一半，並在每個極點的頻率附近加密。
+    poles = np.concatenate([np.roots(row[3:]) for row in sections])
+    near = np.outer(
+        1 - np.abs(poles), np.append(-np.geomspace(100, 0.1, 20), np.geomspace(0.1, 100, 20))
+    )
+    near = (np.abs(np.angle(poles))[:, None] + near).ravel()
+    w = np.concatenate(
+        ([0.0, np.pi], np.geomspace(1e-9, np.pi, 400), np.pi - np.geomspace(1e-9, 3, 200))
+    )
+    w = np.unique(np.concatenate((w, near[(near > 0) & (near < np.pi)])))
+    delay = np.exp(-1j * w)
+    change = 1 - delay  # 和前一筆的差
+    denominator = 1 + a1 * delay + a2 * delay**2
+    ahead = b0 - b2 * delay
+    gain = (ahead * change + b * delay) / denominator
+    value = np.cumprod(np.vstack((np.ones_like(w), np.abs(gain))), axis=0)
+    step = np.abs(change)
+
+    total = 0.0
+    for k in range(len(sections)):
+        terms = np.array(
+            [
+                np.abs(b0[k]) * step * value[k],
+                np.abs(b2[k]) * step * value[k],
+                np.abs(b[k]) * value[k],
+                np.abs(a2[k]) * step * value[k + 1],
+                np.abs(a[k]) * value[k + 1],
+            ]
+        )
+        for same, random, y, d in (
+            # 差值的每一項含有係數、乘法與加法的捨入，同時偏向一邊時以 4 次計算。
+            (
+                4 * terms.sum(axis=0),
+                np.sqrt((terms**2).sum(axis=0)),
+                1 / denominator[k],
+                change / denominator[k],
+            ),
+            # 差值加到輸出時的捨入。
+            (
+                value[k + 1],
+                value[k + 1],
+                (1 - a2[k] * delay) / denominator[k],
+                -a[k] * delay / denominator[k],
+            ),
+        ):
+            for j in range(k + 1, len(sections)):
+                y = (ahead[j] * d + b[j] * delay * y) / denominator[j]
+                d = change * y
+            noise = np.abs(y)
+            rms = np.sqrt(np.trapezoid(noise**2, w) / np.pi)
+            total += float((same * noise).max() + 3 * random.max() * rms)
+    return unit * total / float(value[-1].max())
+
+
+def _cascade(e: _Emitter) -> None:
+    """和 ``blocks/signal_processing.py`` 的 ``_Cascade`` 相同，但改為累加每一步的差值。
+
+    直接計算 -a1 y[k-1] - a2 y[k-2] 時是兩個接近的大數相減，單精度的誤差和（取樣率／截止頻率）²
+    成正比；累加差值時只和它的一次方成正比。
+    """
+    sections: np.ndarray = e.block.sections  # type: ignore[attr-defined]
+    if not sections[:, :3].any(axis=1).all():  # 有一個區段的輸出一直是 0
+        e.set(lambda i: "Real(0)")
+        return
+    error = _single_precision_error(sections)
+    if not error <= FILTER_TOLERANCE:
+        raise LabControlError(
+            f"控制板以單精度計算時，誤差可能達到輸出的 {error:.2g} 倍，超過 {FILTER_TOLERANCE:g} 倍："
+            "濾波器的頻率或頻帶寬度相對於取樣率太小，或太接近取樣率的一半",
+            fix="加長取樣週期（接近取樣率的一半時改為縮短）、加寬頻帶、降低階數，或把這個模組移到子系統外",
+        )
+    hold = e.params["initial"] == "hold"
+    count, size = len(sections), e.size()
+    width = 2 * count + 2  # 每個元素的狀態：濾波器的輸入與各區段的輸出，各是（差，值）
+    x = e.state("x", width * size, lambda i: "Real(0)")
+    p, du, u = e.local("p"), e.local("du"), e.local("u")
+
+    def advance(k: int) -> str:
+        b0, b1, b2, _, a1, a2 = sections[k]
+        values = ", ".join(map(_real, (b0, b2, b0 + b1 + b2, a2, 1 + a1 + a2)))
+        return f"  {e.helper('section')}({p} + {2 * k}, {du}, {u}, {values});"
+
+    def each(*lines: str) -> list[str]:
+        return [
+            f"for (int i = 0; i < {size}; ++i) {{",
+            f"  Real *const {p} = {x} + {width} * i;",
+            *lines,
+            "}",
+        ]
+
+    def enter() -> list[str]:
+        new = e.u[0]("0" if e.shapes[0] == () else "i")
+        return [
+            f"  Real {du} = {p}[0];",
+            f"  Real {u} = {p}[1];",
+            f"  {p}[1] = {new};",
+            f"  {p}[0] = {p}[1] - {u};",
+        ]
+
+    zeros = np.flatnonzero(sections[:, 0] == 0)
+    if hold or not zeros.size:
+        lines = []
+        if hold:  # 視為先前一直是第一筆的值
+            started = e.variable("started", "false", "bool")
+            levels = np.cumprod(sections[:, :3].sum(axis=1) / sections[:, 3:].sum(axis=1))
+            new = e.u[0]("0" if e.shapes[0] == () else "i")
+            lines += [f"  if (!{started}) {{", f"    {p}[1] = {new};"]
+            lines += [f"    {p}[{2 * k + 3}] = {_real(v)} * {p}[1];" for k, v in enumerate(levels)]
+            lines += ["  }"]
+        e.compute(*each(*lines, *enter(), *map(advance, range(count))))
+        if hold:
+            e.update(f"{started} = true;")
+    else:
+        # b0 是 0 的區段不需要目前的輸入，因此由最後一個這種區段開始計算輸出；前面的留到更新時。
+        first = int(zeros[-1])
+        begin = (f"  Real {du} = {p}[{2 * first}];", f"  Real {u} = {p}[{2 * first + 1}];")
+        e.compute(*each(*begin, *map(advance, range(first, count))))
+        unused = [] if first else [f"  (void){du};"]
+        e.update(*each(*enter(), *map(advance, range(first)), *unused))
+    e.set(
+        lambda i: f"{x}[{_plus(width - 1, f'{width} * {i}')}]" if size > 1 else f"{x}[{width - 1}]"
+    )
+
+
+def _window(e: _Emitter, length: int) -> tuple[str, str]:
+    """記住先前 ``length`` 筆輸入，由舊到新；回傳狀態與保存總和的變數的名稱。"""
+    size, total = e.size(), e.local("t")
+    x = e.state("x", length * size, lambda i: "Real(0)")
+    e.compute(f"Real {total}[{size}];")
+    if length > 1:
+        kept = (length - 1) * size
+        e.update_each(kept, lambda i: f"{x}[{i}] = {x}[{_plus(size, i)}];")
+    e.update_each(size, lambda i: f"{x}[{_plus((length - 1) * size, i)}] = {e.u[0](i)};")
+    return x, total
+
+
+def _fir(e: _Emitter) -> None:
+    coefficients = e.params["coefficients"]
+    length, size = len(coefficients) - 1, e.size()
+    now = _real(coefficients[0])
+    if not length:
+        e.set(lambda i: f"{now} * {e.u[0](i)}")
+        return
+    x, total = _window(e, length)
+    if e.params["initial"] == "hold":
+        started = e.variable("started", "false", "bool")
+        source = e.u[0]("0" if e.shapes[0] == () else f"i % {size}")
+        e.compute(f"for (int i = 0; !{started} && i < {length * size}; ++i) {x}[i] = {source};")
+        e.update(f"{started} = true;")
+    past = e.constant(coefficients[:0:-1])
+    e.compute_each(size, lambda i: f"{total}[{i}] = Real(0);")
+    e.compute(
+        f"for (int k = 0; k < {length}; ++k) {{",
+        f"  for (int i = 0; i < {size}; ++i) {total}[i] += {past('k')} * {x}[{size} * k + i];",
+        "}",
+    )
+    # 第一個係數是 0 時，輸出不可讀取目前的輸入，它可能還沒計算。
+    last = coefficients[0] != 0
+    e.set(lambda i: f"{total}[{i}] + {now} * {e.u[0](i)}" if last else f"{total}[{i}]")
+
+
+def _moving_average(e: _Emitter) -> None:
+    length, size = e.params["count"] - 1, e.size()
+    if not length:
+        e.set(e.u[0])
+        return
+    x, total = _window(e, length)
+    known = e.variable("known", "0", "uint16_t")
+    # 每次重新加總，捨入誤差才不會累積；還沒有資料的部分是 0。
+    e.compute_each(size, lambda i: f"{total}[{i}] = {e.u[0](i)};")
+    e.compute(f"for (int i = 0; i < {length * size}; ++i) {total}[i % {size}] += {x}[i];")
+    e.set(lambda i: f"{total}[{i}] / Real({known} + 1)")
+    e.update(f"if ({known} < {length}) ++{known};")
+
+
 _EMITTERS: Mapping[str, Callable[[_Emitter], None]] = {
     "labcontrol.sources.constant": _constant,
     "labcontrol.math.sum": _sum,
@@ -801,6 +1017,10 @@ _EMITTERS: Mapping[str, Callable[[_Emitter], None]] = {
     "labcontrol.nonlinear.dead_zone": _dead_zone,
     "labcontrol.nonlinear.hysteresis": _hysteresis,
     "labcontrol.control.pid": _pid,
+    "labcontrol.signal.filter": _cascade,
+    "labcontrol.signal.sections": _cascade,
+    "labcontrol.signal.fir": _fir,
+    "labcontrol.signal.moving_average": _moving_average,
 }
 
 # 只記錄或接收訊號，控制板不需要執行。

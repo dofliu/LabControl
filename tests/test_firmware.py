@@ -18,11 +18,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 from test_controller_code import (
+    AVERAGE,
     CONSTANT,
     DELAY,
+    FILTER,
+    FIR,
     GAIN,
     LOOPS,
     PID,
+    SECTIONS,
     TIMED,
     Harness,
     simulate,
@@ -816,6 +820,31 @@ def test_uno_in_lockstep_matches_the_simulation(burn, name):
             pure.advance()
             remote.advance()
     assert lockstep.steps == 101 and lockstep.retries == len(lost) == 11
+
+
+def test_uno_signal_blocks_match_the_simulation(burn):
+    """濾波器、二階區段、FIR 與移動平均在 Uno 執行，記憶體接近上限時仍有餘裕。"""
+    harness = Harness()
+    a, b = harness.input(), harness.input((2,))
+    timed = {"period": 0.1}
+    low = {**timed, "band": "lowpass", "order": 4, "cutoff": 0.05}
+    taps = [0.05, 0.1, 0.2, 0.3, 0.2, 0.1, 0.05]
+    sections = [[0.2, 0.1, 0, 1, -0.7, 0], [0, 1, 0, 1, 0.2, 0]]
+    harness.output(harness.add(FILTER, low, a))
+    harness.output(harness.add(SECTIONS, {**timed, "sections": sections, "initial": "zero"}, b))
+    harness.output(harness.add(FIR, {**timed, "coefficients": taps}, a))
+    harness.output(harness.add(AVERAGE, {**timed, "count": 48}, a))
+    model, path = harness.build()
+    rows = simulate(model, path, 60, drive=harness.drive(np.random.default_rng(5)))
+    code = generate_controller(model, path)
+    assert 0.9 * UNO_MEMORY < code.memory <= UNO_MEMORY
+    uno = burn(code)
+    uno.paint()
+    client, _, _ = connected(uno, 1, {})
+    client.reset_controller(code.id)
+    for k, (u, expected) in enumerate(rows):
+        assert client.step_controller(k, u, 5) == pytest.approx(expected, abs=5e-6), k
+    assert uno.unused() - (UNO_MEMORY - code.memory) >= 64
 
 
 def test_uno_controller_state_is_lost_with_the_connection(burn):

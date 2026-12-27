@@ -44,10 +44,10 @@
 | 輸出與顯示 | [終端](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 輸出與顯示 | [記錄到工作區](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 控制器 | [PID](blocks/control.md) | 完成 | `test_control.py` | 不適用 | M1-14 |
-| 訊號處理 | [濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
-| 訊號處理 | [二階區段濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
-| 訊號處理 | [FIR 濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
-| 訊號處理 | [移動平均](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
+| 訊號處理 | [濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
+| 訊號處理 | [二階區段濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
+| 訊號處理 | [FIR 濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
+| 訊號處理 | [移動平均](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
 | 訊號處理 | [RMS](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 訊號處理 | [峰值](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
