@@ -33,7 +33,7 @@ _ITEM = struct.Struct("<Bf")
 _CONTROLLER = struct.Struct("<BBI")
 _MAX_ENCODED = _HEADER.size + MAX_PAYLOAD + _CHECK.size + 1
 
-_KINDS = (ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.PWM)
+_KINDS = (ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.PWM, ChannelKind.SERVO)
 _DIRECTIONS = (Direction.INPUT, Direction.OUTPUT)
 
 
@@ -65,6 +65,7 @@ class RejectCode(IntEnum):
     CONTROLLER = 8
     STEP = 9
     RESULT = 10
+    CONFLICT = 11
 
     @property
     def label(self) -> str:
@@ -79,6 +80,7 @@ class RejectCode(IntEnum):
             8: "沒有控制器程式，或識別碼不同",
             9: "控制器還沒有重設，或步數不連續",
             10: "控制器的輸出不是有限的數值",
+            11: "選用的通道共用硬體，不能同時使用",
         }[self.value]
 
 
@@ -216,7 +218,7 @@ def unpack_channel(payload: bytes) -> ChannelSpec:
     if kind >= len(_KINDS) or direction >= len(_DIRECTIONS):
         raise PayloadError("不認得通道的種類或方向")
     limits = {}
-    if _KINDS[kind] is ChannelKind.ANALOG:
+    if _KINDS[kind] in (ChannelKind.ANALOG, ChannelKind.SERVO):
         limits = {"minimum": single(minimum), "maximum": single(maximum), "unit": unit}
     try:
         return ChannelSpec(name, _KINDS[kind], _DIRECTIONS[direction], pin=pin, **limits)

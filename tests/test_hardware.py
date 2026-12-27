@@ -29,6 +29,7 @@ LONG = 20.0  # 只用來避免測試卡住
 # 二進位可以精確表示，假時鐘的計算沒有誤差。各項測試的週期都在 0.02 秒以內，較長的等待使用真實時鐘。
 H = 1 / 1024
 ANALOG, DIGITAL, PWM = ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.PWM
+SERVO = ChannelKind.SERVO
 IN, OUT = Direction.INPUT, Direction.OUTPUT
 KINDS = {
     "analog_input": ("AI0", ANALOG, IN),
@@ -36,6 +37,7 @@ KINDS = {
     "digital_input": ("DI0", DIGITAL, IN),
     "digital_output": ("DO0", DIGITAL, OUT),
     "pwm_output": ("PWM0", PWM, OUT),
+    "servo_output": ("SERVO0", SERVO, OUT),
 }
 
 
@@ -64,8 +66,13 @@ def test_channel_follows_the_parameters(kind):
     name, channel_kind, direction = KINDS[kind]
     model = Model(LIBRARY)
     block = model.node(model.add(f"labcontrol.hardware.{kind}")).block
-    limits = {ANALOG: (0, 5, "V"), DIGITAL: (None, None, None), PWM: (0, 1, "1")}[channel_kind]
-    given = limits if channel_kind is ANALOG else ()
+    limits = {
+        ANALOG: (0, 5, "V"),
+        DIGITAL: (None, None, None),
+        PWM: (0, 1, "1"),
+        SERVO: (0.001, 0.002, "s"),
+    }[channel_kind]
+    given = limits if channel_kind in (ANALOG, SERVO) else ()
     spec = ChannelSpec(name, channel_kind, direction, *given)
     assert block.channel == spec
     assert (spec.minimum, spec.maximum, spec.unit) == limits
@@ -84,6 +91,8 @@ def test_channel_follows_the_parameters(kind):
         ("pwm_output", {"channel": "腳位"}, "名稱不合規定"),
         ("analog_output", {"minimum": 5.0}, "範圍不合規定"),
         ("analog_input", {"minimum": 3.0, "maximum": 2.0}, "範圍不合規定"),
+        ("servo_output", {"minimum": 0.0}, "範圍不合規定"),
+        ("servo_output", {"minimum": 0.002}, "範圍不合規定"),
         ("analog_input", {"offset": 0.1}, "沒有小於"),
         ("digital_input", {"period": 0.0}, "超出範圍"),
     ],
@@ -101,6 +110,7 @@ def test_bad_parameters_name_the_block(kind, params, message):
         ("analog_input", {"minimum": -1.0, "maximum": 0.5}, -1.0, 0.5),
         ("analog_output", {"minimum": -1.0, "maximum": 0.5}, -1.0, 0.5),
         ("pwm_output", {}, 0.0, 1.0),
+        ("servo_output", {"minimum": 0.25, "maximum": 1.5}, 0.25, 1.5),
     ],
 )
 def test_simulation_samples_holds_and_limits(kind, params, low, high):
@@ -115,6 +125,17 @@ def test_simulation_samples_holds_and_limits(kind, params, low, high):
     at = np.rint(record.time / H).astype(int)
     assert set(at) >= set(k[k % 4 == 1])
     np.testing.assert_allclose(record.values, wave.clip(low, high)[at], atol=1e-13)
+
+
+@pytest.mark.parametrize(
+    ("command", "sent"),
+    [(0.0, 0.0), (-0.0, 0.0), (1e-9, 0.001), (-1.0, 0.001), (0.0015, 0.0015), (1.0, 0.002)],
+)
+def test_servo_output_keeps_zero_as_no_pulses(command, sent):
+    record = run(
+        one_block("servo_output", {}, ("labcontrol.sources.constant", {"value": command})), H
+    )
+    assert set(record.values) == {sent}
 
 
 @pytest.mark.parametrize("kind", ["digital_input", "digital_output"])
@@ -146,7 +167,7 @@ def test_input_without_a_simulated_value(kind, params, expected):
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
-@pytest.mark.parametrize("kind", ["analog_input", "analog_output", "pwm_output"])
+@pytest.mark.parametrize("kind", ["analog_input", "analog_output", "pwm_output", "servo_output"])
 def test_values_that_are_not_finite_are_not_hidden(kind, bad):
     model = Model(LIBRARY)
     block = model.node(model.add(f"labcontrol.hardware.{kind}")).block

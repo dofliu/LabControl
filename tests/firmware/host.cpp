@@ -38,6 +38,7 @@ class Host : public Board {
   void write(const Channel &channel, float value, bool first) override {
     violations += !channel.output() || driving[channel.pin] != (first ? nullptr : &channel);
     driving[channel.pin] = &channel;
+    for (const Channel *other : driving) violations += other && LC_CONFLICT(channel, *other);
     outputs[channel.pin] = value;
   }
   void release(const Channel &channel) override {

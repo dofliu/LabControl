@@ -198,6 +198,16 @@ CASES = [
             ("pwm_output", "B3"),
         )
     ),
+    (
+        "hardware.servo_output",
+        {
+            "channel": "B4",
+            "minimum": Quantity(200, "ms"),
+            "maximum": 1.1,
+            "period": 0.05,
+            "offset": 0.02,
+        },
+    ),
 ]
 
 

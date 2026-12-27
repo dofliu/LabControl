@@ -73,12 +73,14 @@ class SimulatedFirmware:
         salt: int | None = None,
         version: int = VERSION,
         controller: SimulatedController | None = None,
+        conflict: Callable[[ChannelSpec, ChannelSpec], bool] = lambda a, b: False,
     ) -> None:
         self.channels = tuple(channels)
         self.inputs: dict[str, Source] = {}
         self._clock = clock
         self._version = version
         self._controller = controller
+        self._conflict = conflict  # 兩個不同腳位的通道是否共用硬體，因此不能同時使用
         self.reset(salt)
 
     def reset(self, salt: int | None = None) -> None:
@@ -197,12 +199,15 @@ class SimulatedFirmware:
         watchdog, selected = unpack_setup(payload)
         if watchdog == 0:
             raise _Refused(RejectCode.VALUE)
-        pins = set()
+        checked: list[ChannelSpec] = []
         for index, safe in selected.items():
             channel = self._channel(index)
-            if channel.pin in pins:
-                raise _Refused(RejectCode.CHANNEL)
-            pins.add(channel.pin)
+            for other in checked:
+                if other.pin == channel.pin:
+                    raise _Refused(RejectCode.CHANNEL)
+                if self._conflict(other, channel):
+                    raise _Refused(RejectCode.CONFLICT)
+            checked.append(channel)
             if channel.direction is Direction.INPUT:
                 if safe != 0:
                     raise _Refused(RejectCode.VALUE)
@@ -213,7 +218,11 @@ class SimulatedFirmware:
         self._parked = {
             index: value
             for index, value in (self._parked | self._driven).items()
-            if self.channels[index].pin not in pins or index in selected
+            if index in selected
+            or not any(
+                c.pin == self.channels[index].pin or self._conflict(c, self.channels[index])
+                for c in checked
+            )
         }
         self._driven = {}
         self._selected = selected
@@ -294,6 +303,7 @@ class SimulatedFirmware:
             valid = value in (0.0, 1.0)
         else:  # NaN 的比較結果都是假，因此也會拒絕
             valid = _single(channel.minimum) <= value <= _single(channel.maximum)
+            valid = valid or channel.stops(value)
         if not valid:
             raise _Refused(RejectCode.VALUE)
 

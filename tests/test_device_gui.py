@@ -492,6 +492,33 @@ def test_dialog_lists_every_problem_in_order(qtbot):
     assert dialog.rows["AO0"].fields["maximum"].placeholderText() == "5"
 
 
+def test_dialog_sets_up_a_servo(qtbot):
+    dialog = DeviceDialog(found_of(("servo_output", "SERVO0"), ("servo_output", "S")))
+    qtbot.addWidget(dialog)
+    assert "SERVO0（伺服輸出，s）" in dialog.rows["SERVO0"].label.text()
+    fields = dialog.rows["SERVO0"].fields
+    assert (fields["minimum"].placeholderText(), fields["maximum"].placeholderText()) == (
+        "0.0005",
+        "0.0025",
+    )
+    enter(
+        dialog,
+        SERVO0={"safe": "0", "minimum": "0", "rate": "0.001"},
+        S={"channel": "SERVO1", "safe": "0.0001", "rate": "0.001"},
+    )
+    text = dialog.message.text()
+    assert "通道「SERVO0」：下限不合規定：0 代表停止脈波" in text
+    assert "通道「S」：安全值不合規定" in text and "或以 0 停止脈波" in text
+    assert not dialog.connect_button.isEnabled()
+    enter(dialog, SERVO0={"minimum": "0.001", "maximum": "0.002"}, S={"safe": "0.0015"})
+    assert dialog.connect_button.isEnabled(), dialog.message.text()
+    dialog.accept()
+    assert dialog.connection.describe_outputs() == (
+        "SERVO0（模型的「SERVO0」）：0.001 到 0.002 s，安全值 0 s（停止脈波），每秒最多改變：0.001 s",
+        "SERVO1（模型的「S」）：0.0005 到 0.0025 s，安全值 0.0015 s，每秒最多改變：0.001 s",
+    )
+
+
 def test_dialog_passes_exactly_what_was_entered(qtbot):
     """隨機填寫合格的內容：連線使用的限制和輸入的相同，留白時是裝置的範圍。"""
     rng = random.Random(3)

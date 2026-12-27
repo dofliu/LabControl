@@ -29,6 +29,7 @@ from labcontrol.io.device import (
 from labcontrol.io.simulated import GENERIC_CHANNELS, FaultKind, Operation, SimulatedDevice
 
 ANALOG, DIGITAL, PWM = ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.PWM
+SERVO = ChannelKind.SERVO
 IN, OUT = Direction.INPUT, Direction.OUTPUT
 
 
@@ -70,6 +71,12 @@ def device(clock):
         (("D0", DIGITAL, IN, 0.0, 1.0), "範圍"),
         (("D0", DIGITAL, IN, None, None, "V"), "範圍"),
         (("P0", PWM, IN), "PWM"),
+        (("S0", SERVO, IN, 0.001, 0.002), "伺服"),
+        (("S0", SERVO, OUT), "範圍"),
+        (("S0", SERVO, OUT, 0.0, 0.002), "範圍"),
+        (("S0", SERVO, OUT, 0.002, 0.001), "範圍"),
+        (("S0", SERVO, OUT, 0.001, math.inf), "範圍"),
+        (("S0", SERVO, OUT, 1.0, 2.0, "ms"), "單位"),
     ],
 )
 def test_bad_channel_specs_are_rejected(args, words):
@@ -86,10 +93,27 @@ def test_channel_units_must_be_si():
 
 def test_channel_labels_and_default_pin():
     assert {c.label for c in GENERIC_CHANNELS} == {
-        "類比輸入", "類比輸出", "數位輸入", "數位輸出", "PWM輸出",
+        "類比輸入", "類比輸出", "數位輸入", "數位輸出", "PWM輸出", "伺服輸出",
     }  # fmt: skip
     assert ChannelSpec("D3", DIGITAL, IN).pin == "D3"
     assert ChannelSpec("P3", PWM, OUT, pin="D3").pin == "D3"
+
+
+@pytest.mark.parametrize("value", [0, 0.0, -0.0, 0.0005, 0.0015, 0.0025])
+def test_servo_accepts_a_pulse_or_no_pulses(device, value):
+    device.connect("SERVO0")
+    device.write({"SERVO0": value})
+    assert device.output("SERVO0") == value
+
+
+@pytest.mark.parametrize("value", [1e-9, 0.00049, 0.00251, -0.0015, math.nan])
+def test_servo_refuses_other_widths(device, value):
+    device.connect("SERVO0")
+    with pytest.raises(ChannelError) as caught:
+        device.write({"SERVO0": value})
+    if not math.isnan(value):
+        assert "使用 0.0005 到 0.0025 s，或以 0 停止脈波" in str(caught.value)
+    assert device.output("SERVO0") is None
 
 
 # 生命週期
@@ -324,7 +348,9 @@ def test_random_sequences_match_an_independent_state_machine():
         device = SimulatedDevice(timeout=1.0, clock=lambda: 0.0, sleep=lambda s: None)
         state, plugged, link, output, pending = "closed", True, False, None, {}
         for _ in range(40):
-            step = rng.choice(["connect", "read", "write", "write", "close", "unplug", "plug", "fault"])
+            step = rng.choice(
+                ["connect", "read", "write", "write", "close", "unplug", "plug", "fault"]
+            )
             if step == "fault":
                 op = rng.choice(["connect", "read", "write"])
                 if op in pending:
@@ -472,9 +498,7 @@ def test_noise_cannot_leave_the_range(device):
     assert min(values) >= 0.0
 
 
-@pytest.mark.parametrize(
-    "options", [{"skip": -1}, {"count": 0}, {"skip": 0.5}, {"applied": True}]
-)
+@pytest.mark.parametrize("options", [{"skip": -1}, {"count": 0}, {"skip": 0.5}, {"applied": True}])
 def test_bad_faults(device, options):
     with pytest.raises(DeviceError):
         device.inject(FaultKind.TIMEOUT, Operation.READ, **options)
@@ -628,7 +652,8 @@ def test_threads_take_turns():
 
 
 @pytest.mark.parametrize(
-    ("values", "reason"), [({}, "沒有安全值"), ({"AO0": 6.0}, "超出範圍"), ({"AO0": True}, "需要一個數值")]
+    ("values", "reason"),
+    [({}, "沒有安全值"), ({"AO0": 6.0}, "超出範圍"), ({"AO0": True}, "需要一個數值")],
 )
 def test_unusable_fallback_is_rejected_before_connecting(values, reason):
     device = SimulatedDevice()

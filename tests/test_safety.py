@@ -191,8 +191,52 @@ def test_limits_match_exact_arithmetic(outputs, device, clock):
     assert reached > 500
 
 
+def test_servo_moves_gradually_only_between_pulses(device, clock):
+    """0 是停止脈波：停止與重新開始都不經過端點，兩個脈寬之間才限制變化率。"""
+    limit = OutputLimit(safe=0.0, minimum=0.001, maximum=0.002, rate=0.001)
+    outputs = Manual(device, {"SERVO0": limit}, clock=clock)
+    outputs.connect()
+    assert device.output("SERVO0") == 0.0
+    outputs.enable()
+
+    def send(value):
+        clock.now += 0.1
+        sent = outputs.write({"SERVO0": value})["SERVO0"]
+        assert sent == device.output("SERVO0")
+        return sent
+
+    assert send(0.0) == 0.0
+    assert send(0.0015) == 0.0015  # 不先轉到 0.001
+    assert [send(0.0018) for _ in range(4)] == pytest.approx([0.0016, 0.0017, 0.0018, 0.0018])
+    assert send(0.0) == 0.0  # 立即停止，不逐步縮短
+    assert send(0.0024) == 0.002  # 仍受上下限限制
+    assert send(1e-9) == pytest.approx(0.0019)  # 不是 0，因此以下限為目標
+    outputs.write({"SERVO0": 0.0019})
+    outputs.emergency_stop()
+    assert device.output("SERVO0") == 0.0
+    outputs.close()
+
+
+def test_servo_may_hold_a_position_as_its_safe_value(device, clock):
+    limit = OutputLimit(safe=0.0015, minimum=0.001, maximum=0.002, rate=0.001)
+    outputs = Manual(device, {"SERVO0": limit}, clock=clock)
+    outputs.connect()
+    outputs.enable()
+    clock.now += 0.1
+    assert outputs.write({"SERVO0": 0.002})["SERVO0"] == pytest.approx(0.0016)
+    outputs.disable()
+    assert device.output("SERVO0") == 0.0015
+    outputs.close()
+
+
+@pytest.mark.parametrize("name", ["minimum", "maximum"])
+def test_servo_limits_cannot_be_zero(device, name):
+    with pytest.raises(ChannelError, match="停止脈波"):
+        SafeOutputs(device, {"SERVO0": OutputLimit(0.0, rate=1.0, **{name: 0.0})})
+
+
 def test_starting_from_a_safe_value_outside_the_limits(device, clock):
-    """伺服馬達：安全值是不送脈波，不可逐步經過過短的脈波。"""
+    """安全值在上下限之外時，先到最近的端點，不可逐步經過不允許的範圍。"""
     limit = OutputLimit(safe=0.0, minimum=0.025, maximum=0.12, rate=0.1)
     outputs = Manual(device, {"PWM0": limit}, clock=clock)
     outputs.connect()

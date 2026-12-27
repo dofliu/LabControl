@@ -104,7 +104,8 @@ class _Row:
             for name in ("safe", "minimum", "maximum", "rate"):
                 self.fields[name] = QLineEdit()
             self.fields["rate"].setPlaceholderText(f"數值或「{UNLIMITED}」")
-            self.fields["safe"].setPlaceholderText("必填")
+            servo = wanted.kind is ChannelKind.SERVO
+            self.fields["safe"].setPlaceholderText("必填，0 是停止脈波" if servo else "必填")
         else:
             self.fields["reading"] = QLineEdit("0")
         titles = {

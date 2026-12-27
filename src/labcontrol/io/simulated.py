@@ -35,6 +35,7 @@ def _generic_channels() -> tuple[ChannelSpec, ...]:
         *(ChannelSpec(f"DI{n}", digital, read) for n in range(4)),
         *(ChannelSpec(f"DO{n}", digital, write) for n in range(4)),
         *(ChannelSpec(f"PWM{n}", pwm, write) for n in range(2)),
+        *(ChannelSpec(f"SERVO{n}", ChannelKind.SERVO, write, 0.0005, 0.0025) for n in range(2)),
     )
 
 

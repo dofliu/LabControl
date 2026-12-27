@@ -219,6 +219,11 @@ class Client:
                 "太久沒有收到命令，裝置的看門狗已經把輸出改為安全值",
                 fix="確認電腦沒有停頓，再重新啟用輸出",
             )
+        if code is RejectCode.CONFLICT:
+            return DeviceError(
+                "選用的通道共用控制板的同一個計時器，不能同時使用",
+                fix="改用其他腳位；Uno 與 Nano 的 SERVO9、SERVO10 不能和 PWM9、PWM10 一起使用",
+            )
         if code is RejectCode.CONTROLLER:
             return DeviceStateError(
                 "控制板上沒有這個控制器的程式",

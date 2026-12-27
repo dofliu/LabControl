@@ -1,4 +1,4 @@
-"""硬體 I/O 模組：類比輸入／輸出、數位輸入／輸出、PWM 輸出。
+"""硬體 I/O 模組：類比輸入／輸出、數位輸入／輸出、PWM 輸出、伺服輸出。
 
 模組不接觸裝置，只說明要使用哪個通道。輸入模組在模擬時輸出「模擬值」，連接裝置時由引擎把
 「模擬值」換成實際的讀值；輸出模組算出命令，由引擎經過安全管理送出。因此同一個模型不必修改
@@ -68,7 +68,12 @@ class _Ranged(HardwareBlock):
 
 
 def _spec(
-    kind: ChannelKind, direction: Direction, prefix: str, description: str, unit: str | None
+    kind: ChannelKind,
+    direction: Direction,
+    prefix: str,
+    description: str,
+    unit: str | None,
+    limits: tuple[ParamSpec, ...] = (),
 ) -> BlockSpec:
     reads = direction is Direction.INPUT
     signal = SignalKind.BOOLEAN if kind is ChannelKind.DIGITAL else SignalKind.NUMBER
@@ -88,7 +93,7 @@ def _spec(
                 ParamKind.TEXT,
                 description="以英文字母開頭，只含英文字母、數字與底線",
             ),
-            *(_RANGE if kind is ChannelKind.ANALOG else ()),
+            *limits,
             *TIMING,
         ),
         SampleTime.discrete("0.1"),
@@ -109,14 +114,18 @@ class AnalogInput(_Analog):
     """讀取電壓。"""
 
     direction = Direction.INPUT
-    spec = _spec(ChannelKind.ANALOG, direction, "AI", "讀取裝置的電壓；模擬時改用接入的模擬值", "V")
+    spec = _spec(
+        ChannelKind.ANALOG, direction, "AI", "讀取裝置的電壓；模擬時改用接入的模擬值", "V", _RANGE
+    )
 
 
 class AnalogOutput(_Analog):
     """輸出電壓。"""
 
     direction = Direction.OUTPUT
-    spec = _spec(ChannelKind.ANALOG, direction, "AO", "由裝置輸出電壓；模擬時只輸出到其他模組", "V")
+    spec = _spec(
+        ChannelKind.ANALOG, direction, "AO", "由裝置輸出電壓；模擬時只輸出到其他模組", "V", _RANGE
+    )
 
 
 class DigitalInput(_Digital):
@@ -164,10 +173,36 @@ class PwmOutput(_Ranged):
         return ChannelSpec(self.params["channel"], ChannelKind.PWM, Direction.OUTPUT)
 
 
+class ServoOutput(_Ranged):
+    """輸出伺服馬達的脈寬；0 是停止脈波，不會變成下限。"""
+
+    spec = _spec(
+        ChannelKind.SERVO,
+        Direction.OUTPUT,
+        "SERVO",
+        "由裝置每 20 ms 輸出一個脈波，命令是脈寬，0 是停止脈波；模擬時只輸出到其他模組",
+        "s",
+        (
+            ParamSpec("minimum", "最短脈寬", 1e-3, unit="s"),
+            ParamSpec("maximum", "最長脈寬", 2e-3, unit="s"),
+        ),
+    )
+
+    def define_channel(self) -> ChannelSpec:
+        p = self.params
+        return ChannelSpec(
+            p["channel"], ChannelKind.SERVO, Direction.OUTPUT, p["minimum"], p["maximum"]
+        )
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        return u if self.channel.stops(u[0]) else super().outputs(t, u, xc, xd)
+
+
 BLOCKS: tuple[type[Block], ...] = (
     AnalogInput,
     AnalogOutput,
     DigitalInput,
     DigitalOutput,
     PwmOutput,
+    ServoOutput,
 )

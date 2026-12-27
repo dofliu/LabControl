@@ -65,8 +65,8 @@ class OutputLimit:
     類比與 PWM 都要填 ``rate``（每秒最多改變多少），確定不需要限制時填 ``math.inf``；
     省略 ``minimum`` 與 ``maximum`` 時使用裝置的範圍。數位通道只填安全值。
 
-    安全值可以在上下限之外，但必須在裝置的範圍內。例如伺服馬達的占空比只能在一小段範圍，
-    安全值則是 0，也就是不送脈波。
+    安全值可以在上下限之外，但必須是裝置接受的值。伺服的安全值與命令都可以是 0，代表停止
+    脈波；停止時不知道實際的角度，因此下一個脈寬直接送出，不受變化率限制。
     """
 
     safe: float | bool
@@ -89,7 +89,11 @@ class _Output:
         """套用上下限與變化率。"""
         if self.channel.kind is ChannelKind.DIGITAL:
             return bool(value)
+        if self.channel.stops(value):
+            return 0.0
         target = self._clamped(value)
+        if self.channel.stops(last):
+            return target  # 由端點逐步改變反而會先轉到端點
         # 由範圍外的安全值開始時，先到最近的端點，不可逐步經過不允許的範圍。
         start = self._clamped(last)
         if math.isinf(self.rate):
@@ -494,6 +498,8 @@ class SafeOutputs:
         maximum = channel.maximum if limit.maximum is None else limit.maximum
         for what, value in (("下限", minimum), ("上限", maximum)):
             problem = channel.problem(value)
+            if channel.stops(value):
+                problem = "0 代表停止脈波", f"使用 {channel.minimum:g} s 以上的脈寬"
             if problem is not None:
                 raise self._error(ChannelError, f"的{what}不合規定：{problem[0]}", problem[1], name)
         if minimum > maximum:

@@ -266,9 +266,10 @@ class Connection:
                 text = f"安全值{'真' if limit.safe else '假'}"
             else:
                 rate = "不限制" if math.isinf(limit.rate) else f"{limit.rate:g}{unit}"
+                stops = "（停止脈波）" if channels[name].stops(limit.safe) else ""
                 text = (
                     f"{limit.minimum:g} 到 {limit.maximum:g}{unit}，"
-                    f"安全值 {limit.safe:g}{unit}，每秒最多改變：{rate}"
+                    f"安全值 {limit.safe:g}{unit}{stops}，每秒最多改變：{rate}"
                 )
             lines.append(f"{name}（模型的「{names[name]}」）：{text}")
         return tuple(lines)

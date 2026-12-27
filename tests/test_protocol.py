@@ -356,6 +356,31 @@ def test_shared_pin_is_refused():
     assert firmware.outputs == {}
 
 
+def test_channels_that_share_a_timer():
+    channels = [
+        ChannelSpec("PWM9", ChannelKind.PWM, Direction.OUTPUT, pin="D9"),
+        ChannelSpec("SERVO10", ChannelKind.SERVO, Direction.OUTPUT, 0.0005, 0.0025, pin="D10"),
+    ]
+    clock = FakeClock()
+    firmware = SimulatedFirmware(
+        channels, clock=clock, conflict=lambda a, b: {a.name, b.name} == {"PWM9", "SERVO10"}
+    )
+    client = Client(Loopback(firmware, sleep=clock.sleep), clock=clock)
+    client.open()
+    assert client.describe(1) == channels[1]
+    client.setup(1, {0: 0})
+    client.write({0: 0.5})
+    with pytest.raises(DeviceError, match="同一個計時器"):
+        client.setup(1, {0: 0, 1: 0})
+    assert firmware.outputs == {"PWM9": 0.5}
+    client.setup(1, {1: 0})  # 計時器改為伺服使用，先前的 PWM 停止
+    assert firmware.outputs == {}
+    with pytest.raises(DeviceError, match="超出範圍"):
+        client.write({1: 0.0004})
+    client.write({1: 0.0005})
+    client.write({1: 0})
+
+
 @pytest.mark.parametrize("seconds", [0, 0.0004, 65.6, -1])
 def test_watchdog_range(seconds):
     with pytest.raises(DeviceError, match="看門狗的時間"):

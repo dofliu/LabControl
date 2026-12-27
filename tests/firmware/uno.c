@@ -2,18 +2,27 @@
 // 時間是模擬的時間，和電腦的速度無關；送入的位元組依鮑率 115200 的間隔到達。
 #include <simavr/avr_adc.h>
 #include <simavr/avr_ioport.h>
+#include <simavr/avr_timer.h>
 #include <simavr/avr_uart.h>
 #include <simavr/sim_avr.h>
 #include <simavr/sim_elf.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define BYTE_CYCLES (16000000 * 10 / 115200)
 
 typedef struct {
   avr_t *avr;
+  avr_timer_t *timer1;
   uint8_t in[8192], out[8192];
   unsigned in_start, in_end, out_size;
   avr_cycle_count_t next;
+  struct {
+    avr_cycle_count_t cycle;
+    uint8_t pin, level;
+  } edges[4096];
+  unsigned edge_count;
+  uint8_t levels[2];
 } uno_t;
 
 static void sent(struct avr_irq_t *irq, uint32_t value, void *param) {
@@ -22,8 +31,46 @@ static void sent(struct avr_irq_t *irq, uint32_t value, void *param) {
   if (uno->out_size < sizeof uno->out) uno->out[uno->out_size++] = value;
 }
 
+// 腳位 9 與 10（PB1、PB2）每次改變電位的時刻。
+static void edge(uno_t *uno, uint8_t pin, uint32_t value) {
+  if (uno->edge_count == sizeof uno->edges / sizeof *uno->edges) return;
+  if (uno->levels[pin - 9] == value) return;
+  uno->levels[pin - 9] = value;
+  uno->edges[uno->edge_count].cycle = uno->avr->cycle;
+  uno->edges[uno->edge_count].pin = pin;
+  uno->edges[uno->edge_count++].level = value;
+}
+static void edge9(struct avr_irq_t *irq, uint32_t value, void *param) {
+  (void)irq;
+  edge(param, 9, value & 1);
+}
+static void edge10(struct avr_irq_t *irq, uint32_t value, void *param) {
+  (void)irq;
+  edge(param, 10, value & 1);
+}
+
 static avr_irq_t *uart(uno_t *uno, int which) {
   return avr_io_getirq(uno->avr, AVR_IOCTL_UART_GETIRQ('0'), which);
+}
+
+static avr_timer_t *timer1(avr_t *avr) {
+  for (avr_io_t *io = avr->io_port; io; io = io->next)
+    if (!strcmp(io->kind, "timer") && ((avr_timer_t *)io)->name == '1') return (avr_timer_t *)io;
+  return NULL;
+}
+
+// simavr 1.6 在以 ICR1 為上限的 PWM 模式（伺服使用）中，忽略之後寫入的 OCR1A 與 OCR1B。
+// 依資料手冊補上：新的值由下一個週期開始使用。這一個週期的比對已經排定，因此不受影響。
+static void use_compare(uno_t *uno) {
+  avr_timer_t *timer = uno->timer1;
+  if (timer->wgm_op_mode_kind != avr_timer_wgm_pwm || timer->mode.top != avr_timer_wgm_reg_icr)
+    return;
+  for (int i = 0; i < 2; i++) {
+    avr_timer_comp_t *compare = &timer->comp[i];
+    const uint8_t *data = uno->avr->data;
+    compare->comp_cycles =
+        timer->cs_div_value * (1 + (data[compare->r_ocr] | data[compare->r_ocrh] << 8));
+  }
 }
 
 uno_t *uno_new(const char *path) {
@@ -35,10 +82,13 @@ uno_t *uno_new(const char *path) {
   avr_load_firmware(uno->avr, &firmware);
   uno->avr->frequency = 16000000;
   uno->avr->vcc = uno->avr->avcc = uno->avr->aref = 5000;
+  uno->timer1 = timer1(uno->avr);
   uno->avr->log = LOG_ERROR;
   uint32_t flags = 0;  // 不顯示內容，也不讓等待的迴圈休眠
   avr_ioctl(uno->avr, AVR_IOCTL_UART_SET_FLAGS('0'), &flags);
   avr_irq_register_notify(uart(uno, UART_IRQ_OUTPUT), sent, uno);
+  avr_irq_register_notify(avr_io_getirq(uno->avr, AVR_IOCTL_IOPORT_GETIRQ('B'), 1), edge9, uno);
+  avr_irq_register_notify(avr_io_getirq(uno->avr, AVR_IOCTL_IOPORT_GETIRQ('B'), 2), edge10, uno);
   return uno;
 }
 
@@ -56,6 +106,7 @@ int uno_run(uno_t *uno, unsigned microseconds, int until_reply) {
       avr_raise_irq(uart(uno, UART_IRQ_INPUT), uno->in[uno->in_start++]);
       uno->next = avr->cycle + BYTE_CYCLES;
     }
+    use_compare(uno);
     const int state = avr_run(avr);
     if (state == cpu_Done || state == cpu_Crashed) return 0;
     if (until_reply && uno->out_size > 1 && !uno->out[uno->out_size - 1]) break;
@@ -68,6 +119,18 @@ unsigned uno_receive(uno_t *uno, uint8_t *out) {
   for (unsigned i = 0; i < size; i++) out[i] = uno->out[i];
   uno->out_size = 0;
   return size;
+}
+
+// 取出累積的電位變化：時刻（秒）、腳位與新的電位。
+unsigned uno_edges(uno_t *uno, double *times, uint8_t *pins, uint8_t *levels) {
+  const unsigned count = uno->edge_count;
+  for (unsigned i = 0; i < count; i++) {
+    times[i] = uno->edges[i].cycle / 16e6;
+    pins[i] = uno->edges[i].pin;
+    levels[i] = uno->edges[i].level;
+  }
+  uno->edge_count = 0;
+  return count;
 }
 
 double uno_time(uno_t *uno) {

@@ -59,7 +59,17 @@ const labcontrol::Channel LC_CHANNELS[] = {
     {labcontrol::PWM_OUT, 9, 9},
     {labcontrol::PWM_OUT, 10, 10},
     {labcontrol::PWM_OUT, 11, 11},
+    // 伺服只能使用計時器 1 的兩支腳位
+    {labcontrol::SERVO_OUT, 9, 9},
+    {labcontrol::SERVO_OUT, 10, 10},
 };
+
+// 9 與 10 共用計時器 1，不能一個輸出 PWM、另一個控制伺服。
+inline bool LC_CONFLICT(const labcontrol::Channel &a, const labcontrol::Channel &b) {
+  const bool shared = (a.pin == 9 || a.pin == 10) && (b.pin == 9 || b.pin == 10);
+  return shared && ((a.type == labcontrol::SERVO_OUT && b.type == labcontrol::PWM_OUT) ||
+                    (a.type == labcontrol::PWM_OUT && b.type == labcontrol::SERVO_OUT));
+}
 
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 
@@ -115,7 +125,17 @@ const labcontrol::Channel LC_CHANNELS[] = {
     {labcontrol::PWM_OUT, 25, 25},
     {labcontrol::PWM_OUT, 26, 26},
     {labcontrol::PWM_OUT, 27, 27},
+    // 編號最大的 LEDC 通道留給伺服，見 board.h；最多 6 個
+    {labcontrol::SERVO_OUT, 18, 18},
+    {labcontrol::SERVO_OUT, 19, 19},
+    {labcontrol::SERVO_OUT, 21, 21},
+    {labcontrol::SERVO_OUT, 22, 22},
 };
+
+// PWM 與伺服使用不同的計時器，沒有衝突。
+inline bool LC_CONFLICT(const labcontrol::Channel &, const labcontrol::Channel &) {
+  return false;
+}
 
 #else
 #error "還沒有這塊板子的腳位設定：請在 config.h 加入通道的清單"
@@ -125,5 +145,5 @@ const uint8_t LC_CHANNEL_COUNT = sizeof LC_CHANNELS / sizeof LC_CHANNELS[0];
 static_assert(sizeof LC_CHANNELS / sizeof LC_CHANNELS[0] <= labcontrol::MAX_CHANNELS,
               "通道太多：減少通道，或提高 MAX_CHANNELS 並確認記憶體足夠");
 
-const labcontrol::Info LC_INFO = {LC_BOARD_NAME, "0.2.0", LC_CHANNELS, LC_CHANNEL_COUNT,
-                                  LC_ANALOG_MAXIMUM};
+const labcontrol::Info LC_INFO = {LC_BOARD_NAME,    "0.3.0",           LC_CHANNELS,
+                                  LC_CHANNEL_COUNT, LC_ANALOG_MAXIMUM, LC_CONFLICT};

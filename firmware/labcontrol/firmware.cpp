@@ -31,6 +31,7 @@ enum Reject : uint8_t {
   BAD_CONTROLLER = 8,
   BAD_STEP = 9,
   BAD_RESULT = 10,
+  BAD_CONFLICT = 11,
 };
 
 const uint8_t ITEM_SIZE = 5;  // 通道編號與單精度數值
@@ -232,17 +233,21 @@ uint8_t Firmware::describe(const uint8_t *data, uint8_t size) {
   if (data[0] >= info_.count) return BAD_CHANNEL;
   const Channel &channel = info_.channels[data[0]];
   const bool analog = channel.type == ANALOG_IN || channel.type == ANALOG_OUT;
-  put(analog ? 0 : channel.type == PWM_OUT ? 2 : 1);
+  const bool servo = channel.type == SERVO_OUT;
+  put(analog ? 0 : channel.type == PWM_OUT ? 2 : servo ? 3 : 1);
   put(channel.output());
-  putFloat(0);
-  putFloat(analog ? info_.analogMaximum : 1);
+  putFloat(servo ? SERVO_MINIMUM : 0);
+  putFloat(servo ? SERVO_MAXIMUM : analog ? info_.analogMaximum : 1);
 
-  char text[8];
+  char text[9];
   char *end = text;
   if (channel.type == PWM_OUT) {
     *end++ = 'P';
     *end++ = 'W';
     *end++ = 'M';
+  } else if (servo) {
+    strcpy(end, "SERVO");
+    end += 5;
   } else {
     *end++ = analog ? 'A' : 'D';
     *end++ = channel.output() ? 'O' : 'I';
@@ -252,7 +257,7 @@ uint8_t Firmware::describe(const uint8_t *data, uint8_t size) {
   *end++ = '0' + channel.number % 10;
   *end = 0;
   putText(text);
-  putText(analog ? "V" : channel.type == PWM_OUT ? "1" : "");
+  putText(analog ? "V" : channel.type == PWM_OUT ? "1" : servo ? "s" : "");
   board_.pinName(channel.pin, text);
   putText(text);
   return ACCEPTED;
@@ -268,8 +273,11 @@ uint8_t Firmware::setup(const uint8_t *data, uint8_t size) {
   for (uint8_t i = 0; i < size; i += ITEM_SIZE) {
     if (items[i] >= info_.count) return BAD_CHANNEL;
     const Channel &channel = info_.channels[items[i]];
-    for (uint8_t j = 0; j < i; j += ITEM_SIZE)
-      if (info_.channels[items[j]].pin == channel.pin) return BAD_CHANNEL;
+    for (uint8_t j = 0; j < i; j += ITEM_SIZE) {
+      const Channel &other = info_.channels[items[j]];
+      if (other.pin == channel.pin) return BAD_CHANNEL;
+      if (info_.conflict(other, channel)) return BAD_CONFLICT;
+    }
     const float safe = loadFloat(items + i + 1);
     if (channel.output() ? !valid(channel, safe) : safe != 0) return BAD_VALUE;
   }
@@ -284,13 +292,16 @@ uint8_t Firmware::setup(const uint8_t *data, uint8_t size) {
     selected_[items[i]] = true;
     safe_[items[i]] = loadFloat(items + i + 1);
   }
-  // 腳位改為其他用途時，先停止原本的輸出。
+  // 腳位或它使用的硬體改為其他用途時，先停止原本的輸出。
   for (uint8_t i = 0; i < info_.count; i++) {
     if (drive_[i] == IDLE || selected_[i]) continue;
     for (uint8_t j = 0; j < size; j += ITEM_SIZE) {
-      if (info_.channels[items[j]].pin != info_.channels[i].pin) continue;
+      const Channel &wanted = info_.channels[items[j]];
+      if (wanted.pin != info_.channels[i].pin && !info_.conflict(wanted, info_.channels[i]))
+        continue;
       board_.release(info_.channels[i]);
       drive_[i] = IDLE;
+      break;
     }
   }
   for (uint8_t i = 0; i < size; i += ITEM_SIZE) {
@@ -403,6 +414,8 @@ bool Firmware::usable(uint8_t index, bool output) const {
 
 bool Firmware::valid(const Channel &channel, float value) const {
   if (channel.type == DIGITAL_OUT) return value == 0 || value == 1;
+  if (channel.type == SERVO_OUT)
+    return value == 0 || (value >= SERVO_MINIMUM && value <= SERVO_MAXIMUM);
   // NaN 的比較結果都是假，因此也會拒絕。
   return value >= 0 && value <= (channel.type == PWM_OUT ? 1 : info_.analogMaximum);
 }

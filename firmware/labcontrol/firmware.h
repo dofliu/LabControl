@@ -20,9 +20,13 @@ const uint8_t MAX_CHANNELS = 48;  // 每個通道使用 10 個位元組的記憶
 const uint8_t MAX_INPUTS = (MAX_PAYLOAD - 4) / 4;  // 控制器的輸入，另有步數
 const uint8_t MAX_OUTPUTS = MAX_PAYLOAD / 4;
 
-enum Type : uint8_t { ANALOG_IN, ANALOG_OUT, DIGITAL_IN, DIGITAL_OUT, PWM_OUT };
+enum Type : uint8_t { ANALOG_IN, ANALOG_OUT, DIGITAL_IN, DIGITAL_OUT, PWM_OUT, SERVO_OUT };
 
-// 通道的名稱由種類與編號組成，例如 AI0、DO13、PWM3。
+// 伺服的值是每 20 ms 一個脈波的寬度（秒），或以 0 停止脈波。
+constexpr float SERVO_MINIMUM = 0.0005f;
+constexpr float SERVO_MAXIMUM = 0.0025f;
+
+// 通道的名稱由種類與編號組成，例如 AI0、DO13、PWM3、SERVO9。
 struct Channel {
   Type type;
   uint8_t number;
@@ -37,6 +41,8 @@ struct Info {
   const Channel *channels;
   uint8_t count;
   float analogMaximum;  // 類比通道的範圍是 0 到這個電壓
+  // 兩個不同腳位的通道是否共用硬體，因此不能同時使用；和順序無關。
+  bool (*conflict)(const Channel &a, const Channel &b);
 };
 
 // 和實際的板子有關的動作。

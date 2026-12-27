@@ -85,10 +85,11 @@ class ChannelKind(Enum):
     ANALOG = "analog"
     DIGITAL = "digital"
     PWM = "pwm"
+    SERVO = "servo"
 
     @property
     def label(self) -> str:
-        return {"analog": "類比", "digital": "數位", "pwm": "PWM"}[self.value]
+        return {"analog": "類比", "digital": "數位", "pwm": "PWM", "servo": "伺服"}[self.value]
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ class ChannelSpec:
     """裝置的一個通道。
 
     類比通道須有範圍與 SI 單位；數位通道的值是布林；PWM 只能輸出，值是 0 到 1 的占空比。
+    伺服也只能輸出，值是每個週期的脈寬（秒），須有範圍；範圍之外另外可以是 0，代表停止脈波。
     同一支腳位可以有多種用途時，各列成一個通道並填相同的 ``pin``，一次只能選用其中一個；
     省略 ``pin`` 時，腳位就是通道名稱。
     """
@@ -139,7 +141,7 @@ class ChannelSpec:
             )
         else:
             require(
-                limits == (None, None) and self.unit is None,
+                self.kind is ChannelKind.SERVO or limits == (None, None) and self.unit is None,
                 "不能設定範圍或單位",
                 "移除 minimum、maximum 與 unit；數位的值是布林，PWM 固定為 0 到 1",
             )
@@ -148,6 +150,16 @@ class ChannelSpec:
             object.__setattr__(self, "minimum", 0.0)
             object.__setattr__(self, "maximum", 1.0)
             object.__setattr__(self, "unit", "1")
+        if self.kind is ChannelKind.SERVO:
+            require(self.direction is Direction.OUTPUT, "是伺服，不能當作輸入", "改為輸出")
+            require(
+                all(is_number(x) and math.isfinite(x) for x in limits)
+                and 0 < self.minimum < self.maximum,
+                "的範圍不合規定",
+                "填入最短與最長的脈寬，都大於 0，且 minimum 小於 maximum",
+            )
+            require(self.unit in (None, "s"), "的單位不是 s", "脈寬的單位使用 s")
+            object.__setattr__(self, "unit", "s")
         if not self.pin:
             object.__setattr__(self, "pin", self.name)
 
@@ -174,13 +186,20 @@ class ChannelSpec:
             return f"需要一個數值，收到「{value!r}」", "使用單一數值"
         if not math.isfinite(value):
             return f"的值是 {float(value)}，不是有限的數值", "先找出計算發散或除以零的原因"
+        if self.stops(value):
+            return None
         if not self.minimum <= value <= self.maximum:
             unit = "" if self.unit == "1" else f" {self.unit}"
             return (
                 f"的值 {float(value):g}{unit} 超出範圍",
-                f"使用 {self.minimum:g} 到 {self.maximum:g}{unit}",
+                f"使用 {self.minimum:g} 到 {self.maximum:g}{unit}"
+                + ("，或以 0 停止脈波" if self.kind is ChannelKind.SERVO else ""),
             )
         return None
+
+    def stops(self, value: float) -> bool:
+        """這個值是否代表停止伺服的脈波；它在範圍之外，不可和脈寬一起比較或逐步改變。"""
+        return self.kind is ChannelKind.SERVO and value == 0
 
     def convert(self, value: Any) -> float | bool:
         """把檢查過的值轉成 Python 的標準型別。"""
@@ -362,9 +381,7 @@ class Device(ABC):
         with self._lock:
             self._require_open("讀取")
             if names:
-                channels = tuple(
-                    self._pick(name, Direction.INPUT) for name in dict.fromkeys(names)
-                )
+                channels = tuple(self._pick(name, Direction.INPUT) for name in dict.fromkeys(names))
             else:
                 channels = tuple(c for c in self.selected if c.direction is Direction.INPUT)
             reading = self._run(lambda: self._read(channels), "讀取")
@@ -420,9 +437,7 @@ class Device(ABC):
         """
         with self._lock:
             if self._state is DeviceState.CLOSED:
-                raise self._error(
-                    DeviceStateError, "沒有連線，不能關閉", "只在連線後關閉一次"
-                )
+                raise self._error(DeviceStateError, "沒有連線，不能關閉", "只在連線後關閉一次")
             lost = self._state is DeviceState.LOST
             try:
                 self._run(self._close, "關閉")

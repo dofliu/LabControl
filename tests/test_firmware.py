@@ -59,6 +59,7 @@ from labcontrol.io.protocol import (
     pack_setup,
     pack_step,
 )
+from labcontrol.io.safety import OutputLimit, SafeOutputs
 from labcontrol.io.simulated_firmware import Loopback, SimulatedFirmware
 
 ROOT = Path(__file__).parents[1]
@@ -256,12 +257,21 @@ def test_vectors_are_produced_by_the_firmware(board):
     assert firmware.receive(encode(setup)) == bytes.fromhex(vector["SETUP 的回應"]["wire"])
 
 
+def conflict(a, b):
+    """Uno 的 9 與 10 共用計時器 1。"""
+    return {a.name, b.name} in ({"PWM9", "SERVO10"}, {"SERVO9", "PWM10"})
+
+
 def reference_of(board):
     """通道與名稱相同的 Python 參考實作。"""
     reference = SimulatedFirmware(
-        board.channels, clock=board.clock, salt=7, controller=board.controller
+        board.channels,
+        clock=board.clock,
+        salt=7,
+        controller=board.controller,
+        conflict=conflict if board.name == "Arduino Uno" else lambda a, b: False,
     )
-    reference._welcome = lambda: Welcome(len(board.channels), board.name, "0.2.0").pack()
+    reference._welcome = lambda: Welcome(len(board.channels), board.name, "0.3.0").pack()
     return reference
 
 
@@ -276,6 +286,8 @@ def random_request(rng, channels, session, sequence):
             return 0.0
         if channel.kind is ChannelKind.DIGITAL:
             return float(rng.random() < 0.5)
+        if channel.kind is ChannelKind.SERVO:
+            return rng.choice((0.0, 0.0005, 0.0025, 0.0026, rng.uniform(0.0004, 0.0026)))
         maximum = channel.maximum if channel.kind is ChannelKind.ANALOG else 1.0
         return rng.choice((0.0, maximum, rng.uniform(0, maximum)))
 
@@ -290,6 +302,9 @@ def random_request(rng, channels, session, sequence):
         payload = bytes(pick(1 if rng.random() < 0.9 else rng.randrange(3)))
     elif kind == 3:
         selected = {n: value(n) for n in pick(rng.randrange(8))}
+        if rng.random() < 0.3:  # 共用計時器的通道
+            near = [n for n, c in enumerate(channels) if c.name[-2:] in ("M9", "O9", "10")]
+            selected |= {n: 0.0 for n in rng.sample(near, min(len(near), 2))}
         payload = pack_setup(rng.choice((0, 1, 125, 500, 65535)), selected)
     elif kind == 4:
         payload = bytes(pick(rng.choice((0, 1, 2, 5, 30, 31, MAX_PAYLOAD))))
@@ -362,12 +377,13 @@ def test_random_sessions_match_the_reference(board, seed):
     codes = {code for kind, (code, *_) in ((k, p) for k, p in seen if k == 0xFF)}
     kinds = {kind for kind, _ in seen}
     if board.controller:
-        assert codes == set(range(1, 11))
+        assert codes - {11} == set(range(1, 11))
         assert kinds == {*range(0x81, 0x89), 0xFF}
         assert board.controller.count > 200
     else:
-        assert codes == set(range(1, 10))
+        assert codes - {11} == set(range(1, 10))
         assert kinds == {*range(0x81, 0x87), 0xFF}
+    assert (11 in codes) == (board.name == "Arduino Uno")
 
 
 def test_noise_and_split_frames_match_the_reference(board):
@@ -490,10 +506,13 @@ def test_channel_table(board):
         assert not outputs & {34, 35, 36, 39}
         assert {pins[n] for n in names if n[:2] == "AI"} <= set(range(32, 40))  # ADC1
         assert {pins[n] for n in names if n[:2] == "AO"} == {25, 26}  # DAC
-        assert sum(n[:3] == "PWM" for n in names) <= 16
+        servos = sum(n[:5] == "SERVO" for n in names)
+        assert servos == 4
+        assert sum(n[:3] == "PWM" for n in names) + servos <= 16  # LEDC 的通道
     else:
         reserved = {0, 1}
         assert {pins[n] for n in names if n[:3] == "PWM"} == {3, 5, 6, 9, 10, 11}
+        assert {pins[n] for n in names if n[:5] == "SERVO"} == {9, 10}  # 計時器 1
         assert not any(n[:2] == "AO" for n in names)
     assert not reserved & set(pins.values())
     analog = {c.maximum for c in board.channels if c.kind is ChannelKind.ANALOG}
@@ -539,6 +558,7 @@ def simavr_library(tmp_path_factory):
     library.uno_new.restype = ctypes.c_void_p
     library.uno_time.restype = ctypes.c_double
     library.uno_memory.restype = ctypes.c_uint8
+    library.uno_edges.restype = ctypes.c_uint
     return library
 
 
@@ -605,6 +625,22 @@ class Uno:
     def digital(self, pin, level):
         port, bit = (b"D", pin) if pin < 8 else (b"B", pin - 8)
         self._library.uno_digital(self._self, ctypes.c_char(port), bit, level)
+
+    def edges(self):
+        """腳位 9 與 10 自上次呼叫之後的電位變化：（時刻，腳位，電位）。"""
+        times = (ctypes.c_double * 4096)()
+        pins, levels = (ctypes.c_uint8 * 4096)(), (ctypes.c_uint8 * 4096)()
+        count = self._library.uno_edges(self._self, times, pins, levels)
+        assert count < 4096
+        return list(zip(times[:count], pins[:count], levels[:count], strict=True))
+
+    def pulses(self, pin):
+        """自上次呼叫之後的脈波：開始的時刻與寬度。另一支腳位的紀錄也會清除。"""
+        edges = [(time, level) for time, which, level in self.edges() if which == pin]
+        if edges and edges[-1][1]:  # 還沒結束的脈波不計，但不可一直維持高電位
+            assert self.clock() - edges.pop()[0] < 0.0026
+        assert [level for _, level in edges] == [1, 0] * (len(edges) // 2)
+        return [(a[0], b[0] - a[0]) for a, b in zip(edges[::2], edges[1::2], strict=True)]
 
     def _bit(self, address, bit):
         return self._library.uno_memory(self._self, address) >> bit & 1
@@ -683,6 +719,171 @@ def test_uno_watchdog(uno):
     assert uno.pin(9) == pytest.approx(0.2, abs=1 / 255)
     with pytest.raises(DeviceStateError, match="看門狗"):
         client.write({index["DO13"]: 1})
+
+
+def quiet(uno):
+    """執行到兩個脈波之間，並清除紀錄。計時器在 SERVO 模式時每 20 ms 由 0 開始。"""
+    uno.edges()
+    uno.run(0.021)
+    edges = uno.edges()
+    if edges:  # 上一個上升之後 5 ms 一定在兩個脈波之間
+        start = max(time for time, _, level in edges if level)
+        uno.run((start + 0.025 - uno.clock()) % 0.02 + 1e-6)
+        uno.edges()
+
+
+@pytest.mark.parametrize("pin", [9, 10])
+def test_uno_servo_pulses(uno, pin):
+    """由腳位的電位變化量測：每 20 ms 一個脈波，寬度是最接近命令的 0.5 微秒倍數。"""
+    name = f"SERVO{pin}"
+    client, index, _ = connected(uno, 1, {name: 0.0})
+    client.write({index[name]: 0.0})
+    uno.run(0.05)
+    assert uno.edges() == [] and uno.pin(pin) == 0  # 停止脈波時驅動為低電位
+    rng = random.Random(pin)
+    for width in (0.0005, 0.0025, 0.0015, 0.0005, *(rng.uniform(0.0005, 0.0025) for _ in range(6))):
+        quiet(uno)
+        client.write({index[name]: width})
+        for _ in range(4):  # 通訊持續進行，不可影響脈波
+            uno.run(0.01)
+            client.write({index[name]: width})
+        found = uno.pulses(pin)
+        assert len(found) >= 2
+        starts, widths = zip(*found, strict=True)
+        assert np.diff(starts) == pytest.approx(0.02, abs=1e-6)
+        # 解析度 0.5 微秒，因此捨入後最多差一半；另加 simavr 執行一個指令的時間。
+        rounded = round(width * 2e6) / 2e6
+        assert widths == pytest.approx([rounded] * len(widths), abs=3e-7)
+
+
+def test_uno_servo_never_sends_a_partial_pulse(uno):
+    """在週期中的任何時刻改變或停止，每個脈波的寬度都是其中一個命令。"""
+    client, index, _ = connected(uno, 1, {"SERVO9": 0.0, "SERVO10": 0.0})
+    rng = random.Random(6)
+    client.write({index["SERVO10"]: 0.0012})
+    uno.run(0.03)
+    uno.edges()
+    stopped = 0
+    for n in range(150):
+        width = (0.0, 0.0009, 0.0021)[n % 3]
+        client.write({index["SERVO9"]: width, index["SERVO10"]: 0.0012})
+        stopped += width == 0 and uno.pin(9) == 0
+        uno.run(rng.uniform(0, 0.025))
+    uno.run(0.05)
+    client.write({index["SERVO9"]: 0.0, index["SERVO10"]: 0.0})  # 停止後電位都是低
+    uno.run(0.03)
+    edges = uno.edges()
+    assert stopped == 50
+    for pin, allowed in ((9, (0.0009, 0.0021)), (10, (0.0012,))):
+        found = [(time, level) for time, which, level in edges if which == pin]
+        assert [level for _, level in found] == [1, 0] * (len(found) // 2)
+        widths = [b[0] - a[0] for a, b in zip(found[::2], found[1::2], strict=True)]
+        assert len(widths) > 50
+        for width in widths:
+            assert min(abs(width - w) for w in allowed) < 1e-6
+        if pin == 10:  # 另一個伺服改變時，這一個的週期不變
+            assert np.diff([t for t, level in found if level]) == pytest.approx(0.02, abs=1e-6)
+
+
+def test_uno_servo_releases_the_pin_between_pulses(uno):
+    """安全值是持續輸出脈波時，腳位改為其他用途也不可截斷脈波。"""
+    client, index, _ = connected(uno, 1, {"SERVO9": 0.002})
+    rng, count = random.Random(8), 0
+    for _ in range(40):
+        client.setup(1, {index["SERVO9"]: 0.002})
+        client.write({index["SERVO9"]: 0.002})
+        uno.run(rng.uniform(0.02, 0.06))
+        client.setup(1, {index["DI9"]: 0.0})
+        assert uno.pin(9) is None
+        widths = [width for _, width in uno.pulses(9)]
+        assert widths == pytest.approx([0.002] * len(widths), abs=1e-6)
+        count += len(widths)
+    assert count > 40
+
+
+def test_uno_servo_watchdog(uno):
+    """電腦停止送出命令後，一個停止脈波，另一個回到設定的安全位置。"""
+    client, index, _ = connected(uno, 0.3, {"SERVO9": 0.0, "SERVO10": 0.0015})
+    client.write({index["SERVO9"]: 0.002, index["SERVO10"]: 0.001})
+    written = uno.clock()
+    uno.edges()
+    uno.run(0.6)
+    edges = uno.edges()
+    nine = [t for t, pin, level in edges if pin == 9 and level]
+    assert len(nine) >= 14 and nine[-1] < written + 0.3 + 0.001
+    ten = [(t, level) for t, pin, level in edges if pin == 10]
+    widths = [(a[0], b[0] - a[0]) for a, b in zip(ten[::2], ten[1::2], strict=True)]
+    for start, width in widths:
+        if not written + 0.29 < start < written + 0.33:
+            assert width == pytest.approx(0.001 if start < written + 0.3 else 0.0015, abs=1e-6)
+    assert widths[-1][0] > written + 0.5  # 安全位置持續輸出
+    with pytest.raises(DeviceStateError, match="看門狗"):
+        client.write({index["SERVO9"]: 0.002, index["SERVO10"]: 0.001})
+
+
+def test_uno_servo_emergency_stop(uno, monkeypatch):
+    """經由序列埠驅動與安全管理：啟用前沒有脈波，緊急停止後不再有脈波。"""
+    pytest.importorskip("serial")
+    from labcontrol.io import serial_port
+
+    class Port:
+        def __init__(self, port, timeout):
+            pass
+
+        send, receive = uno.send, uno.receive
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(serial_port, "SerialTransport", Port)
+    monkeypatch.setattr(serial_port, "Client", lambda t, timeout: Client(t, clock=uno.clock))
+    device = serial_port.SerialDriver().identify("模擬")
+    limit = OutputLimit(0.0, 0.001, 0.002, rate=0.01)
+    # 時限很長：背景檢查以實際時間計算，不可在測試中動作。
+    outputs = SafeOutputs(device, {"SERVO9": limit}, command_timeout=60, clock=uno.clock)
+    outputs.connect()
+    try:
+        uno.run(0.05)
+        assert outputs.write({"SERVO9": 0.0015}) is None
+        uno.run(0.05)
+        assert uno.edges() == []
+        outputs.enable()
+        assert outputs.write({"SERVO9": 0.0024}) == {"SERVO9": 0.002}
+        uno.run(0.07)
+        widths = [w for _, w in uno.pulses(9)]
+        assert len(widths) >= 2 and widths == pytest.approx([0.002] * len(widths), abs=1e-6)
+        assert outputs.emergency_stop()
+        uno.edges()
+        uno.run(0.1)
+        assert outputs.write({"SERVO9": 0.0015}) is None
+        uno.run(0.1)
+        assert uno.edges() == [] and uno.pin(9) == 0
+    finally:
+        outputs.close()
+
+
+def test_uno_timer_is_shared_between_pwm_and_servo(uno):
+    client, index, _ = connected(uno, 1, {"PWM9": 0.0, "PWM10": 0.0})
+    client.write({index["PWM9"]: 0.5, index["PWM10"]: 0.25})
+    for names in (("PWM9", "SERVO10"), ("SERVO9", "PWM10")):
+        with pytest.raises(DeviceError, match="同一個計時器"):
+            client.setup(1, dict.fromkeys((index[name] for name in names), 0.0))
+    assert uno.pin(9) == pytest.approx(0.5, abs=1 / 255)  # 拒絕時不改變輸出
+    client.setup(1, {index["SERVO10"]: 0.0, index["DO9"]: 0.0})
+    assert uno.pin(9) is uno.pin(10) is None
+    client.write({index["SERVO10"]: 0.0015, index["DO9"]: 1.0})
+    uno.edges()
+    uno.run(0.07)
+    assert uno.pin(9) == 1
+    assert [w for _, w in uno.pulses(10)] == pytest.approx([0.0015] * 3, abs=1e-6)
+    # 只選用 PWM9 時，停在安全值的伺服也須停止，因為計時器改為 PWM 的週期。
+    client.setup(1, {index["PWM9"]: 0.0})
+    assert uno.pin(10) is None
+    client.write({index["PWM9"]: 0.5})
+    assert uno.pin(9) == pytest.approx(0.5, abs=1 / 255)
+    # 恢復 Arduino 原本的模式：8 位元，約 490 Hz（計時器控制暫存器 A 與 B）。
+    control = [uno._library.uno_memory(uno._self, a) for a in (0x80, 0x81)]
+    assert [control[0] & 3, control[1]] == [1, 3]
 
 
 def test_uno_longest_frames_are_not_lost(uno):
