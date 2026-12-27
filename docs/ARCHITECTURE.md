@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -659,6 +659,22 @@
 - **單位的檢查**和擬合使用相同的方法（`core/units.py` 的 `rescaled`），只提醒，不拒絕。檢查的位置在結果附近，各變數乘以不同的倍數，因為在平衡點上各項會互相抵銷。
 - 算式含有時間時，步長不超過時段的 1/100；否則步長變大後會跳過短暫的變化，而且重算時同樣會跳過，無法由差距發現。
 - 一次計算最多 10 萬步。
+- 純量的輸入（數字、`Quantity` 或變數）由 `analysis/quantities.py` 換成變數並換算，和最佳化共用。
+
+### 最佳化（已實作）
+
+`analysis/optimization.py` 的 `optimize` 在各參數的範圍內，求算式的最小或最大值。
+
+- **要求範圍，不要求起始值。** 有了範圍才能取樣，也才能判斷距離與變化率是大是小：計算時各參數都換成 0 到 1，因此和單位無關。上下限相差超過 100 倍時改用對數。
+- **由多個位置分別改善**：以 Sobol 序列取 2048 點，選出 24 個彼此有距離的位置，三分之一是目標最好的，三分之一最接近符合限制條件，其餘平均分布。亂數的種子固定，相同的輸入得到相同的結果。
+- **局部的改善**使用 SciPy 的 SLSQP 與算式的導數。它的終點可能略微違反限制條件，因此再以最小的移動修正；容許誤差是兩邊大小的 10⁻¹²，或移動範圍的 10⁻¹² 倍所造成的變化。放寬到 10⁻⁹ 時，求解器會利用它得到比實際更好的目標值。
+- **收斂由另一個方法確認**，不採用 SLSQP 自己回報的狀態：在 10⁻⁶ 的距離內，以線性近似找出能改善最多的移動，再計算實際的結果。真的有改善時由該處繼續；線性近似也不能明顯改善時才接受。
+- **`max` 與 `abs` 的轉折**：最佳的位置常在轉折上，那裡沒有單一的導數，以梯度是否為 0 判斷會誤判。上一項的確認中，預期有改善而實際沒有時，表示中間有轉折，因此加入該點的切線後重算。先前改用附近隨機的點，在四個以上的轉折相交時會漏掉部分組合。
+- 在 10⁻⁶ 的距離內，目標的變化達到 1% 距離內變化的十分之一時，視為不連續或趨近無限大，和沒有收斂一樣拒絕。
+- 還差多少（`missed`）以整個範圍中常見的變化為尺度，才能比較不同的位置；若使用當地的斜率，陡峭處會看似較接近。
+- **不宣稱是整個範圍中最好的**。得到相同結果的起始值少於 3 組，而且其他的停在較差的位置時，寫在 `notes`。
+- **擬合沒有採用多組起始值**：係數通常沒有範圍，無法取樣；沒有收斂時拒絕，並由使用者畫圖選擇起始值。
+- 單位的檢查：改用另一組單位後，同一個算式在各處的倍數須相同，限制條件兩邊的倍數也須相同，並等於 `unit` 的倍數。只提醒，不拒絕。
 
 ## 6. 模組註冊與外掛（模組部分已實作）
 

@@ -16,10 +16,12 @@ from scipy.integrate import DOP853, OdeSolver, Radau
 
 from labcontrol.analysis.interpolation import even_times
 from labcontrol.analysis.linear import EPSILON
+from labcontrol.analysis.quantities import Value, scalar, si
+from labcontrol.analysis.quantities import change as change_of
 from labcontrol.analysis.workspace import Variable, checked_name
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.expression import Expression, is_variable_name
-from labcontrol.core.units import Conversion, Quantity, conversion, rescaled
+from labcontrol.core.units import rescaled
 
 TIME = "t"  # 算式中代表時間的名稱
 MAX_STEPS = 100_000  # 一次計算的步數上限，避免無法結束
@@ -57,15 +59,12 @@ class Solution:
         )
 
 
-type _Value = Variable | Quantity | float
-
-
 def solve_ode(
     equations: Mapping[str, str],
-    start: Mapping[str, _Value],
+    start: Mapping[str, Value],
     time: float | tuple[float, float] | Variable,
     *,
-    parameters: Mapping[str, _Value] | None = None,
+    parameters: Mapping[str, Value] | None = None,
     step: float | None = None,
     accuracy: float = 1e-6,
 ) -> Solution:
@@ -94,15 +93,15 @@ def solve_ode(
     times = _times(time, step)
 
     problem = _Problem(
-        rates, {name: _si(one) for name, one in constants.items()}, float(times[-1] - times[0])
+        rates, {name: si(one) for name, one in constants.items()}, float(times[-1] - times[0])
     )
-    first = np.array([_si(one) for one in begin.values()])
+    first = np.array([si(one) for one in begin.values()])
     problem.check_start(float(times[0]), first)
     states, gaps, notes = _refined(problem, first, times, accuracy)
 
     variables, errors = [], {}
     for (name, one), values, gap in zip(begin.items(), states.T, gaps, strict=True):
-        change = _change(one)
+        change = change_of(one)
         with np.errstate(over="ignore"):
             shown = np.asarray(change.invert(values))
         if not np.isfinite(shown).all():
@@ -128,32 +127,13 @@ def _usable(name: str) -> str:
     return normal
 
 
-def _quantity(name: str, value: _Value) -> Variable:
-    """換成純量的變數，同時檢查數值與單位。"""
-    if isinstance(value, Variable):
-        if value.time is not None:
-            raise OdeError(
-                f"「{name}」是時間序列，不是一個固定的值",
-                fix=f"選擇一個值，或在算式中以 {TIME} 寫出隨時間的變化",
-            )
-        one = value
-    elif isinstance(value, Quantity):
-        one = Variable(name, value.value, value.unit)
-    else:
-        one = Variable(name, np.asarray(value))
-    if one.values.ndim or one.values.dtype != np.float64:
-        raise OdeError(f"「{name}」不是一個實數", fix="使用一個數字；向量拆成多個變數")
-    if not math.isfinite(one.values):
-        raise OdeError(f"「{name}」是 NaN 或無限大", fix="填入有限的數字")
-    return one
-
-
-def _change(one: Variable) -> Conversion:
-    return Conversion(1.0) if one.unit is None else conversion(one.unit, None, one.temperature)
-
-
-def _si(one: Variable) -> float:
-    return float(_change(one).apply(float(one.values)))
+def _quantity(name: str, value: Value) -> Variable:
+    if isinstance(value, Variable) and value.time is not None:
+        raise OdeError(
+            f"「{name}」是時間序列，不是一個固定的值",
+            fix=f"選擇一個值，或在算式中以 {TIME} 寫出隨時間的變化",
+        )
+    return scalar(name, value, OdeError)
 
 
 def _check_names(
