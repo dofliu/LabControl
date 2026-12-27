@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -675,6 +675,22 @@
 - **不宣稱是整個範圍中最好的**。得到相同結果的起始值少於 3 組，而且其他的停在較差的位置時，寫在 `notes`。
 - **擬合沒有採用多組起始值**：係數通常沒有範圍，無法取樣；沒有收斂時拒絕，並由使用者畫圖選擇起始值。
 - 單位的檢查：改用另一組單位後，同一個算式在各處的倍數須相同，限制條件兩邊的倍數也須相同，並等於 `unit` 的倍數。只提醒，不拒絕。
+
+### 濾波器設計（已實作）
+
+`analysis/filters.py` 的 `design_iir`、`design_fir` 與 `from_coefficients` 都得到 `Filter`，之後以相同的方式檢查與使用。取樣間隔的檢查在 `analysis/sampling.py`，頻譜（M4-9）也會使用。
+
+- **設計使用 SciPy，結果另外確認。** IIR 由零點與極點計算倍率，再和實際使用的二階區段比較，相差超過 10⁻⁶ 時拒絕；截止頻率約低於取樣率的十萬分之一時會發生。FIR 在過渡帶之外逐一檢查倍率，經驗式不足時提高目標後重新設計。
+- **IIR 以二階區段保存。** 合併成一個轉移函數時，高階與低截止頻率的係數受捨入誤差影響很大，甚至變成不穩定，因此 `transfer_function` 會確認後才傳回。
+- **Bessel 改用 -3 dB 定義截止頻率。** SciPy 預設以相位定義，和 Butterworth 不能直接比較。
+- **選擇階數時截止頻率不變**，由 1 階開始計算阻帶界限的實際衰減。`scipy.signal.buttord` 會另外調整截止頻率，結果和使用者輸入的不同。
+- 只提供三種 IIR。第二型 Chebyshev 與橢圓濾波器的截止頻率定義不同，選項也較多，需要時再加入。
+- **FIR 只用奇數點**，因為偶數點的對稱係數在取樣率的一半必定是 0，不能用於高通與帶拒。
+- **相位逐一加總零點與極點的角度**，不使用 `unwrap`，因此連續性和頻率的間隔無關；群延遲也是解析的結果，不是數值微分。零點在單位圓上時，相位跳變 180 度。
+- 係數採 z⁻¹ 的次方，和 SciPy 與多數課本相同。離散轉移函數模組採 z 的次方；兩者在長度相同時係數一樣，因此 `transfer_function` 會補 0。
+- **開始時的狀態**預設是第一筆的值已經保持很久。由 0 開始會在資料的開頭產生不存在的變化。
+- 往返濾波的兩端延長 `transient` 的長度；SciPy 的預設長度只由階數決定，截止頻率低時不夠。
+- 固定輸入的倍率不是 0 或 1 時，絕對溫度的結果會隨 °C 或 K 而不同，因此拒絕。
 
 ## 6. 模組註冊與外掛（模組部分已實作）
 

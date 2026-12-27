@@ -1335,6 +1335,98 @@ except OptimizationError as error:
 - 目標在最佳的位置附近通常很平緩，因此參數的準確度比目標低：目標準確到 10⁻¹² 時，參數可能只準確到範圍的 10⁻⁶。
 - 結果可能剛好在界線上，沒有餘裕；實際製作時要另外考慮安全係數與公差。參數是連續的數值，不能限定為整數或市售的規格；改用接近的規格後，須重新確認限制條件。
 
+## 濾波器設計
+
+保留或移除某個範圍的頻率，例如移除量測訊號中的電源干擾。目前以 Python 使用，可以在[主控台](#使用主控台)中執行；圖形介面排在 M4-11，濾波器模組是 M4-10。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.filters import (
+    Band,
+    FilterError,
+    design_fir,
+    design_iir,
+    from_coefficients,
+)
+from labcontrol.analysis.workspace import Variable
+from labcontrol.core.units import Quantity
+
+# 量測訊號：2 Hz 的變化加上 60 Hz 的干擾，每秒取樣 1000 次（計算產生，不是實測資料）
+t = np.arange(3000) / 1000
+raw = Variable("位移", 5 * np.sin(4 * np.pi * t) + np.sin(120 * np.pi * t), "mm", t)
+
+# 10 Hz 以下保留，60 Hz 至少衰減 40 dB，由程式選擇階數
+low = design_iir(Band.LOWPASS, 10, 1000, stopband=60, attenuation=40)
+print(low.description, "，穩定：", low.stable)
+response = low.response([5, 10, 60])
+print("倍率 dB", response.decibels.values.round(2))
+print("延遲 ms", response.delay.to("ms").values.round(1))
+
+smooth = low.apply(raw).value
+centered = low.apply(raw, zero_phase=True)
+wanted = 5 * np.sin(4 * np.pi * t)
+middle = slice(1000, 2000)
+for name, value in (("一般", smooth), ("沒有延遲", centered.value)):
+    print(name, "最大差距", np.abs(value.values - wanted)[middle].max().round(3), value.unit)
+print(centered.notes)
+
+# 只移除 60 Hz 附近：FIR，過渡帶 10 Hz
+notch = design_fir(Band.BANDSTOP, (50, 70), Quantity(1, "kHz"), transition=10)
+print(notch.description)
+
+# 檢查其他來源的係數
+other = from_coefficients([1], [1, -1.8, 0.9], 1000)
+print("最大的極點", round(other.pole_radius, 4), other.stable)
+try:
+    from_coefficients([1], [1, -2.1, 1.1], 1000).response()
+except FilterError as error:
+    print(error.reason.split("，")[0])
+```
+
+輸出：
+
+```text
+3 階 Butterworth 低通，截止頻率 10 Hz ，穩定： True
+倍率 dB [ -0.07  -3.01 -46.99]
+延遲 ms [37.2 39.8  0.9]
+一般 最大差距 2.004 mm
+沒有延遲 最大差距 0.0 mm
+('往返各濾波一次，倍率套用兩次：原本 -3 dB 的頻率變成 -6 dB；突然的變化會在發生之前就開始出現',)
+387 點 FIR 帶拒，截止頻率 50 與 70 Hz，過渡帶 10 Hz
+最大的極點 0.9487 True
+濾波器不穩定：最大的極點大小是 1.1
+```
+
+| 函式 | 用途 |
+|---|---|
+| `design_iir(頻帶, 截止頻率, 取樣率, 階數)` | IIR 濾波器：計算量少、延遲較短，但各頻率的延遲不同 |
+| `design_fir(頻帶, 截止頻率, 取樣率, transition=寬度)` | FIR 濾波器：係數對稱，各頻率的延遲相同，波形不失真；點數多、延遲較長 |
+| `from_coefficients(分子, 分母, 取樣率)` | 檢查已有的係數是否穩定、頻率響應如何 |
+
+- **頻帶**是 `Band.LOWPASS`（低通）、`HIGHPASS`（高通）、`BANDPASS`（帶通）與 `BANDSTOP`（帶拒）。帶通與帶拒的截止頻率填入（低，高）兩個。
+- **頻率**沒有單位時是 Hz，也可以寫成 `Quantity(0.1, "kHz")` 或 `Quantity(300, "rad/s")`；角頻率會自動除以 2π。
+- **取樣率**可以用 `labcontrol.analysis.sampling` 的 `sampling_rate(變數)` 由資料求得。截止頻率必須低於取樣率的一半。
+- **階數**可以自行指定，也可以改用 `stopband` 與 `attenuation` 說明在哪個頻率至少衰減多少 dB，由程式選擇最低的階數。帶通與帶拒的極點是階數的兩倍。
+- **IIR 的種類**由 `family` 選擇，截止頻率的意義不同：
+  - `Family.BUTTERWORTH`（預設）：通帶最平坦，截止頻率的倍率是 -3 dB。
+  - `Family.CHEBYSHEV`：衰減較快，但通帶有漣波（`ripple`，預設 1 dB）。截止頻率是漣波範圍的終點。偶數階會改變固定輸入的大小，此時會提醒。
+  - `Family.BESSEL`：過衝最小，衰減最慢，截止頻率的倍率是 -3 dB。截止頻率接近取樣率的一半時，這個優點會減少。
+- **FIR 的截止頻率**是過渡帶的中央，倍率是 -6 dB。過渡帶之外至少衰減 `attenuation`（預設 60 dB），過渡帶愈窄，點數愈多。也可以用 `taps` 直接指定點數。
+
+濾波器的 `response()` 傳回倍率、dB、相位與群延遲，都是工作區的變數；`poles`、`stable` 與 `transient`（起始的影響降到 1% 以下的時間）用來判斷穩定性。不穩定的濾波器不能濾波，也不能計算頻率響應。
+
+`apply(變數)` 把濾波器用在時間序列：
+
+- 間隔必須固定，且和設計時的取樣率相同；不固定時先用 [`resample`](#內插與時間對齊)。含有 NaN 時拒絕。
+- 預設假設開始之前一直保持第一筆的值。要和模擬中由 0 開始的模組比較時，加上 `from_zero=True`。
+- `zero_phase=True` 由前往後、再由後往前各濾波一次，因此沒有延遲，但倍率會套用兩次。它需要之後的資料，**不能用來預測控制迴路的行為**：即時執行的濾波器一定有延遲。
+- 絕對溫度經過高通或帶通後，結果是溫差。
+
+**取樣時已經混入的高頻無法移除。** 高於取樣率一半的干擾，取樣後會變成不存在的低頻，必須在取樣之前以類比電路濾除，或提高取樣率。
+
+`transfer_function()` 傳回長度相同的分子與分母，可以直接填入[離散轉移函數](blocks/discrete.md)模組；取樣時間要和設計時相同。階數高或截止頻率很低時會拒絕，因為合併後的捨入誤差會改變特性，須把 `sections` 的每一列各做成一個模組串接。
+
 ## 在命令列檢查與執行
 
 以上一節存成的 `first_order.lcmodel` 為例：
