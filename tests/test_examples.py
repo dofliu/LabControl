@@ -25,7 +25,14 @@ from labcontrol.engine.simulation import Simulation
 LIBRARY = load_library()
 FOLDER = Path(__file__).parents[1] / "examples"
 FILES = sorted(FOLDER.glob("*.lcmodel"))
-NAMES = {"rc_circuit", "rlc_circuit", "mass_spring_damper", "dc_motor_speed", "motor_on_board"}
+NAMES = {
+    "rc_circuit",
+    "rlc_circuit",
+    "mass_spring_damper",
+    "dc_motor_speed",
+    "motor_on_board",
+    "sg90_position",
+}
 
 
 def simulate(name, changes=None, **settings):
@@ -53,7 +60,10 @@ def test_every_example_is_covered():
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
 def test_file_uses_only_builtin_blocks_and_has_no_problems(path):
     opened = load_model(path, LIBRARY)
-    assert opened.model.check().problems == ()
+    # 脈寬有單位，但訊號源不能指定單位；其他範例沒有任何提示。
+    hints = [str(p.error) for p in opened.model.check().problems]
+    assert len(hints) == (path.stem == "sg90_position")
+    assert all("輸入的單位是「s」，但來源沒有指定單位" in hint for hint in hints)
     assert opened.upgraded_from is None
     types = {node.type_id for _, _, node in opened.model.walk() if not is_structure(node.block)}
     assert {LIBRARY.source(type_id) for type_id in types} == {BUILTIN}
@@ -72,7 +82,8 @@ def test_command_line_gives_the_same_result_as_python(path, tmp_path, capsys):
     with open(tmp_path / f"{path.stem}-示波器.csv", encoding="utf-8-sig", newline="") as file:
         header, *rows = csv.reader(file)
     time, signals = simulate(path.stem)
-    assert header == ["時間 [s]", *signals]
+    units = {"SG90": " [rad]"}  # 其他範例的訊號沒有單位
+    assert header == ["時間 [s]", *(name + units.get(name, "") for name in signals)]
     np.testing.assert_array_equal(np.array(rows, float), np.column_stack([time, *signals.values()]))
 
 
@@ -264,3 +275,12 @@ def test_motor_on_board_matches_exact_sampled_solution():
     np.testing.assert_allclose(t[::4], np.arange(251) * h, rtol=0, atol=1e-12)
     np.testing.assert_allclose(found["轉速"][::4], expected[:, 0], rtol=0, atol=2e-7)
     np.testing.assert_allclose(found["轉速控制器 › PI"][::4], expected[:, 1], rtol=0, atol=1e-7)
+
+
+@solvers
+def test_sg90_moves_at_the_calculated_times(settings):
+    """每 20 ms 更新一次；1900 µs 對應 180°，因此 475 µs 是 45°，8 µs 小於死區。"""
+    t, found = simulate("sg90_position", **settings)
+    # 0.11 s 改變、0.12 s 讀到，45° 需要 75 ms；0.91 s 改變、0.92 s 讀到，90° 需要 150 ms。
+    expected = np.interp(t, [0.12, 0.195, 0.92, 1.07], np.radians([0, 45, 45, -45]))
+    np.testing.assert_allclose(found["SG90"], expected, rtol=0, atol=1e-9)

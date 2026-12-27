@@ -486,7 +486,7 @@
 
 ## 從範例開始
 
-[`examples/`](../examples/README.md) 有五個可以直接執行的模型檔，涵蓋電路、機械與馬達控制，以及兩組[匯入後分析的資料](../examples/README.md#匯入資料並分析)（振動與感測器校正）：
+[`examples/`](../examples/README.md) 有六個可以直接執行的模型檔，涵蓋電路、機械、馬達控制與伺服機，以及兩組[匯入後分析的資料](../examples/README.md#匯入資料並分析)（振動與感測器校正）：
 
 ```bash
 labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
@@ -494,7 +494,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 
 ## 用 Python 建立並執行模型
 
-目前內建十一類模組，公式、參數與可直接執行的例子見各自的說明：
+目前內建十二類模組，公式、參數與可直接執行的例子見各自的說明：
 
 - [訊號源](blocks/sources.md)：常數、步階、斜坡、正弦、方波、脈衝、時鐘。
 - [數學](blocks/math.md)：加減、乘除、增益、絕對值、最大最小、數學函數。
@@ -505,6 +505,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [輸出](blocks/output.md)：示波器資料、終端、記錄到工作區。
 - [控制器](blocks/control.md)：PID。
 - [訊號處理](blocks/signal.md)：濾波器、二階區段濾波器、FIR 濾波器、移動平均、RMS、峰值。
+- [感測與致動](blocks/actuators.md)：位置伺服。
 - [自訂](blocks/custom.md)：Python 函數。
 - [硬體 I/O](blocks/hardware.md)：類比、數位與 PWM；可以使用模擬值、模擬裝置或控制板，尚未實機驗證。
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from labcontrol.blocks import (
+    actuators,
     continuous,
     control,
     custom,
@@ -29,6 +30,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *output.BLOCKS,
     *control.BLOCKS,
     *signal_processing.BLOCKS,
+    *actuators.BLOCKS,
     *custom.BLOCKS,
     *hardware.BLOCKS,
 )

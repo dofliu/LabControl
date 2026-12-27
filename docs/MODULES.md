@@ -5,11 +5,11 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個、6 個訊號處理與 5 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、6 個訊號處理、1 個感測與致動與 5 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 ## 基本模組
 
-訊號處理以外的模組是 M1 的首批模組。
+訊號處理、感測與致動以外的模組是 M1 的首批模組。
 
 | 類別 | 名稱 | 狀態 | 測試 | 實機驗證 | 工作項目 |
 |---|---|---|---|---|---|
@@ -50,6 +50,7 @@
 | 訊號處理 | [移動平均](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
 | 訊號處理 | [RMS](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 訊號處理 | [峰值](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
+| 感測與致動 | [位置伺服](blocks/actuators.md) | 完成 | `test_actuators.py` | 尚未和實體比對 | R3-5 |
 | 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
 
 ## 硬體 I/O 模組

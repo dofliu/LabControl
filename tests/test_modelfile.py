@@ -153,6 +153,22 @@ CASES = [
     ("signal.rms", {"count": 7, "remove_mean": True, "period": 0.05, "offset": 0.01}),
     ("signal.peak", {"count": 3, "kind": "peak_to_peak", "period": 0.05, "offset": 0.01}),
     (
+        "actuators.position_servo",
+        {
+            "pulse_low": Quantity(200, "ms"),
+            "angle_low": Quantity(80, "deg"),
+            "pulse_high": 1.1,
+            "angle_high": -1 / 3,
+            "lower": -0.9,
+            "upper": 1.2,
+            "max_speed": Quantity(100, "deg/s"),
+            "dead_band": 0.1,
+            "period": 0.05,
+            "offset": 0.01,
+            "initial_angle": 0.2,
+        },
+    ),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",

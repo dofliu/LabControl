@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from labcontrol.blocks import (
+    actuators,
     continuous,
     control,
     custom,
@@ -34,6 +35,7 @@ DOCS = {
     "output.md": output.BLOCKS,
     "control.md": control.BLOCKS,
     "signal.md": signal_processing.BLOCKS,
+    "actuators.md": actuators.BLOCKS,
     "custom.md": custom.BLOCKS,
     "hardware.md": hardware.BLOCKS,
 }

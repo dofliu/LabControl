@@ -1,0 +1,111 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.4.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.001",
+    "stop_time": "1.4",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 8,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "開始的脈寬",
+      "position": [0, 0],
+      "params": {
+        "value": {"value": 1450, "unit": "us"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "轉到 45°",
+      "position": [0, 100],
+      "params": {
+        "final_value": {"value": 475, "unit": "us"},
+        "step_time": 0.11
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "死區內的變化",
+      "position": [0, 200],
+      "params": {
+        "final_value": {"value": 8, "unit": "us"},
+        "step_time": 0.51
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "轉到 −45°",
+      "position": [0, 300],
+      "params": {
+        "final_value": {"value": -958, "unit": "us"},
+        "step_time": 0.91
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "脈寬",
+      "position": [180, 130],
+      "params": {
+        "signs": "++++"
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.actuators.position_servo",
+      "type_version": 1,
+      "name": "SG90",
+      "position": [360, 100],
+      "params": {
+        "angle_high": {"value": 90, "unit": "deg"},
+        "angle_low": {"value": -90, "unit": "deg"},
+        "dead_band": {"value": 10, "unit": "us"},
+        "lower": {"value": -90, "unit": "deg"},
+        "max_speed": {"value": 600, "unit": "deg/s"},
+        "period": {"value": 20, "unit": "ms"},
+        "pulse_high": {"value": 2400, "unit": "us"},
+        "pulse_low": {"value": 500, "unit": "us"},
+        "upper": {"value": 90, "unit": "deg"}
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "position": [540, 100],
+      "params": {}
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "脈寬波形",
+      "position": [360, 200],
+      "params": {}
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b5", "u1"]},
+    {"from": ["b2", "y"], "to": ["b5", "u2"]},
+    {"from": ["b3", "y"], "to": ["b5", "u3"]},
+    {"from": ["b4", "y"], "to": ["b5", "u4"]},
+    {"from": ["b5", "y"], "to": ["b6", "u"]},
+    {"from": ["b6", "y"], "to": ["b7", "u1"]},
+    {"from": ["b5", "y"], "to": ["b8", "u1"]}
+  ]
+}
