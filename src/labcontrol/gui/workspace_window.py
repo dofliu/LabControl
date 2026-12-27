@@ -7,12 +7,13 @@ from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QDialog,
     QFileDialog,
     QHeaderView,
     QLabel,
@@ -50,6 +51,9 @@ from labcontrol.gui.value_table import ValueTable
 from labcontrol.gui.variable_dialog import VariableDialog
 from labcontrol.gui.variable_plot import VariablePlot
 
+if TYPE_CHECKING:
+    from labcontrol.gui.ode_dialog import OdeEntries
+
 _FILTER = f"LabControl 工作區檔 (*{FORMAT.suffix});;所有檔案 (*)"
 _DATA_FILTER = "文字資料檔 (*.csv *.tsv *.txt *.dat);;所有檔案 (*)"
 _LARGE = 20_000_000  # 位元組；匯入更大的檔案前先詢問
@@ -84,6 +88,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._path: Path | None = None
         self._digest: str | None = None  # 檔案在開啟或存檔時的指紋
         self._saved: tuple[Variable, ...] = ()
+        self._equations: OdeEntries | None = None  # 上次填寫的方程式與數值
         self._data_folder = ""  # 上次匯入的資料夾
         self._past: list[tuple[Variable, ...]] = []
         self._future: list[tuple[Variable, ...]] = []
@@ -181,6 +186,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.solve_linear,
             "解聯立方程式與最小平方，或計算特徵值與矩陣分解",
         )
+        self.ode_action = action(
+            "常微分方程式…",
+            "微分方程式",
+            "Ctrl+G",
+            self.solve_equations,
+            "由方程式與初始值計算各變數隨時間的變化，例如單擺、電路與水槽",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -208,6 +220,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.fit_action,
             self.table_action,
             self.linear_action,
+            self.ode_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -256,7 +269,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.table.addActions([self.edit_action, self.remove_action])
         self.empty = QLabel(
             "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，"
-            "按「匯入資料」讀取 CSV 等文字檔，按「輸入數值」直接輸入，或按「開啟」選擇工作區檔。"
+            "按「匯入資料」讀取 CSV 等文字檔，按「輸入數值」直接輸入，"
+            "按「微分方程式」由方程式計算，或按「開啟」選擇工作區檔。"
         )
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -393,19 +407,16 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._data_folder = str(path.parent)
         if not self._may_read(path):
             return False
-        dialog = ImportDialog(path, self)
-        # 名稱重複而取消時回到精靈，不必重新設定。
-        added = False
-        while not added and dialog.exec() == ImportDialog.DialogCode.Accepted:
-            added = self.add_variables(dialog.variables)
-        dialog.deleteLater()
-        return added
+        return self._add_from(ImportDialog(path, self))
 
     def enter_values(self) -> bool:
         """開啟輸入數值的對話框；回傳是否加入了變數。"""
-        dialog = EntryDialog(usable_name("A", self.workspace), self)
+        return self._add_from(EntryDialog(usable_name("A", self.workspace), self))
+
+    def _add_from(self, dialog: EntryDialog | ImportDialog | AnalysisDialog) -> bool:
+        """名稱重複而取消時回到對話框，不必重新設定。"""
         added = False
-        while not added and dialog.exec() == EntryDialog.DialogCode.Accepted:
+        while not added and dialog.exec() == QDialog.DialogCode.Accepted:
             added = self.add_variables(dialog.variables)
         dialog.deleteLater()
         return added
@@ -498,6 +509,15 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             order=lambda variable: variable.time is not None,
         )
 
+    def solve_equations(self) -> bool:
+        """開啟常微分方程式，不需要先有變數；回傳是否加入了結果。"""
+        from labcontrol.gui.ode_dialog import OdeDialog  # 會載入 scipy.integrate，因此使用時才載入
+
+        dialog = OdeDialog(tuple(self.workspace), self._equations, self)
+        added = self._add_from(dialog)
+        self._equations = dialog.entries  # 再次開啟時由上次的內容開始
+        return added
+
     def _analyse(
         self,
         failed: str,
@@ -517,13 +537,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self._show_error(failed, error)
             return False
         chosen = min([v for v in self.selected() if usable(v)] or every, key=order)
-        dialog = build(every, chosen, self)
-        # 名稱重複而取消時回到對話框，不必重新設定。
-        added = False
-        while not added and dialog.exec() == AnalysisDialog.DialogCode.Accepted:
-            added = self.add_variables(dialog.variables)
-        dialog.deleteLater()
-        return added
+        return self._add_from(build(every, chosen, self))
 
     # --- 檔案 ---
 

@@ -7,17 +7,7 @@ from collections.abc import Callable, Iterable, Sequence
 from functools import partial
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QComboBox,
-    QFormLayout,
-    QHeaderView,
-    QLineEdit,
-    QTableWidget,
-    QTableWidgetItem,
-    QWidget,
-)
+from PySide6.QtWidgets import QComboBox, QFormLayout, QLineEdit, QTableWidgetItem, QWidget
 
 from labcontrol.analysis.expression_fitting import Start
 from labcontrol.analysis.fitting import MAX_DEGREE
@@ -27,6 +17,7 @@ from labcontrol.apps.workbench import Outcome, Pick, SettingsError, picks, place
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.units import Temperature, UnitError, is_temperature
 from labcontrol.gui.analysis_dialog import AnalysisDialog, number, options, whole
+from labcontrol.gui.term_table import TermTable
 
 _COEFFICIENT = "係數"  # 「用途」選單的第一項；其他項目是 Pick 或 None（時間）
 _TITLES = ("名稱", "用途", "起始值", "單位", "下限", "上限", "溫度的種類")
@@ -159,15 +150,12 @@ class FitDialog(AnalysisDialog):
         terms.blockSignals(True)
         terms.setRowCount(0)
         for row, name in enumerate(names):
-            terms.insertRow(row)
+            terms.add_name(name)
             role = QComboBox()
             role.addItem(_COEFFICIENT, _COEFFICIENT)
             self._add_sources(role)
             role.setCurrentIndex(chosen.get(name, self._usual_role(name, role)))
             role.currentIndexChanged.connect(partial(self._role_changed, name))
-            title = QTableWidgetItem(name)
-            title.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            terms.setItem(row, _NAME, title)
             terms.setCellWidget(row, _ROLE, role)
             kind = QComboBox()
             for text, value in (
@@ -202,12 +190,11 @@ class FitDialog(AnalysisDialog):
         role = terms.cellWidget(row, _ROLE).currentData()
         typed = self._typed.get(terms.item(row, _NAME).text(), {})
         for column, usual in _USUAL.items():
-            item = QTableWidgetItem(typed.get(column, usual))
-            if role != _COEFFICIENT:
+            if role == _COEFFICIENT:
+                terms.setItem(row, column, QTableWidgetItem(typed.get(column, usual)))
+            else:
                 unit = "s" if role is None else role.variable.unit or ""
-                item = QTableWidgetItem(unit if column == _UNIT else "")
-                item.setFlags(Qt.ItemFlag.NoItemFlags)
-            terms.setItem(row, column, item)
+                terms.set_fixed(row, column, unit if column == _UNIT else "")
 
     def _role_changed(self, name: str, *_: object) -> None:
         self._fill_rows([self.terms.names().index(name)])
@@ -305,39 +292,11 @@ class FitDialog(AnalysisDialog):
         return partial(analyse, variable, settings), program(variable, settings)
 
 
-class _Terms(QTableWidget):
+class _Terms(TermTable):
     """算式中的每個名稱一列：是資料或係數，以及係數的起始值、單位與範圍。"""
 
     def __init__(self) -> None:
-        super().__init__(0, len(_TITLES))
-        self._kind_shown: bool | None = None
-        self.setHorizontalHeaderLabels(_TITLES)
-        self.verticalHeader().hide()
-        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
-        self.setMinimumHeight(190)
-        self.itemClicked.connect(self._edit_again)
-        header = self.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.show_kind(False)
-
-    def _edit_again(self, item: QTableWidgetItem) -> None:
-        """目前的格再按一次時，Qt 不會自動開始編輯。"""
-        editable = item.flags() & Qt.ItemFlag.ItemIsEditable
-        if editable and self.state() != QAbstractItemView.State.EditingState:
-            self.editItem(item)
-
-    def show_kind(self, shown: bool) -> None:
-        if shown is self._kind_shown:  # 保留使用者調整過的寬度
-            return
-        self._kind_shown = shown
-        self.setColumnHidden(_KIND, not shown)
-        for column, width in enumerate(_WIDTHS[shown]):
-            if width:
-                self.setColumnWidth(column, width)
-
-    def names(self) -> tuple[str, ...]:
-        return tuple(self.item(row, _NAME).text() for row in range(self.rowCount()))
+        super().__init__(_TITLES, _WIDTHS)
 
     def roles(self) -> list[QComboBox]:
         return [self.cellWidget(row, _ROLE) for row in range(self.rowCount())]

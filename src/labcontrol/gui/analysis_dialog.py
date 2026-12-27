@@ -460,8 +460,10 @@ class AnalysisDialog(QDialog):
     # --- 按鈕 ---
 
     def copy_code(self) -> None:
-        QApplication.clipboard().setText(self.code.toPlainText())
-        self.copied.setText("已複製；先把變數送入主控台，貼上後按 Ctrl+Enter 執行")
+        text = self.code.toPlainText()
+        QApplication.clipboard().setText(text)
+        first = "先把變數送入主控台，" if text.startswith("#") else ""  # 沒有用到變數時不需要
+        self.copied.setText(f"已複製；{first}貼上後按 Ctrl+Enter 執行")
 
     def accept(self) -> None:
         if self._outcome is None or not self._outcome.rows:

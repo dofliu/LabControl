@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import re
 from collections.abc import Callable, Container, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -11,6 +12,7 @@ import numpy as np
 
 from labcontrol.analysis.workspace import Variable
 from labcontrol.core.errors import LabControlError
+from labcontrol.core.expression import Expression, normalize
 
 MOST_MARKS = 2000  # 更多的資料連成線，否則畫面很慢，點也會互相蓋住
 _MOST_ELEMENTS = 100  # 元素更多的矩陣不列在選單中，否則選單會太長
@@ -103,6 +105,13 @@ def named(variable: Variable, name: str, note: str) -> Variable:
     return replace(variable, name=name, note=note)
 
 
+def names_in(expression: str) -> tuple[str, ...]:
+    """算式中的名稱，依出現的順序；算式有錯誤時丟出說明。"""
+    names = Expression(expression).names
+    found = re.findall(r"[^\W\d]\w*", normalize(expression))
+    return tuple(dict.fromkeys(name for name in found if name in names))
+
+
 # --- 選擇一個元素 ---
 
 
@@ -163,16 +172,16 @@ def _element_name(variable: Variable, index: tuple[int, ...]) -> str:
 
 
 class Script:
-    """寫出可以在主控台執行的程式。``others`` 是 ``source`` 以外用到的變數。
+    """寫出可以在主控台執行的程式。``others`` 是 ``source`` 以外用到的變數，兩者都可以沒有。
 
     變數的名稱由使用者決定，可能和函式的名稱相同，因此匯入與暫時的名稱都會避開 ``used``。
     """
 
     def __init__(
-        self, source: Variable, results: Iterable[str], others: Sequence[Variable] = ()
+        self, source: Variable | None, results: Iterable[str], others: Sequence[Variable] = ()
     ) -> None:
         self.source = source
-        self._needed = list(dict.fromkeys(v.name for v in (source, *others)))
+        self._needed = list(dict.fromkeys(v.name for v in (source, *others) if v is not None))
         self._used = {*self._needed, *results}
         self._imports: dict[str, set[str]] = {}
         self._locals: dict[object, str] = {}
@@ -227,8 +236,10 @@ class Script:
             f"from {module} import {', '.join(sorted(names))}"
             for module, names in sorted(self._imports.items())
         ]
-        note = f"# 先在工作區選取「{'、'.join(self._needed)}」，並送入主控台"
-        return "\n".join([note, *imports, "", *self._lines, ""])
+        note = []
+        if self._needed:
+            note = [f"# 先在工作區選取「{'、'.join(self._needed)}」，並送入主控台"]
+        return "\n".join([*note, *imports, "", *self._lines, ""])
 
 
 def _free(name: str, used: Container[str]) -> str:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import enum
 import math
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass, fields, replace
 
@@ -24,11 +23,12 @@ from labcontrol.apps.workbench import (
     element,
     labelled,
     named,
+    names_in,
     number,
     reading_axis,
 )
 from labcontrol.core.errors import LabControlError
-from labcontrol.core.expression import Expression, normalize
+from labcontrol.core.expression import Expression
 
 _GRID = 401  # 資料點之間另外計算的點數，稀疏的資料才會畫成平滑的曲線
 _RESULTS = {"fitted": "擬合", "residual": "殘差"}
@@ -65,13 +65,6 @@ class FitSettings:
     variables: tuple[tuple[str, Pick | None], ...] = ()
     starts: tuple[tuple[str, Start], ...] = ()
     reading: Pick | None = None
-
-
-def names_in(expression: str) -> tuple[str, ...]:
-    """算式中的變數與係數，依出現的順序；算式有錯誤時丟出說明。"""
-    names = Expression(expression).names
-    found = re.findall(r"[^\W\d]\w*", normalize(expression))
-    return tuple(dict.fromkeys(name for name in found if name in names))
 
 
 def analyse(variable: Variable, settings: FitSettings) -> Outcome:
