@@ -385,6 +385,14 @@ def test_text_columns():
     refused(lambda: import_table(read, SECONDS, fields(read)), "「備註」是文字")
 
 
+def test_number_column_with_the_same_title_as_a_text_column_is_kept():
+    many = "".join(f"{k},{k / 2},說明{k}\n" for k in range(200))
+    result = load("t,備註,備註\n" + many)
+    (kept,) = result.variables
+    np.testing.assert_array_equal(kept.values, np.arange(200) / 2)
+    assert "沒有匯入不是數值的欄：備註" in result.notes
+
+
 def test_boolean_words():
     read = table("t,x\n0,True\n1,false\n")
     assert values(import_table(read, SECONDS)) == [True, False]

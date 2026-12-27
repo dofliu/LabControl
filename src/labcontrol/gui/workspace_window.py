@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSizePolicy,
     QSplitter,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -63,6 +65,7 @@ _MEMORY, _PAUSE = 14, 1.1
 _UNTITLED = "未命名"
 _TITLES = ("名稱", "內容", "單位", "說明")
 _KINDS = {Temperature.ABSOLUTE: "（溫度）", Temperature.DIFFERENCE: "（溫差）"}
+_NAME_WIDTHS = (110, 220)  # 名稱欄的最小與最大寬度
 _HISTORY = 20  # 可以復原的次數；變數不可修改，因此只需記住清單
 _MESSAGE_MS = 5000
 
@@ -271,8 +274,10 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
-        for column, width in enumerate((110, 210, 90)):
+        for column, width in enumerate((_NAME_WIDTHS[0], 180, 70)):
             self.table.setColumnWidth(column, width)
+        self.table.setItemDelegateForColumn(0, _NameDelegate(self.table))
+        self._name_width = _NAME_WIDTHS[0]
         self.table.itemSelectionChanged.connect(self._show_selected)
         self.table.itemDoubleClicked.connect(lambda _: self.edit_variable())
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
@@ -656,11 +661,20 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
                 item = QTableWidgetItem(visible(text))
                 item.setToolTip(_plain(text))
                 self.table.setItem(row, column, item)
+        self._fit_names()
         self.table.blockSignals(False)
         self.table.setVisible(len(self.workspace) > 0)
         self.empty.setVisible(len(self.workspace) == 0)
         self.select(set(select))
         self._show_state()
+
+    def _fit_names(self) -> None:
+        """依名稱的長度調整欄寬；使用者自己拖曳過之後就不再改變。"""
+        if self.table.columnWidth(0) != self._name_width:
+            return
+        least, most = _NAME_WIDTHS
+        self._name_width = min(max(self.table.sizeHintForColumn(0), least), most)
+        self.table.setColumnWidth(0, self._name_width)
 
     def _show_selected(self) -> None:
         chosen = self.selected()
@@ -681,6 +695,14 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
     def _tell(self, text: str) -> None:
         self.statusBar().showMessage(visible(text), _MESSAGE_MS)
+
+
+class _NameDelegate(QStyledItemDelegate):
+    """名稱太長時省略中間：分析結果的開頭相同，要看結尾才分得出是哪一個。"""
+
+    def initStyleOption(self, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        super().initStyleOption(option, index)
+        option.textElideMode = Qt.TextElideMode.ElideMiddle
 
 
 def _plain(text: str) -> str:

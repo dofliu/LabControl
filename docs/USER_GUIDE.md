@@ -486,7 +486,7 @@
 
 ## 從範例開始
 
-[`examples/`](../examples/README.md) 有五個可以直接執行的模型檔，涵蓋電路、機械與馬達控制：
+[`examples/`](../examples/README.md) 有五個可以直接執行的模型檔，涵蓋電路、機械與馬達控制，以及兩組[匯入後分析的資料](../examples/README.md#匯入資料並分析)（振動與感測器校正）：
 
 ```bash
 labcontrol run examples/dc_motor_speed.lcmodel -o 輸出

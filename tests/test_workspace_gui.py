@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QItemSelectionModel, Qt
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QStyleOptionViewItem
 from test_main_window import errors, ramp, save, unlimited, wait_for  # noqa: F401
 
 from labcontrol.analysis.workspace import Variable, Workspace
@@ -352,6 +352,26 @@ def test_selection_axis_and_line_style(space):
     assert np.all((np.diff(x) == 0) | (np.diff(y) == 0))
     plot.line_box.setCurrentIndex(plot.line_box.findData(Line.POINTS))
     assert np.array_equal(plot._items[0].getData()[0], T)
+
+
+def test_name_column_fits_the_names_until_dragged(space):
+    """分析結果的開頭相同，截斷後會分不出是哪一個。"""
+    table = space.table
+    space.add_variables((Variable("甲", 1),))
+    narrow = table.columnWidth(0)
+    space.add_variables((Variable("電壓_重取樣_單一讀值下限", 1),))
+    assert narrow < table.sizeHintForColumn(0) <= table.columnWidth(0)
+    space.add_variables((Variable("很長的名稱" * 20, 1),))
+    assert table.columnWidth(0) == 220
+    option = QStyleOptionViewItem()
+    table.itemDelegateForColumn(0).initStyleOption(option, table.model().index(2, 0))
+    assert option.textElideMode is Qt.TextElideMode.ElideMiddle
+    space.undo()
+    space.undo()
+    assert table.columnWidth(0) == narrow
+    table.setColumnWidth(0, 150)  # 使用者拖曳
+    space.add_variables((Variable("很長的名稱" * 20, 1),))
+    assert table.columnWidth(0) == 150
 
 
 def test_names_from_files_are_not_treated_as_html(space):

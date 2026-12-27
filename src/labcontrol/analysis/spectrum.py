@@ -440,7 +440,7 @@ def _checked(variable: Variable) -> tuple[float, np.ndarray]:
     if len(bad):
         raise SpectrumError(
             f"「{variable.name}」有 {len(bad)} 筆含有 NaN 或無限大，第一個是第 {bad[0] + 1} 筆",
-            fix="缺值先以 resample 內插",
+            fix="缺值先以「時間整理」（resample）換成固定的間隔，由前後的資料內插",
         )
     return rate, values
 

@@ -18,6 +18,7 @@ import numpy as np
 import scipy.linalg
 import scipy.stats
 
+from labcontrol.analysis.interpolation import missing_fix
 from labcontrol.analysis.linear import EPSILON, ILL_CONDITIONED, exponents, scale
 from labcontrol.analysis.workspace import Variable, checked_name
 from labcontrol.core.errors import LabControlError
@@ -517,7 +518,7 @@ def aligned(variables: list[Variable]) -> tuple[list[np.ndarray], np.ndarray | N
         if len(bad):
             raise FitError(
                 f"「{name}」含有 {len(bad)} 個 NaN 或無限大，第一個在第 {bad[0] + 1} 筆",
-                fix="先移除這些資料，各變數要移除相同的筆",
+                fix=missing_fix(variable),
             )
         if len(values) != len(first.values):
             raise FitError(
@@ -531,7 +532,7 @@ def aligned(variables: list[Variable]) -> tuple[list[np.ndarray], np.ndarray | N
         ):
             raise FitError(
                 f"「{first.name}」和「{name}」的時刻不同，或只有其中一個是時間序列",
-                fix="使用同一次記錄的資料，或先以 resample 換到相同的時刻",
+                fix="使用同一次記錄的資料，或先以「時間整理」（resample）換到相同的時刻",
             )
     return [variable.values for variable in variables], first.time
 

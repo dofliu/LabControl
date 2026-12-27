@@ -241,10 +241,11 @@ def import_table(
         chosen = tuple(f for f in chosen if f.columns != axis.columns)
     notes = list(table.notes)
     if selected is None:
-        skipped = [f.title for f in chosen if f.kind in (FieldKind.CLOCK, FieldKind.TEXT)]
+        other = (FieldKind.CLOCK, FieldKind.TEXT)
+        skipped = [f.title for f in chosen if f.kind in other]
         if skipped:
             notes.append(f"沒有匯入不是數值的欄：{'、'.join(skipped)}")
-        chosen = tuple(f for f in chosen if f.title not in skipped)
+        chosen = tuple(f for f in chosen if f.kind not in other)  # 標題可能重複，不可用來比較
     _check_choices(table, chosen)
     reader = _Reader(table, blanks)
     problems = list(table.problems)

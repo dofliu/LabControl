@@ -10,6 +10,7 @@ import pytest
 import scipy.stats
 
 from labcontrol.analysis.fitting import MAX_DEGREE, FitError, fit_linear, fit_polynomial
+from labcontrol.analysis.interpolation import resample
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError
 from labcontrol.core.units import Temperature, conversion
 
@@ -522,6 +523,19 @@ def test_refused_data(x, y, text):
     with pytest.raises(FitError) as caught:
         fit_polynomial(x, y, 1)
     assert text in str(caught.value) and caught.value.fix
+
+
+def test_missing_values_explain_what_can_be_done():
+    """有時間時可以內插；沒有時間的校正資料不能推測，須修正檔案。"""
+    broken = [1.0, math.nan, 3.0]
+    with pytest.raises(FitError) as caught:
+        fit_polynomial(None, var("y", broken, time=[0, 1, 2]), 1)
+    assert "時間整理" in caught.value.fix
+    filled = resample(var("y", broken, time=[0, 1, 2]), step=1.0).variables[0]
+    assert fit_polynomial(None, filled, 1)["c1"].value.values == pytest.approx(1)
+    with pytest.raises(FitError) as caught:
+        fit_polynomial(var("x", [1.0, 2, 3]), var("y", broken), 1)
+    assert "刪除" in caught.value.fix and "時間整理" not in caught.value.fix
 
 
 def test_refused_settings():

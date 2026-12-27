@@ -202,14 +202,15 @@ class Filter:
         if abs(rate / self.sample_rate - 1) > _RATE_MISMATCH:
             raise FilterError(
                 f"「{variable.name}」的取樣率是 {rate:.6g} Hz，濾波器則以 {self.sample_rate:.6g} Hz 設計",
-                fix="以資料的取樣率重新設計，或先以 resample 改變資料的間隔",
+                fix="以資料的取樣率重新設計，或先以「時間整理」（resample）改變資料的間隔",
             )
         values = variable.values.reshape(len(variable.values), -1)
         bad = np.flatnonzero(~np.isfinite(values).all(axis=1))
         if len(bad):
             raise FilterError(
                 f"「{variable.name}」有 {len(bad)} 筆含有 NaN 或無限大，第一個是第 {bad[0] + 1} 筆",
-                fix="缺值先以 resample 內插；濾波後，一個 NaN 會影響之後的全部資料",
+                fix="缺值先以「時間整理」（resample）換成固定的間隔，由前後的資料內插；"
+                "否則一個 NaN 會影響之後的全部資料",
             )
         temperature = self._temperature(variable)
 
