@@ -145,8 +145,8 @@ def test_examples_run_to_the_same_result_as_without_gui(window, qtbot, path):
 
     assert window.open_file(path)
     assert path.name in window.windowTitle()
-    # 伺服機的脈寬有單位，但訊號源不能指定單位，因此只有這個範例有提示。
-    expected = "1 個提示" if path.stem == "sg90_position" else "沒有發現問題"
+    # 伺服機的脈寬有單位，但訊號源不能指定單位，因此只有這些範例有提示。
+    expected = "1 個提示" if path.stem.startswith("sg90_") else "沒有發現問題"
     assert expected in window.messages.text
     assert enabled(window) == {"open", "run", "step"}
     unlimited(window)

@@ -6,6 +6,7 @@
 import contextlib
 import csv
 import io
+import math
 import re
 from pathlib import Path
 
@@ -32,6 +33,7 @@ NAMES = {
     "dc_motor_speed",
     "motor_on_board",
     "sg90_position",
+    "sg90_steps",
 }
 
 
@@ -62,7 +64,7 @@ def test_file_uses_only_builtin_blocks_and_has_no_problems(path):
     opened = load_model(path, LIBRARY)
     # 脈寬有單位，但訊號源不能指定單位；其他範例沒有任何提示。
     hints = [str(p.error) for p in opened.model.check().problems]
-    assert len(hints) == (path.stem == "sg90_position")
+    assert len(hints) == path.stem.startswith("sg90_")
     assert all("輸入的單位是「s」，但來源沒有指定單位" in hint for hint in hints)
     assert opened.upgraded_from is None
     types = {node.type_id for _, _, node in opened.model.walk() if not is_structure(node.block)}
@@ -284,3 +286,19 @@ def test_sg90_moves_at_the_calculated_times(settings):
     # 0.11 s 改變、0.12 s 讀到，45° 需要 75 ms；0.91 s 改變、0.92 s 讀到，90° 需要 150 ms。
     expected = np.interp(t, [0.12, 0.195, 0.92, 1.07], np.radians([0, 45, 45, -45]))
     np.testing.assert_allclose(found["SG90"], expected, rtol=0, atol=1e-9)
+
+
+@solvers
+def test_sg90_steps_wait_for_the_next_update(settings):
+    """每 1.007 s 在 1000 與 2000 us 之間改變，下一次 20 ms 的更新才開始轉，每秒 600 度。"""
+    t, found = simulate("sg90_steps", **settings)
+    low, high = (180 * (pulse - 1450) / 1900 for pulse in (1000, 2000))
+    moves = (high - low) / 600
+    times, angles = [0.0, moves], [low, high]
+    for k in range(1, 10):
+        start = math.ceil(k * 1007 / 20) * 0.02
+        times += [start, start + moves]
+        angles += [low, high][:: -1 if k % 2 else 1]
+    # 檔案中的初始角度取到小數第 4 位。
+    expected = np.interp(t, times, np.radians(angles))
+    np.testing.assert_allclose(found["SG90"], expected, rtol=0, atol=2e-6)

@@ -22,8 +22,11 @@ from fractions import Fraction
 from pathlib import Path
 
 from hw_common import (
+    COMMAND_TIMEOUT,
     RESULTS,
+    WATCHDOG,
     Ask,
+    Gate,
     Report,
     Stopped,
     ask_details,
@@ -53,9 +56,6 @@ from labcontrol.io.device import (
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs
 from labcontrol.io.simulated import SimulatedDevice
 
-COMMAND_TIMEOUT = 0.5
-WATCHDOG = 0.75
-"""控制板的看門狗：序列埠驅動設為命令時限加 0.25 秒。"""
 SLACK = 0.3
 """回到安全值最多可以再晚幾秒，包含背景檢查的間隔與通訊時間。"""
 
@@ -95,32 +95,6 @@ class SimulatedLoop(SimulatedDevice):
         if time.monotonic() - self._written >= self._watchdog:
             self._outputs.update(self._safe)
         return super()._read(channels)
-
-
-class Gate(Device):
-    """轉交給另一個裝置；``blocked`` 時不送出寫入，用來測試控制板自己的看門狗。
-
-    只會少送命令，不會送出安全管理以外的內容。
-    """
-
-    def __init__(self, device: Device) -> None:
-        super().__init__(device.name, device.channels, timeout=device.timeout)
-        self._device = device
-        self.blocked = False
-
-    def _open(self, channels: tuple[ChannelSpec, ...], fallback: Fallback | None) -> None:
-        self._device.connect(*(c.name for c in channels), fallback=fallback)
-
-    def _read(self, channels: tuple[ChannelSpec, ...]) -> Reading:
-        return self._device.read(*(c.name for c in channels))
-
-    def _write(self, values: Mapping[str, float | bool]) -> None:
-        if not self.blocked:
-            self._device.write(values)
-
-    def _close(self) -> None:
-        with self._device:  # 沒有連線時不做任何事
-            pass
 
 
 # --- 檢查 ---

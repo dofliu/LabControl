@@ -18,12 +18,16 @@ from typing import Any
 from labcontrol import __version__
 from labcontrol.core.errors import LabControlError
 from labcontrol.engine.execution import Execution, RunStatus
-from labcontrol.io.device import Device
+from labcontrol.io.device import ChannelSpec, Device, Fallback, Reading
 from labcontrol.io.drivers import load_drivers
 from labcontrol.io.protocol import VERSION as PROTOCOL_VERSION
 
 RESULTS = Path(__file__).resolve().parents[2] / "docs" / "hw_tests" / "results"
 FORMAT_VERSION = 1
+
+COMMAND_TIMEOUT = 0.5
+WATCHDOG = 0.75
+"""控制板的看門狗：序列埠驅動設為命令時限加 0.25 秒。"""
 
 Ask = Callable[[str], str]
 
@@ -42,6 +46,32 @@ class Report:
         self.checks.append({"name": name, "passed": passed, "detail": detail, "data": data})
         print(f"[{'通過' if passed else '不通過'}] {name}：{detail}", flush=True)
         return passed
+
+
+class Gate(Device):
+    """轉交給另一個裝置；``blocked`` 時不送出寫入，用來測試控制板自己的看門狗。
+
+    只會少送命令，不會送出安全管理以外的內容。
+    """
+
+    def __init__(self, device: Device) -> None:
+        super().__init__(device.name, device.channels, timeout=device.timeout)
+        self._device = device
+        self.blocked = False
+
+    def _open(self, channels: tuple[ChannelSpec, ...], fallback: Fallback | None) -> None:
+        self._device.connect(*(c.name for c in channels), fallback=fallback)
+
+    def _read(self, channels: tuple[ChannelSpec, ...]) -> Reading:
+        return self._device.read(*(c.name for c in channels))
+
+    def _write(self, values: Mapping[str, float | bool]) -> None:
+        if not self.blocked:
+            self._device.write(values)
+
+    def _close(self) -> None:
+        with self._device:  # 沒有連線時不做任何事
+            pass
 
 
 def open_board(port: str | None) -> Device:
@@ -117,6 +147,11 @@ def save(path: Path, result: Mapping[str, Any]) -> None:
         file.write("\n")
 
 
+def beside(path: Path, name: str) -> Path:
+    """和結果檔放在一起的表格，檔名以結果檔開頭。"""
+    return path.with_name(f"{path.stem}-{name}.csv")
+
+
 def finish(
     test: str,
     report: Report,
@@ -128,11 +163,13 @@ def finish(
     started: datetime,
     path: Path | None,
     folder: Path,
+    tables: Mapping[str, str] | None = None,
     **settings: Any,
 ) -> int:
     """存檔並印出結論；傳回程式的結束代碼。
 
-    全部的 ``expected`` 項都做完才算完成。模擬裝置只有指定 ``path`` 時才存檔。
+    全部的 ``expected`` 項都做完才算完成。模擬裝置只有指定 ``path`` 時才存檔。``tables`` 是
+    另外存成 CSV 的表格：名稱與內容。
     """
     simulated = device.simulated
     complete = problem is None and len(report.checks) == expected
@@ -164,6 +201,11 @@ def finish(
         }
         save(path, result)
         print(f"\n結果檔：{path}")
+        for name, text in (tables or {}).items():
+            table = beside(path, name)
+            with table.open("x", encoding="utf-8-sig", newline="") as file:  # Excel 需要 BOM
+                file.write(text)
+            print(f"表格：{table}")
     print(f"\n結果：{'全部通過' if passed else '沒有通過' if complete else '沒有完成'}")
     if simulated:
         print("這是模擬裝置的結果，不能當成實機驗證。")

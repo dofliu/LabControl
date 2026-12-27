@@ -40,13 +40,27 @@ static void edge(uno_t *uno, uint8_t pin, uint32_t value) {
   uno->edges[uno->edge_count].pin = pin;
   uno->edges[uno->edge_count++].level = value;
 }
-static void edge9(struct avr_irq_t *irq, uint32_t value, void *param) {
-  (void)irq;
-  edge(param, 9, value & 1);
+// 依資料手冊，比較輸出啟用時腳位由計時器驅動，寫入同一個埠的其他腳位不會改變它。simavr 1.6
+// 沒有區分兩者，寫入 D8 到 D13 會被當成脈波提早結束，因此依目前的驅動者選擇來源。
+static int by_timer(uno_t *uno, uint8_t pin) {
+  const uint8_t control = uno->avr->data[0x80];  // TCCR1A
+  return control & (pin == 9 ? 0x80 : 0x20);     // COM1A1、COM1B1
 }
-static void edge10(struct avr_irq_t *irq, uint32_t value, void *param) {
+static void port9(struct avr_irq_t *irq, uint32_t value, void *param) {
   (void)irq;
-  edge(param, 10, value & 1);
+  if (!by_timer(param, 9)) edge(param, 9, value & 1);
+}
+static void port10(struct avr_irq_t *irq, uint32_t value, void *param) {
+  (void)irq;
+  if (!by_timer(param, 10)) edge(param, 10, value & 1);
+}
+static void timer9(struct avr_irq_t *irq, uint32_t value, void *param) {
+  (void)irq;
+  if (by_timer(param, 9)) edge(param, 9, value & 1);
+}
+static void timer10(struct avr_irq_t *irq, uint32_t value, void *param) {
+  (void)irq;
+  if (by_timer(param, 10)) edge(param, 10, value & 1);
 }
 
 static avr_irq_t *uart(uno_t *uno, int which) {
@@ -87,8 +101,12 @@ uno_t *uno_new(const char *path) {
   uint32_t flags = 0;  // 不顯示內容，也不讓等待的迴圈休眠
   avr_ioctl(uno->avr, AVR_IOCTL_UART_SET_FLAGS('0'), &flags);
   avr_irq_register_notify(uart(uno, UART_IRQ_OUTPUT), sent, uno);
-  avr_irq_register_notify(avr_io_getirq(uno->avr, AVR_IOCTL_IOPORT_GETIRQ('B'), 1), edge9, uno);
-  avr_irq_register_notify(avr_io_getirq(uno->avr, AVR_IOCTL_IOPORT_GETIRQ('B'), 2), edge10, uno);
+  avr_irq_t *port = avr_io_getirq(uno->avr, AVR_IOCTL_IOPORT_GETIRQ('B'), 0);
+  avr_irq_register_notify(port + 1, port9, uno);
+  avr_irq_register_notify(port + 2, port10, uno);
+  avr_irq_t *compare = avr_io_getirq(uno->avr, AVR_IOCTL_TIMER_GETIRQ('1'), TIMER_IRQ_OUT_COMP);
+  avr_irq_register_notify(compare, timer9, uno);
+  avr_irq_register_notify(compare + 1, timer10, uno);
   return uno;
 }
 

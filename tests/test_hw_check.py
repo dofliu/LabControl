@@ -1,6 +1,7 @@
-"""實機測試程式 R1 與 R2：以模擬裝置、虛擬序列埠和 simavr 中的 Uno 韌體走完。沒有使用任何實際的控制板。"""
+"""實機測試程式 R1、R2 與 R3：以模擬裝置、虛擬序列埠和 simavr 中的 Uno 韌體走完。沒有使用任何實際的控制板。"""
 
 import importlib
+import itertools
 import json
 import math
 import os
@@ -22,6 +23,8 @@ from labcontrol.apps.lockstep import Lockstep
 from labcontrol.blocks.library import load_library
 from labcontrol.core.model import Model
 from labcontrol.core.modelfile import SimulationSettings, load_model, save_model
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.simulation import Simulation
 from labcontrol.io.device import DeviceLostError
 from labcontrol.io.protocol import ControllerInfo
 from labcontrol.io.simulated import FaultKind, Operation
@@ -487,9 +490,7 @@ SHORT = ["--stop-time", "0.6"]
 
 def practise(r2, tmp_path, *arguments, ask=None):
     path = tmp_path / "result.json"
-    code = r2.main(
-        ["--simulate", "--output", str(path), *(arguments or SHORT)], ask or answers("")
-    )
+    code = r2.main(["--simulate", "--output", str(path), *(arguments or SHORT)], ask or answers(""))
     return code, json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -726,3 +727,514 @@ def test_r2_with_the_uno_firmware(r2, burn):  # noqa: F811
     assert failed(result) == [] and status == 0
     assert name.startswith("R2-Arduino-Uno-")
     assert all(uno.pin(pin) is None for pin in range(2, 14))  # 全部維持高阻抗
+
+
+# --- R3 伺服機的位置響應 ---
+
+R3_NAMES = [
+    "輸出關閉時不送出命令",
+    "小幅試轉",
+    "控制板的看門狗",
+    "軟體的緊急停止",
+    "使用的範圍",
+    "速度與延遲",
+    "驗證用的動作",
+    "死區",
+]
+
+
+@pytest.fixture
+def r3(monkeypatch, tmp_path):
+    """各個停留的時間縮短，其餘和實際執行相同。"""
+    module = loaded("r3_servo", monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "ACTUAL_HOLD", module.HOLD, raising=False)
+    monkeypatch.setattr(module, "HOLD", 0.03)
+    monkeypatch.setattr(module, "SETTLE", 0.05)
+    monkeypatch.setattr(module, "PAUSE", 0.05)
+    monkeypatch.setattr(module, "RAMP", 20000)
+    return module
+
+
+class Operator:
+    """依問題回答。``look`` 在每次回答之前呼叫；``changes`` 是「問題中的文字 → 依序的回答」。"""
+
+    USUAL = (
+        ("通過 R1", "y"),
+        ("控制板的型號", "測試用"),
+        ("測試人員", ""),
+        ("舵機的型號", "SG90"),
+        ("1 或 2", "1"),
+        ("按 Enter", ""),
+        ("輸入 ON", "on"),
+        ("y", "y"),
+    )
+
+    def __init__(self, look=lambda prompt: None, **changes):
+        self.look, self.asked = look, []
+        self.changes = {text: list(items) for text, items in changes.items()}
+
+    def __call__(self, prompt):
+        self.asked.append(prompt)
+        self.look(prompt)
+        for text, items in self.changes.items():
+            if text in prompt and items:
+                answer = items.pop(0)
+                if isinstance(answer, BaseException):
+                    raise answer
+                return answer
+        return next(answer for text, answer in self.USUAL if text in prompt)
+
+
+@pytest.fixture
+def arm(r3, monkeypatch):
+    """記下建立的模擬裝置與它收到的每個命令。"""
+    made = []
+
+    class Watched(r3.SimulatedDevice):
+        def __init__(self):
+            super().__init__()
+            self.written = []
+            made.append(self)
+
+        def _write(self, values):
+            super()._write(values)
+            self.written.append((values["SERVO0"], values["DO0"]))
+
+    monkeypatch.setattr(r3, "SimulatedDevice", Watched)
+    return made
+
+
+def practice(r3, tmp_path, operator=None, *arguments):
+    path = tmp_path / "result.json"
+    arguments = ["--simulate", "--output", str(path), *arguments]
+    code = r3.main(arguments, operator or Operator())
+    return code, json.loads(path.read_text(encoding="utf-8"))
+
+
+def table(path):
+    import csv
+
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        header, *rows = csv.reader(file)
+    assert header == ["時間 (s)", "脈寬 (us)", "指示燈"]
+    return [(float(t), float(pulse), lit == "true") for t, pulse, lit in rows]
+
+
+def test_r3_completes(r3, tmp_path, arm):
+    idle = []
+
+    def look(prompt):
+        # 看門狗的測試刻意擋下寫入，模擬裝置沒有看門狗，因此只有這時還有脈波。
+        if arm and arm[0].written and "自己熄滅" not in prompt:
+            idle.append((arm[0].output("SERVO0"), arm[0].output("DO0")))
+
+    code, result = practice(r3, tmp_path, Operator(look))
+    assert code == 0 and result["passed"] and result["complete"] and result["simulated"]
+    assert [check["name"] for check in result["checks"]] == R3_NAMES
+    assert len(idle) >= 10 and set(idle) == {(0.0, False)}  # 等待回答時沒有脈波
+    assert arm[0].output("SERVO0") == 0 and arm[0].output("DO0") is False
+    widths = {width for width, _ in arm[0].written if width}
+    assert min(widths) == pytest.approx(0.001) and max(widths) == pytest.approx(0.002)
+
+    changes = {check["name"]: check["data"] for check in result["checks"]}
+    expected = {
+        "speed": ("速度與延遲", 1000, [2000, 1000] * 5),
+        "validation": ("驗證用的動作", 1250, [1750, 1250] * 5),
+        "deadband": (
+            "死區",
+            1500,
+            [*range(1504, 1601, 4), *range(1596, 1499, -4)],
+        ),
+    }
+    for name, (title, start, pulses) in expected.items():
+        rows = table(tmp_path / f"result-{name}.csv")
+        times = [t for t, _, _ in rows]
+        assert times == sorted(set(times)) and len(rows) == 2 + 2 * len(pulses)
+        assert (times[1] + times[2]) / 2 == pytest.approx(0, abs=1e-5)  # 第一次亮燈
+        assert [pulse for _, pulse, _ in rows[2::2]] == pulses and rows[0][1] == start
+        lit = [on for _, _, on in rows[2:-1:2]]
+        assert lit == [True, False] * (len(pulses) // 2)
+        # 改變之前與之後各一筆，數值只在兩者之間改變。
+        assert all(a[1:] == b[1:] for a, b in zip(rows[::2], rows[1::2], strict=True))
+        data = changes[title]
+        assert data["start"] == start and [c[2] for c in data["commands"]] == pulses
+        assert np.diff([c[0] for c in data["commands"]]) == pytest.approx(0.03, abs=0.02)
+
+
+def test_r3_moves_slowly_between_the_steps(r3, tmp_path, arm, monkeypatch):
+    """步階只出現在拍攝時；其餘的移動每次最多改變一小段。"""
+    monkeypatch.setattr(r3, "RAMP", 500)
+    monkeypatch.setattr(r3, "RAMP_INTERVAL", 0.0005)
+    monkeypatch.setattr(r3, "film", lambda *arguments: True)
+    practice(r3, tmp_path)
+    widths = [width for width, _ in arm[0].written]
+    moving = [(a, b) for a, b in itertools.pairwise(widths) if a and b]
+    assert max(abs(a - b) for a, b in moving) <= 500e-6 * 0.0005 + 1e-12
+    # 停止脈波之後，由相同的位置繼續。
+    pulses = [w for w in widths if w]
+    assert max(abs(a - b) for a, b in itertools.pairwise(pulses)) <= 500e-6 * 0.0005 + 1e-12
+
+
+@pytest.mark.parametrize("answer", ["", "off", EOFError(), KeyboardInterrupt()])
+def test_r3_sends_no_pulse_without_consent(r3, tmp_path, arm, answer):
+    code, result = practice(r3, tmp_path, Operator(**{"輸入 ON": [answer]}))
+    assert code == 1 and not result["complete"] and result["problem"]
+    assert arm[0].written and set(arm[0].written) == {(0.0, False)}
+
+
+@pytest.mark.parametrize(
+    ("question", "count"),
+    [("小幅來回", 2), ("自己熄滅", 3), ("沒有轉動", 4), ("兩端", 5), ("清楚入鏡", 6)],
+)
+def test_r3_stops_when_something_is_wrong(r3, tmp_path, arm, question, count):
+    """回答沒有之後，不再送出脈波；不合規定的回答會再問一次。"""
+    operator = Operator(**{question: ["?", "N"]})
+    code, result = practice(r3, tmp_path, operator)
+    assert code == 1 and failed(result) == [R3_NAMES[count - 1]]
+    assert len(result["checks"]) == count and not result["complete"]
+    assert question in operator.asked[-1] and question in operator.asked[-2]
+    assert arm[0].written[-1] == (0.0, False)
+    assert (tmp_path / "result-speed.csv").exists() == (count == 6)
+
+
+def test_r3_films_again(r3, tmp_path):
+    code, result = practice(r3, tmp_path, Operator(清楚入鏡=["r", "r"]))
+    attempts = [check["data"].get("attempts") for check in result["checks"][5:]]
+    assert code == 0 and attempts == [3, 1, 1]
+    assert len(table(tmp_path / "result-speed.csv")) == 22
+
+
+def test_r3_interrupted_while_moving(r3, tmp_path, arm, monkeypatch):
+    original = r3.Rig.play
+
+    def play(self, pulses):
+        monkeypatch.setattr(r3.time, "sleep", interrupt)
+        return original(self, pulses)
+
+    def interrupt(seconds):
+        assert arm[0].output("SERVO0") > 0
+        monkeypatch.undo()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(r3.Rig, "play", play)
+    path = tmp_path / "result.json"
+    assert r3.main(["--simulate", "--output", str(path)], Operator()) == 1
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert result["problem"] == "使用者中斷" and len(result["checks"]) == 5
+    assert arm[0].output("SERVO0") == 0 and arm[0].output("DO0") is False
+
+
+def test_r3_late_or_limited_commands_stop_the_test(r3, tmp_path, monkeypatch):
+    """命令逾時或被限制時，實際的動作和紀錄不同，不可繼續。"""
+    with monkeypatch.context() as patch:
+        patch.setattr(r3, "RESEND", 0.7)
+        patch.setattr(r3, "PAUSE", 1.5)
+        _, result = practice(r3, tmp_path)
+    assert "沒有新的命令" in result["problem"] and not result["complete"]
+
+    original = r3.SafeOutputs.write
+
+    def limited(self, values):
+        sent = original(self, values)
+        return sent and {**sent, "SERVO0": min(sent["SERVO0"], 0.0015)}
+
+    monkeypatch.setattr(r3.SafeOutputs, "write", limited)
+    (tmp_path / "b").mkdir()
+    _, result = practice(r3, tmp_path / "b")
+    assert "被限制成 1500 us" in result["problem"]
+
+
+def test_r3_stop_that_does_nothing_fails(r3, tmp_path, monkeypatch):
+    monkeypatch.setattr(r3.SafeOutputs, "emergency_stop", lambda self: True)
+    _, result = practice(r3, tmp_path)
+    assert failed(result) == [R3_NAMES[3]]
+
+
+@pytest.mark.parametrize("name", ["result.json", "result-deadband.csv"])
+def test_r3_keeps_existing_files(r3, tmp_path, arm, capsys, name):
+    (tmp_path / name).write_text("old")
+    path = tmp_path / "result.json"
+    assert r3.main(["--simulate", "--output", str(path)], Operator()) == 2
+    assert (tmp_path / name).read_text() == "old" and arm == []
+    assert "已經存在" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "arguments", [["--low", "499"], ["--low", "1301"], ["--high", "1699"], ["--high", "nan"]]
+)
+def test_r3_unusable_range(r3, arguments, capsys):
+    with pytest.raises(SystemExit):
+        r3.main(["--simulate", *arguments], Operator())
+    assert "--low 須在 500 到 1300 之間" in capsys.readouterr().err
+
+
+def test_r3_wider_range(r3, tmp_path, arm):
+    code, result = practice(r3, tmp_path, None, "--low", "600", "--high", "2300")
+    assert code == 0 and (result["low_us"], result["high_us"]) == (600, 2300)
+    assert max(width for width, _ in arm[0].written) == pytest.approx(0.0023)
+
+
+def test_r3_limits_are_given_to_the_safety_layer(r3, tmp_path, monkeypatch):
+    """動作的計算有錯時，安全管理仍須擋在使用者指定的範圍內。"""
+    given = []
+
+    class Kept(r3.SafeOutputs):
+        def __init__(self, device, limits, **options):
+            super().__init__(device, limits, **options)
+            given.append(self.limits)
+
+    monkeypatch.setattr(r3, "SafeOutputs", Kept)
+    arguments = ("--low", "900", "--high", "1800")
+    practice(r3, tmp_path, Operator(**{"輸入 ON": ["no"]}), *arguments)
+    servo, lamp = given[0]["SERVO0"], given[0]["DO0"]
+    assert (servo.minimum, servo.maximum) == pytest.approx((0.0009, 0.0018))
+    assert servo.safe == 0 and lamp.safe is False
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"通過 R1": ["n"]}, "先完成 R1"),
+        ({"1 或 2": ["2"]}, "不可由板上供電"),
+    ],
+)
+def test_r3_conditions_before_connecting(r3, plugged, capsys, changes, message):
+    """模擬的控制板沒有 SERVO9，因此當成不可由板上供電的板子。"""
+    assert r3.main(["--port", plugged.port], Operator(**changes)) == 2
+    assert message in capsys.readouterr().err
+    assert plugged.firmware.outputs == {} and not r3.RESULTS.exists()
+
+
+def test_r3_board_power_needs_an_unloaded_servo(r3, tmp_path, arm, capsys):
+    arguments = ["--simulate"]
+    assert r3.main(arguments, Operator(**{"1 或 2": ["2"], "沒有負載": ["n"]})) == 2
+    assert "外接的 5 V 電源" in capsys.readouterr().err and arm[0].written == []
+
+
+@pytest.fixture
+def plugged():
+    from test_serial import Board  # 沒有 pyserial 或虛擬序列埠時略過
+
+    board = Board()
+    yield board
+    board.unplug()
+
+
+def test_r3_over_a_serial_port(r3, plugged, monkeypatch):
+    monkeypatch.setattr(r3, "PAUSE", 0.5)  # 看門狗動作之後才提問
+    seen = []
+
+    def look(prompt):
+        if "自己熄滅" in prompt:  # 電腦沒有送出安全值，由控制板的看門狗停止
+            seen.append((plugged.firmware.tripped, dict(plugged.firmware.outputs)))
+
+    assert r3.main(["--port", plugged.port], Operator(look)) == 0
+    names = sorted(path.name for path in r3.RESULTS.iterdir())
+    assert len(names) == 4 and all(name.startswith("R3-board-") for name in names)
+    (path,) = r3.RESULTS.glob("*.json")
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert result["passed"] and not result["simulated"]
+    assert (result["servo_model"], result["power"]) == ("SG90", "外接 5 V 電源")
+    safe = {"SERVO0": 0.0, "DO0": False}
+    assert seen == [(True, safe)] and plugged.firmware.outputs == safe
+
+
+def test_r3_with_the_uno_firmware(r3, uno, monkeypatch):  # noqa: F811
+    """以 simavr 量測腳位 9 的脈波與指示燈，和紀錄的命令比對。"""
+    import test_serial  # noqa: F401  沒有 pyserial 或虛擬序列埠時略過
+
+    monkeypatch.setattr(r3, "HOLD", 0.107)
+    monkeypatch.setattr(r3, "PAUSE", 0.5)
+    edges, lights = [], []
+
+    def circuit(uno):
+        edges.extend(e for e in uno.edges() if e[1] == 9)
+        lit = uno.pin(13)
+        if not lights or lights[-1][1] != lit:
+            lights.append((uno.clock(), lit))
+
+    board = UnoBoard(uno, circuit)
+    dark = []
+
+    def look(prompt):
+        if "自己熄滅" in prompt or "沒有轉動" in prompt or "清楚入鏡" in prompt:
+            dark.append(uno.pin(13))
+
+    try:
+        code = r3.main(["--port", board.port], Operator(look, **{"1 或 2": ["2"]}))
+    finally:
+        board.unplug()
+    assert code == 0 and dark == [0] * 5
+    (path,) = r3.RESULTS.glob("*.json")
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert path.name.startswith("R3-Arduino-Uno-") and result["power"] == "控制板的 5V 腳位"
+    assert result["wiring"]["servo_pin"] == "D9" and result["wiring"]["led_pin"] == "D13"
+
+    assert [level for _, _, level in edges] == [1, 0] * (len(edges) // 2)  # 沒有被截斷
+    starts = np.array([t for t, _, _ in edges[::2]])
+    widths = 1e6 * (np.array([t for t, _, _ in edges[1::2]]) - starts)
+    assert widths.min() > 999 and widths.max() < 2001
+    # 死區是最後一組：由指示燈每次改變之後第二個脈波，得到和紀錄相同的脈寬。
+    commands = result["checks"][-1]["data"]["commands"]
+    changes = [t for t, lit in lights if lit is not None][-len(commands) :]
+    for at, (_, _, pulse, _) in zip(changes, commands, strict=True):
+        after = np.flatnonzero(starts > at)[:2]
+        assert starts[after[0]] - at < 0.0205  # 最晚在下一個脈波生效
+        assert widths[after[1]] == pytest.approx(pulse, abs=0.6)
+    assert uno.pin(9) == 0
+
+
+def positions(pulses, hold, rate, band=10, speed=600):
+    """以「位置伺服」模組模擬這一組動作，每 1 ms 一步，再取出每一格的角度（deg）。
+
+    第一次命令在 0 秒，之前有一段靜止。
+    """
+    params = {"pulse_low": 0.0005, "pulse_high": 0.0024, "angle_low": -np.pi / 2}
+    params |= {"angle_high": np.pi / 2, "max_speed": np.radians(speed), "dead_band": band * 1e-6}
+    params["initial_angle"] = float((pulses[0] - 1450) / 1900 * np.pi)
+    model = Model(load_library())
+    pulse = model.add("labcontrol.sources.constant", "脈寬", {"value": pulses[0] * 1e-6})
+    servo = model.add("labcontrol.actuators.position_servo", "伺服機", params)
+    scope = model.add("labcontrol.output.scope", "紀錄")
+    model.connect((pulse, "y"), (servo, "u"))
+    model.connect((servo, "y"), (scope, "u1"))
+    with Simulation(compile_model(model), step="0.001") as simulation:
+        for k, width in enumerate(pulses):
+            simulation.tune(pulse, {"value": width * 1e-6})
+            simulation.run(f"{(k + 1) * hold:.3f}")
+    record = simulation.result["紀錄"]
+    frames = np.arange(int(hold * len(pulses) * rate)) / rate
+    return frames - hold, np.degrees(np.interp(frames, record.time, record.series[0].values))
+
+
+def test_r3_steps_recover_the_speed_and_delay(r3):
+    """以程式中的動作模擬每秒 240 格的量測，由指示燈得到已知的速度；延遲是等待更新的時間。"""
+    from labcontrol.analysis.positioning import command_times, measure_motion
+    from labcontrol.analysis.workspace import Variable
+
+    hold = r3.ACTUAL_HOLD
+    for pulses in (r3.speed_pulses(1000, 2000), r3.speed_pulses(1250, 1750)):
+        time_, angle = positions(pulses, hold, 240)
+        angle += np.random.default_rng(1).normal(0, 0.1, len(angle))
+        measured = Variable("角度", angle, "deg", time_)
+        lit = np.floor(time_ / hold + 1e-9).astype(int) % 2 == 0
+        lamp = Variable("指示燈", lit & (time_ >= -1e-9), None, time_)
+        at, late = command_times(lamp)
+        found = measure_motion(measured, at, command_error=late)
+        assert len(found.moves) == 10
+        assert abs(found.speed.value - 600) < found.speed.error < 40
+        # 每次命令在脈波週期中的位置不同，因此各次等待更新的時間不同，涵蓋大部分的週期。
+        waits = [-(k * 1007) % 20 / 1000 for k in range(1, 11)]
+        assert max(waits) - min(waits) == 0.015
+        for move, wait in zip(found.moves, waits, strict=True):
+            assert abs(move.delay.value - wait) < move.delay.error < 0.004
+        assert abs(found.delay.value - np.mean(waits)) < found.delay.error
+
+
+@pytest.mark.parametrize(("band", "most"), [(6, 8), (10, 4), (20, 4)])
+def test_r3_steps_recover_the_dead_band(r3, tmp_path, band, most):
+    """由存成的 CSV 匯入脈寬，和每秒 30 格的角度一起估計死區。"""
+    from labcontrol.analysis.importing import TimeAxis, import_table, time_title
+    from labcontrol.analysis.positioning import measure_dead_band, resting_positions
+    from labcontrol.analysis.textfile import read_table
+    from labcontrol.analysis.workspace import Variable
+
+    hold, pulses = r3.ACTUAL_HOLD, r3.dead_band_pulses()
+    commands = [
+        r3.Command(50 + k * hold - 0.004, 50 + k * hold + 0.004, pulse, k % 2 == 0)
+        for k, pulse in enumerate(pulses[1:])
+    ]
+    path = tmp_path / "r-deadband.csv"
+    path.write_text(r3.as_csv(pulses[0], commands), encoding="utf-8-sig")
+    text = read_table(path)
+    imported = import_table(text, TimeAxis(time_title(text)))  # 精靈預先選擇的時間欄
+    given = {v.name: v for v in imported.variables}
+    assert given["脈寬"].unit == "us" and given["指示燈"].values.dtype == np.bool_
+
+    time_, angle = positions(pulses, hold, 30, band)
+    # 影片壓縮使每次停止的位置各有固定的偏差，停止期間的起伏看不出來。
+    rng = np.random.default_rng(2)
+    offsets = rng.normal(0, 0.035, len(pulses) + 1)
+    angle += offsets[np.floor((time_ + hold) / hold + 1e-9).astype(int)]
+    angle += rng.normal(0, 0.01, len(angle))
+    rests = resting_positions(Variable("角度", angle, "deg", time_), given["脈寬"])
+    assert rests.commands.values.tolist() == pulses
+    assert rests.noise < 0.03
+    # 因此程序要求使用者自行填入讀值的誤差，由沒有移動的相鄰位置得到。
+    found = measure_dead_band(rests.commands, rests.positions, 0.1)
+    assert abs(found.band.value - band) < found.band.error < most
+    assert found.slope.value == pytest.approx(180 / 1900, rel=0.03)
+
+
+def test_r3_example_is_the_same_motion(r3):
+    """範例的脈寬和程式送出的相同，因此可以直接和量測比對。"""
+    opened = load_model(
+        Path(__file__).parents[1] / "examples" / "sg90_steps.lcmodel", load_library()
+    )
+    pulse = next(node for node in opened.model.nodes if node.name == "脈寬").block
+    pulses = r3.speed_pulses(1000, 2000)
+    assert float(opened.settings.stop_time) == pytest.approx(r3.ACTUAL_HOLD * (len(pulses) - 1))
+    for k, expected in enumerate(pulses[1:]):
+        (value,) = pulse.outputs((k + 0.5) * r3.ACTUAL_HOLD, (), np.empty(0), np.empty(0))
+        assert value == pytest.approx(expected * 1e-6)
+
+
+def test_r3_analysis_corrects_the_model(r3):
+    """R3 的分析：估計參數、修正範例，再以沒有用過的動作確認誤差變小。
+
+    「實體」是參數不同、另外晚 8 ms 的模型加上雜訊，不是實際的量測。
+    """
+    from labcontrol.analysis.comparison import compare
+    from labcontrol.analysis.positioning import (
+        command_times,
+        measure_dead_band,
+        measure_motion,
+        resting_positions,
+    )
+    from labcontrol.analysis.workspace import Variable
+
+    rng, hold = np.random.default_rng(5), r3.ACTUAL_HOLD
+
+    def filmed(pulses, rate, noise):
+        moment, angle = positions(pulses, hold, rate, 14, 480)
+        angle = np.interp(moment - 0.008, moment, angle) + rng.normal(0, noise, len(moment))
+        steps = np.floor((moment + hold) / hold + 1e-9).astype(int)
+        lamp = Variable("指示燈", steps % 2 == 1, None, moment)
+        return Variable("角度", angle, "deg", moment), lamp, np.array(pulses, float)[steps]
+
+    speed, lamp, _ = filmed(r3.speed_pulses(1000, 2000), 240, 0.1)
+    at, late = command_times(lamp)
+    motion = measure_motion(speed, at, command_error=late)
+    assert len(motion.moves) == 10
+    assert abs(motion.speed.value - 480) < motion.speed.error < 20
+    staircase, _, pulse = filmed(r3.dead_band_pulses(), 30, 0.03)
+    rests = resting_positions(staircase, Variable("脈寬", pulse, "us", staircase.time))
+    band = measure_dead_band(rests.commands, rests.positions, 0.1).band
+    assert abs(band.value - 14) < band.error < 5
+
+    measured, _, _ = filmed(r3.speed_pulses(1250, 1750), 240, 0.1)
+    path = Path(__file__).parents[1] / "examples" / "sg90_steps.lcmodel"
+
+    def difference(changes):
+        opened = load_model(path, load_library())
+        ids = {node.name: node.id for node in opened.model.nodes}
+        opened.model.set_params(ids["脈寬"], {"amplitude": 250e-6})
+        start = {"initial_angle": np.radians(-200 / 1900 * 180)}
+        opened.model.set_params(ids["SG90"], start | changes)
+        with Simulation(compile_model(opened.model), step=opened.settings.step) as simulation:
+            simulation.run(opened.settings.stop_time)
+        record = simulation.result["示波器"]
+        found = Variable("模擬", record.series[0].values, "rad", record.time)
+        return compare(found, measured, delay=(-0.02, 0.05), at_rest=True)
+
+    def best(changes):
+        """控制板的脈波何時開始是未知的，因此各試四個更新偏移，取誤差最小的。"""
+        tried = [difference({**changes, "offset": ms / 1000}) for ms in (0, 5, 10, 15)]
+        return min(tried, key=lambda found: found.rmse.values), tried
+
+    before, _ = best({})
+    corrected = {"max_speed": np.radians(motion.speed.value), "dead_band": band.value * 1e-6}
+    after, tried = best(corrected)
+    assert after.rmse.unit == "deg" and after.rmse.values < 0.5 * before.rmse.values
+    # 偏移不正確時，誤差主要來自等待脈波的時間，看不出參數是否正確。
+    assert max(found.rmse.values for found in tried) > 2 * after.rmse.values

@@ -785,6 +785,24 @@ def test_uno_servo_never_sends_a_partial_pulse(uno):
             assert np.diff([t for t, level in found if level]) == pytest.approx(0.02, abs=1e-6)
 
 
+@pytest.mark.parametrize("name", ["DO13", "DO8", "DO2"])
+def test_uno_servo_is_not_affected_by_other_outputs(uno, name):
+    """指示燈和伺服在同一個埠時，任何時刻切換都不影響脈波；腳位一直由計時器驅動。"""
+    client, index, _ = connected(uno, 1, {"SERVO9": 0.0, name: 0.0})
+    client.write({index["SERVO9"]: 0.0015, index[name]: 0.0})
+    uno.run(0.05)
+    quiet(uno)
+    rng = random.Random(1)
+    for n in range(150):
+        client.write({index["SERVO9"]: 0.0015, index[name]: float(n % 2)})
+        assert uno.pin(int(name[2:])) == n % 2
+        assert uno._bit(0x80, 7) == 1  # COM1A1
+        uno.run(rng.uniform(0, 0.025))
+    starts, widths = zip(*uno.pulses(9), strict=True)
+    assert len(widths) > 100 and widths == pytest.approx([0.0015] * len(widths), abs=1e-6)
+    assert np.diff(starts) == pytest.approx(0.02, abs=1e-6)
+
+
 def test_uno_servo_releases_the_pin_between_pulses(uno):
     """安全值是持續輸出脈波時，腳位改為其他用途也不可截斷脈波。"""
     client, index, _ = connected(uno, 1, {"SERVO9": 0.002})
