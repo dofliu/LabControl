@@ -1935,12 +1935,110 @@ RMSE 1.50 deg
 
 - **尋找延遲只比較形狀**：固定的偏移與倍率不影響結果，因此角度的零點不準時仍然可以使用。但也因此，持續等速的直線與單純的指數曲線分不出延遲和偏移或倍率，這時不提供結果。使用包含命令改變前後的時段。
 - 訊號有週期時，會有好幾個同樣符合的延遲。軟體選擇最接近 0 的，並提醒另一個；請依實際情況縮小範圍。
-- 找到的延遲是**使兩者最相似**的時間。模型的速度或時間常數不正確時，它會包含這些差異，不一定是真正的延遲。延遲也包含兩者起點的誤差，例如由指示燈起算時約一格。目前沒有列出延遲的誤差範圍。
+- 找到的延遲是**使兩者最相似**的時間。模型的速度或時間常數不正確時，它會包含這些差異，不一定是真正的延遲。延遲也包含兩者起點的誤差，例如由指示燈起算時約一格。這裡沒有列出延遲的誤差範圍；以固定速度移動的機構，可以使用[速度、延遲與死區](#速度延遲與死區)。
 - 尋找時每個延遲都使用相同的量測資料，因此範圍愈大，兩端可以使用的時間愈少。使用的時段列在表格中，沒有包含大部分的變化時會提醒。
 - 訊號變化很快時，很小的延遲就會造成很大的最大誤差，和模型的好壞不一定有關，因此應一起檢查誤差的圖。
 - 每一筆量測的權重相同。取樣間隔不固定時，較密的時段影響較大，需要時先以[時間整理](#內插與時間對齊)換成固定的間隔。
 - 穩態期間兩者仍在改變，或資料不到 5 筆時會提醒。
 - 「在量測誤差範圍內的比例」不包含時間的誤差。比例高只表示這組資料看不出明顯的差異，不代表模型在其他條件下也正確。
+
+## 速度、延遲與死區
+
+由量測的位置估計定位機構的**速度上限**、**延遲**與**死區**，並列出不確定度，用來填入[位置伺服](blocks/actuators.md#位置伺服-position_servo)模組的參數。適用於收到命令後以固定的速度移動到目標的機構，例如伺服機、滑台與電動閥。目前只能以 Python 使用。
+
+**只以模擬與產生的資料確認過，尚未以實際的量測確認。**
+
+### 速度與延遲
+
+先讓機構停止，送出一次大的命令，等它停止後再送下一次；重複數次並包含兩個方向。下列的位置是以程式產生的，不是實際的量測：速度是 600 deg/s，延遲是 15 ms，角度加上 0.2 度的雜訊。
+
+```python
+import numpy as np
+from labcontrol.analysis.positioning import measure_motion
+from labcontrol.analysis.workspace import Variable
+
+t = np.arange(480) / 240  # 每秒 240 格
+commands = [0.3, 0.8, 1.3]  # 送出命令的時刻（s）
+angle = np.full(len(t), -30.0)
+for command, way in zip(commands, (1, -1, 1)):
+    angle += way * np.clip(600 * (t - command - 0.015), 0, 60)
+angle += np.random.default_rng(0).normal(0, 0.2, len(t))
+
+measured = Variable("角度", angle, "deg", t)
+limit = Variable("角度_誤差", np.full(len(t), 0.5), "deg", t)
+result = measure_motion(measured, commands, command_error=0.002, uncertainty=limit)
+
+speed, delay = result.speed, result.delay
+print(f"速度 {speed.value:.0f} ± {speed.error:.0f} {speed.unit}，其中隨機的部分 ±{speed.random:.0f}")
+print(f"延遲 {1000 * delay.value:.1f} ± {1000 * delay.error:.1f} ms")
+for note in result.notes:
+    print(note)
+```
+
+```text
+速度 600 ± 30 deg/s，其中隨機的部分 ±4
+延遲 15.0 ± 5.4 ms
+```
+
+- 使用[影片量測](#影片量測)時，`uncertainty` 是「角度_誤差」。命令的時刻由 `command_times(指示燈的變數)` 取得，它回傳各次的時刻與時刻的最大誤差；指示燈每次亮起與熄滅都算一次命令，沒有移動的時刻須先移除。也可以使用命令本身的時間序列。
+- `result.moves` 是每一次移動的結果，速度有正負號。`result.shortest` 與 `result.longest` 是各次延遲的最小與最大值。
+- **速度只使用移動距離的 20% 到 80%**，避開加速與減速。這一段至少需要 5 筆，因此每秒 240 格、600 deg/s 時約需移動 25 度以上；120 格時約需 50 度以上。
+- **延遲**是把等速的部分往回延伸到起始位置的時刻，因此包含加速時間的一半，和沒有加速過程的「位置伺服」模組相同。
+- 每隔固定時間才讀取命令的機構，每次的延遲不同。以 50 Hz 控制的伺服機相差最多 20 ms，此時應看各次的範圍；平均延遲包含平均約半個週期的等待。
+- 中段的速度仍在改變時會提醒，得到的不是速度上限。加速很慢、但改變不到 10% 時不提醒，速度可能略低。
+
+### 死區
+
+以小的間隔逐步增加命令，再逐步減少，每次停止後讀取位置。命令超過死區才會移動，因此間隔愈小，結果愈準確。
+
+```python
+import numpy as np
+from labcontrol.analysis.positioning import measure_dead_band
+from labcontrol.analysis.workspace import Variable
+
+pulse = np.r_[1500:1561:4, 1556:1499:-4]  # 每次改變 4 us
+angle, held = [], 1500
+for command in pulse:  # 以程式產生：死區是 10 us，每 us 是 0.09 度
+    if abs(command - held) > 10:
+        held = command
+    angle.append(0.09 * (held - 1500))
+angle += np.random.default_rng(0).normal(0, 0.05, len(pulse))
+
+result = measure_dead_band(
+    Variable("脈寬", pulse, "us"), Variable("角度", angle, "deg"), noise=0.1
+)
+print(f"沒有移動的最大差距 {result.below:.1f} us，有移動的最小差距 {result.above:.1f} us")
+print(f"死區 {result.band.value:.1f} ± {result.band.error:.1f} {result.band.unit}")
+print(f"每 us 轉動 {result.slope.value:.3f} ± {result.slope.error:.3f} 度")
+for note in result.notes:
+    print(note)
+```
+
+```text
+沒有移動的最大差距 8.7 us，有移動的最小差距 11.5 us
+死區 10.1 ± 3.5 us
+每 us 轉動 0.090 ± 0.002 度
+```
+
+- `noise` 是同一個位置重複讀取時的誤差（約 95%），不包含每次都相同的偏移，例如角度的零點。已有整段的時間序列時，`resting_positions(位置, 命令)` 取出每次停止的位置並估計這個誤差，結果的 `commands`、`positions` 與 `noise` 可以直接使用。
+- 兩個方向各至少要有 2 次移動，合計至少 5 次；只往一個方向時，分不出死區和零點的偏移。
+- 命令和位置須大致成直線，因此只在小的範圍內測試。
+- `result.shortfall` 是停止的位置和命令相差多少。接近 0 表示會到達目標，和「位置伺服」模組的假設相同；接近死區表示停在死區的邊緣，此時會提醒，並計入可能漏掉的微小移動。
+
+### 不確定度代表什麼
+
+真正的值約有 95% 的機會在 `value ± error` 以內。`error` 是下列各項的**總和**：
+
+| 項目 | 來源 | 如何縮小 |
+|---|---|---|
+| `random` | 資料的起伏，95% 信賴區間。各次的差異較大時，改由各次的結果計算 | 重複更多次 |
+| 位置的誤差範圍 | 例如轉軸選得不準，每次可能偏向同一邊，因此以最不利的情形計算，**不會因為重複而縮小** | 拍攝得更近、轉軸選得更準 |
+| 命令時刻的誤差 | 只影響延遲，通常是影片一格的一半 | 提高影格率 |
+| 死區的上下界 | 沒有移動與有移動的差距之間，無法再區分 | 縮小命令的間隔 |
+
+- 沒有填入 `uncertainty` 時，不包含位置的誤差範圍，結果會過於樂觀。
+- 不包含鏡頭沒有正對、影格率填錯，以及手機逐列曝光造成的時間差。影格率填錯時，速度會以相同的倍率錯誤，而且無法發現。
+- 結果只代表量測時的電壓、負載與溫度。
 
 ## 在命令列檢查與執行
 
