@@ -62,6 +62,7 @@ class Video:
     notes: tuple[str, ...]
     _stamps: tuple[int, ...]
     _turn: np.ndarray
+    _broken: frozenset[int]  # 資料不完整的影格，解碼後的影像可能只有一部分正確
 
     def __len__(self) -> int:
         return len(self._stamps)
@@ -131,7 +132,7 @@ class Video:
         try:
             with closing(_container(av, self.path)) as container:
                 for frame in self._decoded_from(av, container, start):
-                    if frame.pts != self._stamps[index]:
+                    if frame.pts != self._stamps[index] or index in self._broken:
                         break
                     yield Frame(index, self._image(frame, index))
                     index += 1
@@ -209,6 +210,10 @@ def _examined(av: ModuleType, file: Path, container: Any, stream: Any) -> Video:
     # 剪輯過的影片可能保留不播放的部分，它們標示為 discard
     packets = [p for p in container.demux(stream) if p.size]
     stamps = [p.pts for p in packets if not p.is_discard]
+    # 檔案在這一格中間結束。有些編碼解開時不會回報錯誤，但只有部分的畫面正確，因此不能由解碼的結果判斷。
+    # MPEG-TS 的標記是傳輸的編號不連續，接在一起的檔案中完整的影格也會有，因此不採用。
+    reliable = "mpegts" not in container.format.name
+    partial = {p.pts for p in packets if reliable and p.is_corrupt}
     if not stamps:
         raise _error(file, "沒有任何影格", "選擇其他影片")
     if None in stamps or base is None:
@@ -231,6 +236,9 @@ def _examined(av: ModuleType, file: Path, container: Any, stream: Any) -> Video:
     notes = []
     if expected > len(packets):
         notes.append(f"檔案記載 {expected} 格，只找到 {len(packets)} 格，檔案可能不完整。")
+    broken = frozenset(i for i, stamp in enumerate(stamps) if stamp in partial)
+    if broken:
+        notes.append(f"{len(broken)} 格的資料不完整，不能讀取；檔案可能被截斷或損壞。")
     if len(times) > 1 and interval is None:
         notes.append("各格的間隔不固定，只能使用檔案的時間。")
     if missing:
@@ -244,7 +252,17 @@ def _examined(av: ModuleType, file: Path, container: Any, stream: Any) -> Video:
             "可能是慢動作影片；請確認拍攝時的設定。"
         )
     return Video(
-        file, width, height, times, interval, missing, stated, tuple(notes), tuple(stamps), turn
+        file,
+        width,
+        height,
+        times,
+        interval,
+        missing,
+        stated,
+        tuple(notes),
+        tuple(stamps),
+        turn,
+        broken,
     )
 
 

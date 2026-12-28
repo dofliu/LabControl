@@ -340,29 +340,107 @@ def test_damaged_file_is_not_taken_as_the_end(tmp_path):
     assert f"第 {len(seen)} 格" in str(caught.value)
 
 
-def test_incomplete_file(tmp_path):
-    whole = tmp_path / "a.mp4"
-    record(whole, even(200))
-    with av.open(str(whole)) as source, av.open(
-        str(tmp_path / "f.mp4"), "w", options={"movflags": "faststart"}
-    ) as target:
-        stream = target.add_stream_from_template(source.streams.video[0])
-        for packet in source.demux(video=0):
+def index_first(source, target):
+    """把索引移到檔案的開頭，截斷後才能開啟；傳回每一格的（位置、大小、時刻），依存放的順序。"""
+    with av.open(str(source)) as old, av.open(
+        str(target), "w", options={"movflags": "faststart"}
+    ) as new:
+        stream = new.add_stream_from_template(old.streams.video[0])
+        for packet in old.demux(video=0):
             if packet.dts is not None:
                 packet.stream = stream
-                target.mux(packet)
-    data = (tmp_path / "f.mp4").read_bytes()
-    (tmp_path / "b.mp4").write_bytes(data[: len(data) * 7 // 10])
-    video = open_video(tmp_path / "b.mp4")
-    assert "檔案記載 200 格，只找到" in video.notes[0]
-    with pytest.raises(VideoError, match="不完整"):
-        list(video.frames())
+                new.mux(packet)
+    return stored(target)
+
+
+def stored(path):
+    with av.open(str(path)) as container:
+        return [(p.pos, p.size, p.pts) for p in container.demux(video=0) if p.size]
+
+
+def cut(source, target, length):
+    target.write_bytes(source.read_bytes()[:length])
+    return open_video(target)
+
+
+# 截斷的位置由每一格的位置決定，不使用檔案長度的比例：
+# 負載高時編碼的結果可能不同，固定的比例偶爾會剛好切在兩格之間。
+
+
+def test_file_cut_inside_a_frame_is_refused(tmp_path):
+    packets = index_first(record(tmp_path / "a.mp4", even(200)), tmp_path / "f.mp4")
+    for kept in (105, 106, 107, 108):  # 涵蓋被其他影格參考與沒有被參考的影格
+        position, size, _ = packets[kept]
+        for part in {1, size // 2, size - 1}:
+            video = cut(tmp_path / "f.mp4", tmp_path / "b.mp4", position + part)
+            assert len(video) == kept + 1
+            assert f"檔案記載 200 格，只找到 {kept + 1} 格" in video.notes[0]
+            assert "1 格的資料不完整" in video.notes[1]
+            with pytest.raises(VideoError, match="不完整"):
+                list(video.frames())
+
+
+def test_file_cut_between_frames_keeps_the_complete_frames(tmp_path):
+    packets = index_first(record(tmp_path / "a.mp4", even(200)), tmp_path / "f.mp4")
+    whole = open_video(tmp_path / "f.mp4")
+    expected = {round(t * 30): f.image for t, f in zip(whole.file_times, whole.frames(), strict=True)}
+    first = packets[0][2]
+    for kept in (105, 106, 107, 108):
+        video = cut(tmp_path / "f.mp4", tmp_path / "b.mp4", packets[kept][0])
+        assert f"檔案記載 200 格，只找到 {kept} 格" in video.notes[0]
+        assert not any("資料不完整" in note for note in video.notes)
+        numbers = [round((stamp - first) / 3000) for stamp in sorted(p[2] for p in packets[:kept])]
+        frames = list(video.frames())
+        assert [number_in(f.image) for f in frames] == numbers
+        assert all(np.array_equal(f.image, expected[n]) for f, n in zip(frames, numbers, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("name", "codec"),
+    [("a.mp4", "mjpeg"), ("a.mp4", "libvpx-vp9"), ("a.avi", "mjpeg"), ("a.avi", "libx264")],
+)
+def test_partial_picture_is_not_returned(tmp_path, name, codec):
+    """這些編碼解開不完整的資料時不一定回報錯誤，只有畫面的一部分是正確的。"""
+    rng = np.random.default_rng(1)
+    images = [rng.integers(0, 255, (HEIGHT, WIDTH, 3), np.uint8) for _ in range(12)]
+    source = record(
+        tmp_path / name, list(range(12)), codec=codec, base=Fraction(1, 30), images=images,
+        options={"bf": "0"} if codec == "libx264" else None,
+    )  # fmt: skip
+    packets = stored(source)
+    if name == "a.mp4":
+        source = tmp_path / "f.mp4"
+        packets = index_first(tmp_path / name, source)
+    expected = [f.image for f in open_video(source).frames()]
+    position, size, _ = packets[8]
+    for part in (size // 4, size // 2, size - 200):
+        video = cut(source, tmp_path / f"b{name}", position + part)
+        assert len(video) == 9
+        assert any("1 格的資料不完整" in note for note in video.notes)
+        seen = []
+        with pytest.raises(VideoError, match="不能讀取"):
+            seen.extend(f.image for f in video.frames())
+        assert 0 < len(seen) <= 8
+        assert all(np.array_equal(a, b) for a, b in zip(seen, expected, strict=False))
+        with pytest.raises(VideoError, match="第 8 格不能讀取"):
+            video.frame(8)
 
 
 def test_frame_marked_as_damaged_is_refused(tmp_path):
     video = open_video(record(tmp_path / "a.mp4", even(3)))
     with pytest.raises(VideoError, match="第 2 格不能讀取"):
         video._image(SimpleNamespace(is_corrupt=True), 2)
+
+
+def test_joined_files_are_not_taken_as_cut(tmp_path):
+    """接在一起的 TS，交界的影格帶有不完整的標記，但資料是完整的。"""
+    parts = record(tmp_path / "a.ts", even(10)), record(tmp_path / "b.ts", even(60)[50:])
+    (tmp_path / "c.ts").write_bytes(b"".join(p.read_bytes() for p in parts))
+    with av.open(str(tmp_path / "c.ts")) as container:
+        assert any(p.is_corrupt for p in container.demux(video=0) if p.size)
+    video = open_video(tmp_path / "c.ts")
+    assert [number_in(f.image) for f in video.frames()] == [*range(10), *range(10)]
+    assert not any("不完整" in note for note in video.notes)
 
 
 def test_size_must_not_change(tmp_path):
@@ -391,7 +469,10 @@ def test_avi_counts_are_not_trusted(tmp_path):
     ("stamps", "reason"), [([0, None, 2], "沒有記錄"), ([0, 1, 1], "時刻相同"), ([], "沒有任何影格")]
 )
 def test_unusable_times(stamps, reason):
-    packets = [SimpleNamespace(size=1, is_discard=False, pts=p) for p in stamps]
+    packets = [
+        SimpleNamespace(size=1, is_discard=False, is_corrupt=False, pts=p)
+        for p in stamps
+    ]
     stream = SimpleNamespace(metadata={}, frames=0, time_base=BASE)
     container = SimpleNamespace(
         metadata={}, format=SimpleNamespace(name="avi"), demux=lambda stream: packets

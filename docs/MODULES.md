@@ -111,7 +111,7 @@
 | [線性系統](USER_GUIDE.md#線性系統)：轉移函數、零點與極點、狀態空間的建立與互相轉換，極點、零點、穩定性與穩態增益，連續與離散 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_systems.py` | M5-1 |
 | [系統的組合](USER_GUIDE.md#系統的組合)：串聯、並聯與回授，可控制性與可觀測性，移除相消的部分（最小實現），連續與離散 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_interconnection.py` | M5-2 |
 | [模型的線性化](USER_GUIDE.md#模型的線性化)：由方塊圖求 A、B、C、D，尋找平衡點與達到指定輸出所需的輸入，連續或單一取樣率的離散模型 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_linearization.py` | M5-3 |
-| [讀取影片](USER_GUIDE.md#讀取影片)：逐格的影像與時刻，由使用者指定拍攝影格率 | 完成，由影片量測或 Python 使用；只以合成的影片測試過，需要選用套件 PyAV | `test_video.py` | R3-1 |
+| [讀取影片](USER_GUIDE.md#讀取影片)：逐格的影像與時刻，由使用者指定拍攝影格率 | 完成，由影片量測或 Python 使用；只以合成的影片測試過，需要選用套件 PyAV | `test_video.py` | R3-1、R3-10 |
 | [影片量測](USER_GUIDE.md#影片量測)：追蹤顏色標記，換算角度或位置，由指示燈找出命令的時刻，並列出誤差範圍 | 完成，可由工作區視窗或 Python 使用；只以合成的影像與影片測試過，尚未以實際拍攝的影片確認 | `test_tracking.py`、`test_video_gui.py` | R3-2、R3-3 |
 | [誤差比對](USER_GUIDE.md#誤差比對)：對齊模擬與量測的時間，RMSE、最大誤差、平均誤差與穩態誤差，並和量測的誤差範圍比較 | 完成，可由工作區視窗或 Python 使用；只以產生的資料與合成的影片測試過，尚未以實際的量測確認 | `test_comparison.py`、`test_compare_gui.py` | R3-4 |
 | [速度、延遲與死區](USER_GUIDE.md#速度延遲與死區)：由量測的位置估計定位機構的速度上限、延遲與死區，並列出不確定度 | 完成，可由工作區視窗或 Python 使用；只以模擬、產生的資料與合成的影片測試過，尚未以實際的量測確認 | `test_positioning.py`、`test_positioning_gui.py` | R3-7a、R3-7b、R3-9 |
