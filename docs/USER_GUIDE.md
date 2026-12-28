@@ -2266,6 +2266,87 @@ kp = 4.83，積分時間 86.8 秒
 - 延遲比取樣間隔短時不能準確估計，會提醒。這時須指定交越頻率：自動選擇由延遲決定速度，結果可能太快。
 - 只以計算產生的資料測試過，尚未以實際的量測確認。
 
+## 狀態回授
+
+由希望的極點位置（極點配置）或權重（LQR）求狀態回授的增益，可以加上積分控制，使輸出跟隨命令。連續與離散系統、一個或多個輸入都可以使用。目前只能以 Python 或在[主控台](#使用主控台)中使用，圖形介面與對應的模組在後續的項目加入。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.discretization import discretize
+from labcontrol.analysis.statefeedback import lqr, place_poles
+from labcontrol.analysis.systems import state_space
+
+# 倒單擺在直立位置附近：狀態是位置、速度、角度、角速度，輸入是推力，輸出是位置與角度
+g, cart, ball, length = 9.81, 0.5, 0.2, 0.3
+a = [[0, 1, 0, 0], [0, 0, -ball * g / cart, 0],
+     [0, 0, 0, 1], [0, 0, (cart + ball) * g / (cart * length), 0]]
+b = [0, 1 / cart, 0, -1 / (cart * length)]
+plant = state_space(a, b, [[1, 0, 0, 0], [0, 0, 1, 0]])
+
+# 極點配置：位置（輸出 0）跟隨命令
+placed = place_poles(plant, [-2, -3, -6 + 2j, -6 - 2j], tracked=0)
+print("K =", np.round(placed.gain[0], 2), "，N =", np.round(placed.reference_gain[0, 0], 2))
+
+# LQR：權重是 1 / 可以接受的最大值²，位置 0.2 m、角度 0.1 rad、推力 10 N
+best = lqr(plant, [1 / 0.2**2, 0, 1 / 0.1**2, 0], 1 / 10**2, tracked=0)
+print("K =", np.round(best.gain[0], 2), f"，最慢的極點實部 {max(best.poles.real):.3g}")
+print(f"相位裕度 {best.margins.phase_margin:.3g} 度，成本 {best.cost([0, 0, 0.1, 0]):.3g}")
+
+# 每 0.01 秒計算一次，並以積分消除固定的干擾造成的位置誤差
+digital = discretize(plant, 0.01).system
+found = lqr(digital, [25, 0, 100, 0], 0.01, tracked=0, integral_weight=50)
+print("K =", np.round(found.gain[0], 2), "，Ki =", np.round(found.integral_gain[0, 0], 2))
+print(f"推力端的干擾最後使位置改變 {abs(found.disturbance.steady_gain[0, 0]):.3f} m/N，"
+      f"沒有積分時是 {abs(best.disturbance.steady_gain[0, 0]):.3f} m/N")
+```
+
+輸出：
+
+```text
+K = [ -3.67  -4.16 -23.87  -3.8 ] ，N = -3.67
+K = [ -50.    -37.24 -142.91  -17.37] ，最慢的極點實部 -1.67
+相位裕度 63.9 度，成本 0.105
+K = [ -82.12  -44.24 -137.43  -19.01] ，Ki = -57.2
+推力端的干擾最後使位置改變 0.000 m/N，沒有積分時是 0.020 m/N
+```
+
+控制器的公式是 `u = -K x + N r`；加上積分時是 `u = -K x + Ki × 誤差的積分`，誤差是命令減去輸出。離散系統的積分是每次加上取樣週期乘上目前的誤差，在計算輸出之後才加上。
+
+`place_poles(受控體, 極點, tracked, integral)` 與 `lqr(受控體, state_weight, input_weight, tracked, integral_weight)` 的設定：
+
+| 設定 | 說明 |
+|---|---|
+| 受控體 | 連續或離散的線性系統，狀態須有意義，例如由[模型的線性化](#模型的線性化)得到 |
+| 極點 | 個數等於狀態的個數，有積分時再加上跟隨命令的輸出個數；離散系統填 z 平面的位置，由 s 平面以 `exp(s × 取樣週期)` 換算 |
+| `state_weight`、`input_weight` | 狀態與輸入的權重 Q 與 R：一個數字、對角線的數字或對稱的矩陣 |
+| `tracked` | 跟隨命令的輸出編號，由 0 開始；個數不能多於輸入。不填時是全部的輸出 |
+| `integral` 或 `integral_weight` | 加上積分控制；LQR 須填入權重 |
+
+結果：
+
+| 內容 | 說明 |
+|---|---|
+| `gain` | K，每個輸入一列、每個狀態一行 |
+| `reference_gain` | N，沒有積分時使用；模型正確且沒有干擾時，輸出最後等於命令 |
+| `integral_gain` | Ki，有積分時使用；模型有誤差或有固定的干擾時，誤差仍會回到 0 |
+| `poles` | 閉迴路的全部極點 |
+| `closed_loop`、`control` | 由命令到輸出，以及由命令到控制器輸出的線性系統，可以畫步階響應 |
+| `disturbance` | 由受控體輸入端的干擾到輸出 |
+| `open_loop`、`margins` | 在受控體輸入端切開的迴路與裕度，見[頻域分析](#頻域分析)；多個輸入時 `margins` 是 None |
+| `cost_matrix`、`cost(初始狀態)`、`residual` | 只有 LQR：最小的成本，以及黎卡提方程式的相對殘差 |
+| `notes` | 需要注意的事 |
+
+- **須知道全部的狀態。** 沒有量測的狀態須另外估計；觀測器在後續的項目加入。
+- **沒有考慮致動器飽和。** 用 `control` 檢查命令改變時需要多大的輸出，並以非線性模型模擬確認。有積分時，飽和期間須停止積分。
+- **極點愈遠離原本的位置，增益愈大**，也愈容易受雜訊、延遲與模型誤差影響。相位裕度低於 30 度時提醒。
+- **權重的起點**可以用 1 ÷ 可以接受的最大值²，再依模擬調整。連續系統的一個輸入 LQR 至少有 60 度的相位裕度；離散系統、加上觀測器或狀態有延遲時沒有這項保證。
+- 離散系統的成本是各次取樣的總和，不是積分。沿用連續系統的 Q 與 R 時，結果接近但不相同；積分的權重也是如此。
+- **做不到時說明原因**：輸入無法改變某個極點、權重看不到不會衰減的狀態，或受控體在頻率 0 有零點（例如輸出是速度，而受控體本身有積分），使輸出不能停在任意的命令。
+- 輸入無法改變、但會自行衰減的極點：`lqr` 保留並提醒，`place_poles` 拒絕。
+- 多個輸入時，符合指定極點的增益不只一組，選擇對模型誤差較不敏感的一組；同一個極點重複的次數不能超過有獨立作用的輸入個數。
+- 增益的單位是輸入的單位除以狀態的單位（SI）。
+
 ## 模型的線性化
 
 由方塊圖的模型求得[線性系統](#線性系統)，用於分析穩定性與設計控制器；並尋找狀態不再改變的平衡點。目前只能以 Python 使用，不能在主控台中讀取開啟的模型。
