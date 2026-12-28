@@ -277,6 +277,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.analyse_response,
             "系統的步階與脈衝響應，或由模擬與量測的資料求上升時間、超越量與安定時間",
         )
+        self.locus_action = action(
+            "根軌跡…",
+            "根軌跡",
+            "Ctrl+Shift+R",
+            self.draw_root_locus,
+            "增益改變時閉迴路極點的移動、穩定的增益範圍，並由極點的位置選擇增益",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -316,6 +323,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.compose_action,
             self.frequency_action,
             self.response_action,
+            self.locus_action,
         ]
         self.menuBar().addMenu("控制").addActions(self._designs)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -761,6 +769,12 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         # 一起選取時，命令不是輸出。
         first = min(chosen, key=lambda v: isinstance(v, Variable) and looks_like_command(v))
         return self._add_from(TimeResponseDialog(every, first, self, together))
+
+    def draw_root_locus(self) -> bool:
+        """開啟根軌跡，由選取的系統開始；回傳是否加入了結果。"""
+        from labcontrol.gui.root_locus_dialog import RootLocusDialog  # 會載入 scipy.optimize
+
+        return self._analyse_system("無法計算根軌跡", RootLocusDialog)
 
     def _analyse_system(self, failed: str, build: Callable[..., AnalysisDialog]) -> bool:
         """由第一個選取的系統開始；沒有系統時說明如何建立。"""

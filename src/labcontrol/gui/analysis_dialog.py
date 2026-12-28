@@ -12,7 +12,7 @@ from enum import Enum
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
 
 from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import Variable
@@ -53,7 +54,12 @@ _FLOOR = 1e-12  # 對數的縱軸不顯示比最大值小這麼多倍的值，�
 
 
 class ChartView(QWidget):
-    """顯示 ``Chart``；資料很多時依畫面的寬度取點，保留每一段的最小與最大值。"""
+    """顯示 ``Chart``；資料很多時依畫面的寬度取點，保留每一段的最小與最大值。
+
+    在指定範圍的圖（``Chart.focus``）上按一下時送出 ``picked``：兩軸的位置，與一個像素的大小。
+    """
+
+    picked = Signal(float, float, float)
 
     def __init__(self) -> None:
         super().__init__()
@@ -77,6 +83,7 @@ class ChartView(QWidget):
         self._view = self.plot.getPlotItem().getViewBox()
         self._view.sigXRangeChanged.connect(self._range_changed)
         self._view.sigResized.connect(self._range_changed)
+        self.plot.scene().sigMouseClicked.connect(self._clicked)
         layout = QVBoxLayout(self)
         layout.addLayout(bar)
         layout.addWidget(self.plot, 1)
@@ -190,6 +197,15 @@ class ChartView(QWidget):
     def _shown(self, x: np.ndarray) -> np.ndarray:
         """橫軸上的位置；使用對數時是以 10 為底的對數。"""
         return np.log10(x) if self._log_x else x
+
+    def _clicked(self, event: MouseClickEvent) -> None:
+        """拖曳與滾輪不會呼叫。"""
+        if self._chart is None or self._chart.focus is None:
+            return
+        inside = self._view.sceneBoundingRect().contains(event.scenePos())
+        if event.button() is Qt.MouseButton.LeftButton and inside:
+            place = self._view.mapSceneToView(event.scenePos())
+            self.picked.emit(place.x(), place.y(), self._view.viewPixelSize()[0])
 
     def _range_changed(self, *_: object) -> None:
         if not self._drawing:
