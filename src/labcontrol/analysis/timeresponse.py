@@ -68,6 +68,7 @@ class StepMetrics:
     ``overshoot`` 與 ``undershoot`` 是超過最終值與往反方向的最大量，和變化量的比，0.1 是 10%。
     ``peak`` 是超過最終值最多的輸出，在 ``peak_time``；沒有超過時兩者都是 NaN。
     ``steady_error`` 是命令減去最終值，沒有命令或單位不同時是 NaN。
+    ``span`` 是步階的時刻與分析的最後一筆，使用紀錄本身的時間；線性系統是 0 與無限大。
     """
 
     initial: float
@@ -80,6 +81,7 @@ class StepMetrics:
     peak_time: float
     steady_error: float
     band: float
+    span: tuple[float, float]
     notes: tuple[str, ...]
 
 
@@ -180,6 +182,7 @@ def step_metrics(
         peak_time=top if over else math.nan,
         steady_error=1 - final,
         band=band,
+        span=(0.0, math.inf),
         notes=(),
     )
 
@@ -280,7 +283,7 @@ def measure_step(
     if abs(change) <= 1e-12 * max(abs(end_value), abs(start), float(np.abs(y).max())):
         raise TimeResponseError(
             f"最終值和起始值相同（{end_value:.6g}），沒有變化量可以計算比例",
-            fix="檢查步階的時刻，或指定 initial 與 final",
+            fix="檢查步階的時刻，或指定起始值（initial）與最終值（final）",
         )
     ratio = (y - start) / change
     since = np.maximum(t - begin, 0.0)
@@ -313,6 +316,7 @@ def measure_step(
         peak_time=float(since[highest]) if over else math.nan,
         steady_error=target - end_value,
         band=band,
+        span=(begin, float(t[-1])),
         notes=tuple(notes),
     )
 
@@ -325,12 +329,14 @@ def _command(
     if command is None:
         if begin is None:
             raise TimeResponseError(
-                "不知道步階由哪個時刻開始", fix="提供命令的時間序列，或以 at 指定時刻"
+                "不知道步階由哪個時刻開始", fix="提供命令的時間序列，或指定步階的時刻（at）"
             )
         return begin, -math.inf, math.inf, math.nan
     time, values = _series(command)
     if np.isnan(values).any():
-        raise TimeResponseError(f"命令「{command.name}」有缺值", fix="移除缺值，或以 at 指定時刻")
+        raise TimeResponseError(
+            f"命令「{command.name}」有缺值", fix="移除缺值，或不使用命令而指定步階的時刻（at）"
+        )
     size = float(np.ptp(values))
     changed = np.flatnonzero(np.abs(np.diff(values)) > _EQUAL * size) + 1
     if not len(changed):
@@ -340,7 +346,7 @@ def _command(
         if len(changed) > 1:
             raise TimeResponseError(
                 f"命令「{command.name}」改變了 {len(changed)} 次（{listed} 秒），不知道要分析哪一次",
-                fix="以 at 指定其中一個時刻；逐漸改變的命令不是步階",
+                fix="指定其中一個步階的時刻（at）；逐漸改變的命令不是步階",
             )
         k = 0
     else:
@@ -349,7 +355,7 @@ def _command(
         if not time[i - 1] - _EQUAL <= begin <= time[i] + _EQUAL * max(1.0, abs(begin)):
             raise TimeResponseError(
                 f"命令「{command.name}」在 {begin:.6g} 秒沒有改變，它在 {listed} 秒改變",
-                fix="以 at 指定命令改變的時刻",
+                fix="把步階的時刻（at）改成命令改變的時刻",
             )
     i = int(changed[k])
     previous = float(time[changed[k - 1]]) if k else -math.inf
@@ -378,10 +384,12 @@ def _start(
         return float(values[earlier].mean())
     exact = np.flatnonzero(np.abs(time - begin) <= room)
     if len(exact):
-        notes.append("步階之前沒有資料，以步階時刻的輸出當成起始值；有直接饋通時須指定 initial")
+        notes.append(
+            "步階之前沒有資料，以步階時刻的輸出當成起始值；有直接饋通時須指定起始值（initial）"
+        )
         return float(values[exact[0]])
     raise TimeResponseError(
-        f"「{output.name}」在步階之前沒有資料，不知道起始值", fix="以 initial 指定起始值"
+        f"「{output.name}」在步階之前沒有資料，不知道起始值", fix="指定起始值（initial）"
     )
 
 
@@ -400,7 +408,7 @@ def _final(
     count = np.count_nonzero(last)
     average = float(values[last].mean())
     size = abs(average - start)
-    fix = "延長紀錄的時間，或以 final 指定最終值；雜訊太大時先濾波，或加大 band"
+    fix = "延長紀錄的時間，或指定最終值（final）；雜訊太大時先濾波，或加大安定的範圍（band）"
     offset = time[last] - time[last].mean()
     slope = float(offset @ values[last] / (offset @ offset)) if count > 1 else 0.0
     rest = values[last] - average - slope * offset
@@ -445,7 +453,7 @@ def _series(variable: Variable) -> tuple[np.ndarray, np.ndarray]:
     if len(infinite):
         raise TimeResponseError(
             f"「{variable.name}」在 {variable.time[infinite[0]]:.6g} 秒是無限大",
-            fix="先移除這些資料，或以 stop 提早結束",
+            fix="先移除這些資料，或提早結束的時間（stop）",
         )
     return variable.time, variable.values
 

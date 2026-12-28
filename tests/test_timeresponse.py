@@ -571,3 +571,11 @@ def test_example_in_the_guide_prints_what_it_says(capsys):
     output = section.split("```text\n")[1].split("```")[0]
     exec(compile(code, "USER_GUIDE.md", "exec"), {})
     assert capsys.readouterr().out == output
+
+
+def test_span_uses_the_time_of_the_record():
+    time = np.arange(0, 2000) / 100
+    output = Variable("y", 1 - np.exp(-3 * np.maximum(time - 4, 0)), None, time)
+    assert measure_step(output, at=4.0, stop=15.0).span == (4.0, 15.0)
+    assert measure_step(output, at=3.995).span == (3.995, time[-1])  # 沒有剛好在步階時刻的資料
+    assert step_metrics(tf([1], [1, 1])).span == (0.0, math.inf)

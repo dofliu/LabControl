@@ -47,7 +47,7 @@ class FrequencySettings:
 
 
 # 加入工作區時接在系統名稱後面的文字
-_FREQUENCY, _MAGNITUDE, _PHASE, _CLOSED = "頻率", "倍率", "相位", "閉迴路"
+_FREQUENCY, _MAGNITUDE, _PHASE, CLOSED = "頻率", "倍率", "相位", "閉迴路"
 
 
 def places(item: NamedSystem) -> tuple[tuple[int, int], ...]:
@@ -60,10 +60,11 @@ def place_label(place: tuple[int, int]) -> str:
     return f"輸入 {given + 1} 到輸出 {output + 1}"
 
 
-def _base_name(item: NamedSystem, settings: FrequencySettings) -> str:
+def base_name(item: NamedSystem, place: tuple[int, int]) -> str:
+    """結果的名稱的開頭；有多組輸入與輸出時加上編號。"""
     if item.system.d.size == 1:
         return item.name
-    return "_".join([item.name, *(str(i + 1) for i in settings.place)])
+    return "_".join([item.name, *(str(i + 1) for i in place)])
 
 
 def analyse(item: NamedSystem, settings: FrequencySettings) -> Outcome:
@@ -100,8 +101,8 @@ def _loop(
         notes += [note for note in curve.notes if note not in notes]
         if not whole:
             notes.append("奈奎斯特圖只顯示 -1 附近，以滾輪縮小可以看到其餘的部分")
-    base = _base_name(item, settings)
-    result = NamedSystem(f"{base}_{_CLOSED}", closed, f"「{base}」以負回授接回")
+    base = base_name(item, settings.place)
+    result = NamedSystem(f"{base}_{CLOSED}", closed, f"「{base}」以負回授接回")
     rows = _loop_rows(found, curve, closed, settings)
     return Outcome(
         (*_variables(base, response, settings), result), charts, titles, rows, tuple(notes)
@@ -182,7 +183,7 @@ def _whole(
     rows = [("穩定性", system.stability.value, "", "")]
     more, notes, mark = _bandwidth_rows(system, settings)
     return Outcome(
-        _variables(_base_name(item, settings), response, settings),
+        _variables(base_name(item, settings.place), response, settings),
         _bode(response, settings, extra=mark),
         _titles(settings),
         tuple(rows + more),
@@ -374,9 +375,9 @@ def _variables(
 
 def program(item: NamedSystem, settings: FrequencySettings) -> str:
     """和 ``analyse`` 得到相同變數的程式。"""
-    base = _base_name(item, settings)
+    base = base_name(item, settings.place)
     names = [f"{base}_{end}" for end in (_FREQUENCY, _MAGNITUDE, _PHASE)]
-    closed = f"{base}_{_CLOSED}"
+    closed = f"{base}_{CLOSED}"
     script = Script(None, (*names, closed), (item,))
     system = item.name
     if item.system.d.size > 1:

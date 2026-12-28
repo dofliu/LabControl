@@ -247,6 +247,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.analyse_frequency,
             "波德圖、奈奎斯特圖、增益裕度與相位裕度，或頻寬與共振",
         )
+        self.response_action = action(
+            "時域分析…",
+            "時域分析",
+            "Ctrl+Shift+T",
+            self.analyse_response,
+            "系統的步階與脈衝響應，或由模擬與量測的資料求上升時間、超越量與安定時間",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -280,7 +287,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.positioning_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
-        self._designs = [self.system_action, self.frequency_action]
+        self._designs = [self.system_action, self.frequency_action, self.response_action]
         self.menuBar().addMenu("控制").addActions(self._designs)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
@@ -676,6 +683,27 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         from labcontrol.gui.frequency_dialog import FrequencyDialog  # 會載入 scipy.optimize
 
         return self._analyse_system("無法分析頻域", FrequencyDialog)
+
+    def analyse_response(self) -> bool:
+        """開啟時域分析，由選取的系統或時間序列開始；回傳是否加入了結果。"""
+        # 會載入 scipy.optimize，因此使用時才載入。
+        from labcontrol.apps.time_response_tool import looks_like_command
+        from labcontrol.gui.time_response_dialog import TimeResponseDialog
+
+        together = self.selected_variables()
+        variables = [v for v in self.workspace.variables if usable(v)]
+        every = [*self.workspace.systems, *variables]
+        if not every:
+            error = WorkspaceError(
+                "工作區沒有線性系統，也沒有可以分析的變數",
+                fix="先按「建立系統」輸入轉移函數，或取得模擬結果、匯入有時間的實數資料",
+            )
+            self._show_error("無法分析時域", error)
+            return False
+        chosen = [v for v in self.selected() if any(v is one for one in every)] or every
+        # 一起選取時，命令不是輸出。
+        first = min(chosen, key=lambda v: isinstance(v, Variable) and looks_like_command(v))
+        return self._add_from(TimeResponseDialog(every, first, self, together))
 
     def _analyse_system(self, failed: str, build: Callable[..., AnalysisDialog]) -> bool:
         """由第一個選取的系統開始；沒有系統時說明如何建立。"""
