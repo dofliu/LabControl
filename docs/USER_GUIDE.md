@@ -1728,6 +1728,80 @@ Hann 29.25 1.96
 
 **取樣時已經混入的高頻無法分辨。** 高於取樣率一半的成分會出現在不存在的低頻，例如 95 Hz 以每秒 100 次取樣後，看起來是 5 Hz。必須在取樣之前以類比電路濾除，或提高取樣率。
 
+## 線性系統
+
+由轉移函數、零點與極點，或狀態空間的矩陣建立線性系統，檢查極點、零點、穩定性與穩態增益，並互相轉換。目前只能以 Python 或在[主控台](#使用主控台)中使用；圖形介面、頻率響應圖與控制器設計在後續的項目加入。
+
+```python
+from labcontrol.analysis.systems import (
+    LinearSystemError,
+    state_space,
+    transfer_function,
+    zero_pole_gain,
+)
+from labcontrol.core.units import Quantity
+
+# 質量 1 kg、阻尼 1.2 N·s/m、彈簧 4 N/m：由力到位移
+spring = transfer_function([1], [1, 1.2, 4])
+print(spring.poles.round(3), spring.stability.value)
+mode = spring.modes[0]
+print(f"自然頻率 {mode.frequency:.3g} rad/s，阻尼比 {mode.damping:.3g}，時間常數 {mode.time_constant:.3g} s")
+print("每 1 N 的穩態位移", spring.steady_gain[0, 0], "m")
+
+# 相同的系統以矩陣表示，輸出是位移與速度
+states = state_space([[0, 1], [-4, -1.2]], [0, 1], [[1, 0], [0, 1]])
+numerator, denominator = states.channel(1, 0).as_transfer_function()
+print("力到速度", numerator.round(9) + 0.0, denominator.round(9))
+
+# 雙積分器在界線上；極點和零點相消時，不穩定的部分仍然存在
+for system in (transfer_function([1], [1, 0, 0]), zero_pole_gain([1], [1, -2], 3)):
+    print(system.stability.value)
+    for note in system.notes:
+        print("  ", note)
+
+# 離散系統須指定取樣週期，係數是 z 的次方
+discrete = transfer_function([0.1], [1, -0.9], Quantity(10, "ms"))
+print(f"時間常數 {discrete.modes[0].time_constant:.4g} s，增益 {discrete.steady_gain[0, 0]:.4g}")
+
+try:
+    transfer_function([1, 0], [5])
+except LinearSystemError as error:
+    print(error.reason)
+```
+
+輸出：
+
+```text
+[-0.6-1.908j -0.6+1.908j] 穩定
+自然頻率 2 rad/s，阻尼比 0.3，時間常數 1.67 s
+每 1 N 的穩態位移 0.25 m
+力到速度 [1. 0.] [1.  1.2 4. ]
+臨界
+   極點 0 重複 2 次；重複的極點對係數的誤差很敏感，有少許誤差時會分開成不同的極點
+   極點 0 在虛軸上，或太接近而無法分辨：沒有輸入時狀態不會回到 0，係數有少許誤差時可能變成不穩定
+不穩定
+   極點 1 和零點相消，由輸入與輸出看不到；但它不會自行衰減，實際的系統內部仍可能持續變大，不能當成不存在
+時間常數 0.09491 s，增益 1
+分子是 1 次，高於分母的 0 次，無法實現
+```
+
+| 函式 | 用途 |
+|---|---|
+| `transfer_function(分子, 分母, 取樣週期)` | 係數由最高次排到常數項，和「轉移函數」模組相同 |
+| `zero_pole_gain(零點, 極點, 倍率, 取樣週期)` | 複數須成對填入；倍率是最高次係數的比值，不是穩態增益 |
+| `state_space(A, B, C, D, 取樣週期)` | 可有多個輸入與輸出，寫法和「狀態空間」模組相同 |
+
+- **取樣週期**不填時是連續系統，變數是 s；填入時是離散系統，係數是 z 的次方，不是 z⁻¹。沒有單位時是秒，也可以寫成 `Quantity(10, "ms")`。
+- **係數都使用 SI 單位**，不檢查單位。頻率的單位是 rad/s。
+- **`stability`** 是穩定、臨界或不穩定，由全部的極點判斷，包含和零點相消而看不到的部分。極點在虛軸（離散是單位圓）上，或太接近而無法分辨時是臨界。
+- **`modes`** 列出每個極點的自然頻率、阻尼比與時間常數。重複的極點計算後會稍微散開，程式將它們合併並標示重複的次數；`poles` 是合併之前的數值。
+- **`steady_gain`** 是固定的輸入經過很久之後的倍率，有積分作用時是無限大。它只由轉移函數計算，不穩定的系統實際上不會停在這個值。
+- **`zeros`** 在多個輸入與輸出時是整個系統的零點，不是各個轉移函數的零點；後者先以 `channel(輸出, 輸入)` 選擇一組，編號由 0 開始。
+- **`evaluate(s)`** 計算轉移函數的值，頻率 ω 對應 `1j * ω`，離散系統對應 `exp(1j * ω * 取樣週期)`。
+- **`as_transfer_function()`** 得到的分子與分母可以直接填入「轉移函數」或「離散轉移函數」模組。不移除相消的部分。
+- 轉換後會比較頻率響應，相對差距超過百萬分之一時拒絕。階數高，或離散系統的取樣太快而極點都靠近 1 時會發生，此時保留狀態空間的形式。
+- 最多 100 個狀態。使用前先查看 `notes`。
+
 ## 讀取影片
 
 由手機等拍攝的影片取得每一格的影像與時刻，供[影片量測](#影片量測)使用。只需要量測角度或位置時，直接[在圖形介面量測影片](#在圖形介面量測影片)即可；本節是 Python 的用法。

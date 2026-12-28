@@ -108,6 +108,7 @@
 | [最佳化](USER_GUIDE.md#最佳化)：在參數的範圍內求算式的最小或最大值，等式與不等式的限制條件，自動由多個位置開始 | 完成，可由工作區視窗或 Python 使用 | `test_optimization.py`、`test_optimize_gui.py` | M4-7b、M4-11h |
 | [濾波器設計](USER_GUIDE.md#濾波器設計)：低通、高通、帶通與帶拒的 IIR 與 FIR，頻率響應、群延遲與穩定性，並可用於時間序列 | 完成，可由工作區視窗或 Python 使用，並可加入方塊圖；另有[模組](blocks/signal.md)可用於模擬 | `test_filters.py`、`test_filter_gui.py` | M4-8、M4-11b |
 | [頻譜分析](USER_GUIDE.md#頻譜分析)：振幅頻譜、功率頻譜密度、找出弦波成分、RMS 與峰值 | 完成，可由工作區視窗或 Python 使用；RMS 與峰值另有[模組](blocks/signal.md)可用於模擬 | `test_spectrum.py`、`test_spectrum_gui.py` | M4-9、M4-11a |
+| [線性系統](USER_GUIDE.md#線性系統)：轉移函數、零點與極點、狀態空間的建立與互相轉換，極點、零點、穩定性與穩態增益，連續與離散 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_systems.py` | M5-1 |
 | [讀取影片](USER_GUIDE.md#讀取影片)：逐格的影像與時刻，由使用者指定拍攝影格率 | 完成，由影片量測或 Python 使用；只以合成的影片測試過，需要選用套件 PyAV | `test_video.py` | R3-1 |
 | [影片量測](USER_GUIDE.md#影片量測)：追蹤顏色標記，換算角度或位置，由指示燈找出命令的時刻，並列出誤差範圍 | 完成，可由工作區視窗或 Python 使用；只以合成的影像與影片測試過，尚未以實際拍攝的影片確認 | `test_tracking.py`、`test_video_gui.py` | R3-2、R3-3 |
 | [誤差比對](USER_GUIDE.md#誤差比對)：對齊模擬與量測的時間，RMSE、最大誤差、平均誤差與穩態誤差，並和量測的誤差範圍比較 | 完成，可由工作區視窗或 Python 使用；只以產生的資料與合成的影片測試過，尚未以實際的量測確認 | `test_comparison.py`、`test_compare_gui.py` | R3-4 |
