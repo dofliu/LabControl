@@ -1447,9 +1447,9 @@ class MainWindow(FilePrompts, QMainWindow):
         self._workspace.raise_()
         self._workspace.activateWindow()
 
-    def _place_block(self, type_id: str, params: Mapping[str, Any]) -> str:
+    def _place_block(self, type_id: str, params: Mapping[str, Any], name: str | None = None) -> str:
         """由工作區把設計的結果加入目前的方塊圖。"""
-        name = self.diagram.canvas.place_block(type_id, params)
+        name = self.diagram.canvas.place_block(type_id, params, name)
         self.views.setCurrentWidget(self.diagram)
         return f"已在主視窗的方塊圖加入「{name}」，須自行連接"
 

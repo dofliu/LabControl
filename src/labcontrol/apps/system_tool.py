@@ -20,7 +20,7 @@ from labcontrol.analysis.systems import (
     zero_pole_gain,
 )
 from labcontrol.apps.entry import parse_values
-from labcontrol.apps.workbench import Chart, Outcome, Script, SettingsError, Trace
+from labcontrol.apps.workbench import Chart, Outcome, Script, SettingsError, Trace, tidy_period
 from labcontrol.core.errors import LabControlError
 
 TITLES = ("項目", "數值", "自然頻率 (rad/s)", "阻尼比", "時間常數 (s)", "說明")
@@ -230,6 +230,33 @@ def _charts(system: LinearSystem) -> tuple[Chart, ...]:
 def _marks(name: str, points: np.ndarray, cross: bool = False) -> Trace:
     """``poles`` 與 ``zeros`` 已經依實部排序，符合 ``Trace`` 的規定。"""
     return Trace(name, points.real, points.imag, marks=True, layer=1, cross=cross)
+
+
+# --- 加入方塊圖 ---
+
+
+def block_of(item: NamedSystem) -> tuple[str, dict[str, Any]]:
+    """行為相同的模組：類型代號與參數，初始狀態是 0。
+
+    有多項式的係數時使用轉移函數，之後才看得懂也能修改；其餘使用狀態空間，狀態的順序不變。
+    """
+    system = item.system
+    params: dict[str, Any]
+    if system.numerator is None and system.order:
+        kind, params = "state_space", {name: getattr(system, name) for name in "abcd"}
+    elif system.d.shape == (1, 1):
+        kind = "transfer_function"
+        numerator, denominator = system.as_transfer_function()
+        params = {"numerator": numerator, "denominator": denominator}
+    else:
+        raise SettingsError(
+            f"系統「{item.name}」只有倍率，而且有 {system.inputs} 個輸入、{system.outputs} 個輸出，"
+            "沒有對應的模組",
+            fix="在方塊圖以「分解」、「增益」、「加減」與「合併」模組組成",
+        )
+    if system.sample_time is None:
+        return f"labcontrol.continuous.{kind}", params
+    return f"labcontrol.discrete.{kind}", params | {"period": tidy_period(system.sample_time)}
 
 
 # --- 對應的 Python 程式 ---

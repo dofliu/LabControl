@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import enum
-import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,11 +27,11 @@ from labcontrol.apps.workbench import (
     labelled,
     named,
     number,
+    tidy_period,
 )
 from labcontrol.blocks.signal_processing import DesignedFilter, FirFilter
 
 _TWO_EDGES = (Band.BANDPASS, Band.BANDSTOP)
-_PERIOD_ROUNDING = 1e-6  # 模組的取樣週期可以和資料相差的比例
 _MAX_POINTS = 4001  # 為了 FIR 的漣波另外加入的頻率數
 
 
@@ -257,7 +256,7 @@ def _note(source: Variable, settings: FilterSettings, design: Filter) -> str:
 def _block(design: Filter, settings: FilterSettings) -> tuple[str, dict[str, Any]]:
     """IIR 使用可以再修改截止頻率的「濾波器」，不填入固定的係數。"""
     params: dict[str, Any] = {
-        "period": _tidy(1 / design.sample_rate),
+        "period": tidy_period(1 / design.sample_rate),
         "initial": "zero" if settings.run is Run.ZERO else "hold",
     }
     if settings.method is Method.FIR:
@@ -273,15 +272,6 @@ def _block(design: Filter, settings: FilterSettings) -> tuple[str, dict[str, Any
     if settings.method is Method.CHEBYSHEV:
         params["ripple"] = settings.ripple
     return DesignedFilter.spec.type_id, params
-
-
-def _tidy(period: float) -> float:
-    """位數最少的相近值。由量測時刻求得的週期有尾數，不會是模擬步長的整數倍。"""
-    for digits in range(1, 18):
-        short = float(f"{period:.{digits}g}")
-        if math.isclose(short, period, rel_tol=_PERIOD_ROUNDING):
-            return short
-    return period
 
 
 # --- 對應的 Python 程式 ---

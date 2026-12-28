@@ -35,6 +35,7 @@ from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, u
 from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
 from labcontrol.apps.linear_tool import usable_matrix
 from labcontrol.apps.results import result_variables
+from labcontrol.apps.system_tool import block_of
 from labcontrol.apps.workbench import ERROR_SUFFIX, fittable, timed, usable
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint
@@ -84,7 +85,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
     ``result`` 取得目前可以使用的模擬結果，沒有時回傳 None。這個視窗可能蓋住主視窗，且主視窗的
     快速鍵在這裡沒有作用，因此也有緊急停止，按下時呼叫 ``emergency_stop``。
-    ``place`` 把模組（類型代號與參數）加入方塊圖並回傳說明，不能加入時丟出錯誤。
+    ``place`` 把模組（類型代號、參數與可省略的名稱）加入方塊圖並回傳說明，不能加入時丟出錯誤。
     ``model`` 取得主視窗目前的模型，使用者不同意執行其中的程式碼時回傳 None，沒有模型或模型有錯誤
     時丟出錯誤；引數是詢問時所在的視窗。
     """
@@ -93,7 +94,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self,
         result: Callable[[], Result | None],
         emergency_stop: Callable[[], None],
-        place: Callable[[str, dict[str, Any]], str] | None = None,
+        place: Callable[..., str] | None = None,
         model: Callable[[QWidget], ModelSource | None] | None = None,
     ) -> None:
         super().__init__()
@@ -291,6 +292,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.discretize_system,
             "把連續系統換成固定取樣週期的離散系統，並比較前後的頻率響應",
         )
+        self.place_action = action(
+            "加入方塊圖",
+            "加入方塊圖",
+            "Ctrl+Shift+B",
+            self.place_systems,
+            "把選取的系統加入主視窗的方塊圖，須自行連接",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -332,6 +340,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.response_action,
             self.locus_action,
             self.discretize_action,
+            self.place_action,
         ]
         self.menuBar().addMenu("控制").addActions(self._designs)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -386,7 +395,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.table.itemSelectionChanged.connect(self._show_selected)
         self.table.itemDoubleClicked.connect(lambda _: self.edit_item())
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
-        self.table.addActions([self.edit_action, self.remove_action])
+        self.table.addActions([self.edit_action, self.place_action, self.remove_action])
         self.empty = QLabel(
             "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，"
             "按「匯入資料」讀取 CSV 等文字檔，按「影片量測」由影片量測角度，"
@@ -790,6 +799,22 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
         return self._analyse_system("無法離散化", DiscretizeDialog)
 
+    def place_systems(self) -> bool:
+        """把選取的系統加入主視窗的方塊圖；有一個沒有對應的模組時全部不加入。"""
+        if self._place is None:
+            return False
+        try:
+            chosen = [item for item in self.selected() if isinstance(item, NamedSystem)]
+            blocks = [(*block_of(item), item.name) for item in chosen]
+            told = [self._place(*block) for block in blocks]
+        except LabControlError as error:
+            self._show_error("無法加入方塊圖", error)
+            return False
+        if len(told) > 1:
+            told = [f"已在主視窗的方塊圖加入 {len(told)} 個模組，須自行連接"]
+        self._tell("".join(told))
+        return bool(told)
+
     def _analyse_system(self, failed: str, build: Callable[..., AnalysisDialog]) -> bool:
         """由第一個選取的系統開始；沒有系統時說明如何建立。"""
         every = self.workspace.systems
@@ -942,6 +967,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         chosen = self.selected()
         self.edit_action.setEnabled(len(chosen) == 1)
         self.remove_action.setEnabled(bool(chosen))
+        any_system = any(isinstance(v, NamedSystem) for v in chosen)
+        self.place_action.setEnabled(self._place is not None and any_system)
         self.console.set_selection(bool(chosen))
         variables = self.selected_variables()
         systems = [v for v in chosen if isinstance(v, NamedSystem)]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import math
 import re
 from collections.abc import Callable, Container, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 
 MOST_MARKS = 2000  # 更多的資料連成線，否則畫面很慢，點也會互相蓋住
 ERROR_SUFFIX = "_誤差"  # 量測的誤差範圍，名稱是量測的名稱加上這個
+_PERIOD_ROUNDING = 1e-6  # 模組的取樣週期可以和資料相差的比例
 _MOST_ELEMENTS = 100  # 元素更多的矩陣不列在選單中，否則選單會太長
 
 
@@ -73,6 +75,15 @@ class Outcome:
 
 class SettingsError(LabControlError):
     """畫面上的設定不合規定。"""
+
+
+def tidy_period(period: float) -> float:
+    """位數最少的相近值。由量測時刻求得的週期有尾數，不會是模擬步長的整數倍。"""
+    for digits in range(1, 18):
+        short = float(f"{period:.{digits}g}")
+        if math.isclose(short, period, rel_tol=_PERIOD_ROUNDING):
+            return short
+    return period
 
 
 def usable(variable: Variable) -> bool:

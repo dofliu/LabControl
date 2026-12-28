@@ -118,6 +118,7 @@ from labcontrol.core.model import (
     block_type,
     has_block_type,
     misplaced_port,
+    unused_name,
 )
 from labcontrol.core.modelfile import SimulationSettings
 from labcontrol.core.registry import BlockRegistry
@@ -694,16 +695,20 @@ class DiagramScene(QGraphicsScene):
         params: Mapping[str, Any] | None = None,
         *,
         avoid: bool = False,
+        name: str | None = None,
     ) -> BlockItem:
         """在 ``center`` 加入一個模組並只選取它；``avoid`` 表示避開已有的模組。
 
+        省略 ``name`` 時依類型命名；名稱已經使用時加上編號。
         無法建立時丟出錯誤，模型與畫面都不變。
         """
         self.cancel()
         cls = block_type(self.model.registry, type_id)
         if not self.path and cls in (Inport, Outport):
             raise misplaced_port(cls.spec.label)
-        return self._show_added(self.model.add(type_id, params=params), center, avoid=avoid)
+        if name is not None:
+            name = unused_name(name, {node.name for node in self.model.nodes})
+        return self._show_added(self.model.add(type_id, name, params), center, avoid=avoid)
 
     def add_module(self, module: UserModule, center: QPointF, *, avoid: bool = False) -> BlockItem:
         """和 ``add_block`` 相同，加入的是使用者模組庫的模組。"""
@@ -1264,7 +1269,7 @@ class DiagramCanvas(QGraphicsView):
         if at is None:
             self.ensureVisible(item, _MARGIN, _MARGIN)
 
-    def place_block(self, type_id: str, params: Mapping[str, Any]) -> str:
+    def place_block(self, type_id: str, params: Mapping[str, Any], name: str | None = None) -> str:
         """在畫面中央附近的空位加入指定參數的模組，回傳它的名稱；不能加入時丟出錯誤。"""
         if self.diagram.model is None:
             raise ModelError("還沒有開啟模型", fix="在主視窗新增或開啟模型後再加入")
@@ -1272,7 +1277,7 @@ class DiagramCanvas(QGraphicsView):
             raise ModelError("執行中不能加入模組", fix="在主視窗停止執行後再加入")
         self._cancel_wire()
         center = self.mapToScene(self.viewport().rect().center())
-        item = self.diagram.add_block(type_id, center, params, avoid=True)
+        item = self.diagram.add_block(type_id, center, params, avoid=True, name=name)
         self._fitted = False
         self.ensureVisible(item, _MARGIN, _MARGIN)
         return self.diagram.model.node(item.block_id).name

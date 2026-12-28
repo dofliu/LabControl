@@ -21,12 +21,12 @@ from labcontrol.apps.filter_tool import (
     Method,
     Run,
     Sizing,
-    _tidy,
     analyse,
     default_cutoff,
     program,
 )
 from labcontrol.apps.results import result_variables
+from labcontrol.apps.workbench import tidy_period
 from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Model
@@ -226,10 +226,10 @@ def test_block_in_a_simulation_matches_the_workspace():
 
 
 def test_period_drops_only_the_rounding():
-    assert _tidy(1 / 999.9999999) == 0.001
-    assert _tidy(0.0025000001) == 0.0025
-    assert _tidy(0.00100002) == 0.00100002  # 差異超過 1e-6，是真正的週期
-    assert _tidy(1 / 60) == pytest.approx(1 / 60, rel=1e-6)
+    assert tidy_period(1 / 999.9999999) == 0.001
+    assert tidy_period(0.0025000001) == 0.0025
+    assert tidy_period(0.00100002) == 0.00100002  # 差異超過 1e-6，是真正的週期
+    assert tidy_period(1 / 60) == pytest.approx(1 / 60, rel=1e-6)
 
 
 # --- 圖與表格 ---
