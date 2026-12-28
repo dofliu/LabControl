@@ -24,8 +24,6 @@ from typing import Any, BinaryIO
 import numpy as np
 
 from labcontrol.analysis.console import Failure, pack_message, read_message
-from labcontrol.analysis.namedsystem import NamedSystem, describe_system
-from labcontrol.analysis.systems import LinearSystem
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError
 from labcontrol.analysis.workspacefile import dump_workspace, parse_workspace
 from labcontrol.core.errors import LabControlError
@@ -255,7 +253,7 @@ class Worker:
     def _store(self, data: bytes) -> bytes:
         """系統在主控台中直接是 ``LinearSystem``，才能交給各種分析的函式。"""
         for item in parse_workspace(data) if data else ():
-            self._names[item.name] = item.system if isinstance(item, NamedSystem) else item
+            self._names[item.name] = item if isinstance(item, Variable) else item.system
         return b""
 
     def _fetch(self, names: list[str]) -> bytes:
@@ -264,10 +262,10 @@ class Worker:
             if name not in self._names:
                 raise WorkspaceError(f"主控台沒有變數「{name}」", fix="確認名稱，或先執行程式")
             value = self._names[name]
-            if isinstance(value, (Variable, NamedSystem)):
+            if isinstance(value, Variable):
                 variables.append(replace(value, name=name))
-            elif isinstance(value, LinearSystem):
-                variables.append(NamedSystem(name, value))
+            elif (system := _as_system(name, value)) is not None:
+                variables.append(system)
             else:
                 variables.append(Variable(name, value))
         return dump_workspace(Workspace(variables)) if variables else b""
@@ -317,11 +315,26 @@ def _signal_main_thread() -> None:
         signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
 
 
+def _as_system(name: str, value: Any) -> Any:
+    """``value`` 是線性系統時，加上名稱；不是時為 None。
+
+    會載入 ``scipy.linalg``。還沒有載入時不可能有系統，因此不匯入，主控台才能很快啟動。
+    """
+    if "labcontrol.analysis.systems" not in sys.modules:
+        return None
+    from labcontrol.analysis.namedsystem import NamedSystem
+    from labcontrol.analysis.systems import LinearSystem
+
+    if isinstance(value, NamedSystem):
+        return replace(value, name=name)
+    return NamedSystem(name, value) if isinstance(value, LinearSystem) else None
+
+
 def _kind(value: Any) -> str | None:
     if isinstance(value, Variable):
         return value.describe() + ("" if value.unit is None else f"，{value.unit}")
-    if isinstance(value, (LinearSystem, NamedSystem)):
-        return describe_system(value if isinstance(value, LinearSystem) else value.system)
+    if (system := _as_system("G", value)) is not None:
+        return system.describe()
     if isinstance(value, (np.ndarray, np.generic)):
         if value.dtype.kind not in "biufc":
             return None

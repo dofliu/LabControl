@@ -9,17 +9,18 @@ import io
 import math
 import os
 import zipfile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from labcontrol.analysis.namedsystem import NamedSystem
-from labcontrol.analysis.systems import from_parts
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError
 from labcontrol.core.documents import DocumentFormat, render
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.signals import EnumSpec
 from labcontrol.core.units import Temperature
+
+if TYPE_CHECKING:  # 會載入 scipy.linalg，因此有系統時才匯入，主控台才能很快啟動
+    from labcontrol.analysis.namedsystem import NamedSystem
 
 _LIST = "workspace.json"
 _NONE = type(None)
@@ -71,7 +72,7 @@ def dump_workspace(workspace: Workspace) -> bytes:
         return positions[data]
 
     def listed(item: Variable | NamedSystem) -> dict[str, Any]:
-        if isinstance(item, NamedSystem):
+        if not isinstance(item, Variable):
             return {
                 "kind": _SYSTEM,
                 "name": item.name,
@@ -207,6 +208,9 @@ def _variable(item: dict[str, Any], arrays: dict[int, np.ndarray], where: str) -
 
 
 def _system(item: dict[str, Any], arrays: dict[int, np.ndarray], where: str) -> NamedSystem:
+    from labcontrol.analysis.namedsystem import NamedSystem
+    from labcontrol.analysis.systems import from_parts
+
     try:
         parts = {name: arrays[position] for name, position in item["arrays"].items()}
         return NamedSystem(item["name"], from_parts(parts, item["sample_time"]), item["note"])

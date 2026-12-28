@@ -449,6 +449,7 @@ def test_forked_programs_do_not_answer(console):
 def test_interrupt_in_the_middle_of_a_message(console, monkeypatch):
     """管道已滿時，一則訊息只寫入一部分就收到中斷。"""
     monkeypatch.setattr(console_module, "_MAX_WAITING", 10)
+    assert run(console, "1") == "1\n"  # 啟動的時間和電腦的負載有關，不可計入下面的等待
     console.run("while True: print('x' * 50_000)")
     time.sleep(0.5)
     console.interrupt()

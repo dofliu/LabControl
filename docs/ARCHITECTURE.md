@@ -556,7 +556,7 @@
 - 檔案存放 `LinearSystem.parts` 的原始陣列，`from_parts` 只檢查型別與大小，不重新計算，因此逐位元相同，也不會因 SciPy 的版本不同而改變。它不檢查多項式和矩陣是否一致；檔案意外損壞由 ZIP 的檢查碼發現。
 - 送入主控台時換成 `LinearSystem`，才能直接交給分析的函式；取回時再加上名稱。變數則保持為 `Variable`，因為單位不可遺失。
 - `Workspace` 逐一列出兩者，`variables` 與 `systems` 只列出其中一種。需要變數的分析一律使用 `variables`。
-- 匯入 `scipy.linalg` 使主控台的程序多約 0.1 秒才能使用。
+- 主控台的程序與工作區檔在有系統時才匯入 `systems.py`：載入 `scipy.linalg` 會使主控台的啟動時間由約 0.1 秒變成 0.25 秒。
 
 **介面**（`gui/workspace_window.py`）是獨立的視窗，由主視窗在第一次使用時建立。
 

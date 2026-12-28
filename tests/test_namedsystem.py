@@ -3,6 +3,8 @@
 import io
 import json
 import math
+import subprocess
+import sys
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -284,6 +286,13 @@ def test_console_uses_the_system_directly():
         assert isinstance(event.variables[2], Variable)
     finally:
         console.close()
+
+
+def test_console_starts_without_loading_the_systems():
+    """載入 ``scipy.linalg`` 會使啟動的時間加倍，因此有系統時才載入。"""
+    code = "import sys, labcontrol.analysis.console_worker; print('scipy' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "False"
 
 
 # --- 輸入的文字 ---

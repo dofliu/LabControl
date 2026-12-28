@@ -22,12 +22,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
-from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import Variable, Workspace
 from labcontrol.analysis.workspacefile import dump_workspace, parse_workspace
 from labcontrol.core.errors import LabControlError
+
+if TYPE_CHECKING:
+    from labcontrol.analysis.namedsystem import NamedSystem
 
 _HEAD = struct.Struct(">IQ")  # JSON 與附加資料的長度
 _MAX_MESSAGE = 2**28
