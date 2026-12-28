@@ -6,13 +6,16 @@ import enum
 import re
 from collections.abc import Callable, Container, Iterable, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from labcontrol.analysis.workspace import Variable
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.expression import Expression, normalize
+
+if TYPE_CHECKING:
+    from labcontrol.analysis.namedsystem import NamedSystem
 
 MOST_MARKS = 2000  # 更多的資料連成線，否則畫面很慢，點也會互相蓋住
 ERROR_SUFFIX = "_誤差"  # 量測的誤差範圍，名稱是量測的名稱加上這個
@@ -24,7 +27,7 @@ class Trace:
     """圖中的一組資料，``x`` 由小到大。``marks`` 表示只畫出各點，不連成線。
 
     ``joined`` 表示和前一組是一對，例如區間的下限與上限：使用相同的顏色，圖例只列一次。
-    ``layer`` 較大的畫在前面，相同時後面的蓋住前面的。
+    ``layer`` 較大的畫在前面，相同時後面的蓋住前面的。``cross`` 表示各點畫成 ×，例如極點。
     """
 
     name: str
@@ -33,6 +36,7 @@ class Trace:
     marks: bool = False
     joined: bool = False
     layer: int = 0
+    cross: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -47,13 +51,13 @@ class Chart:
 
 @dataclass(frozen=True, eq=False)
 class Outcome:
-    """一次計算的結果。``variables`` 是可以加入工作區的變數，``rows`` 是表格的各列。
+    """一次計算的結果。``variables`` 是可以加入工作區的變數與系統，``rows`` 是表格的各列。
 
     ``block`` 是可以加入方塊圖的模組：類型代號與參數。
     ``problem`` 是沒有答案的原因；這時只有圖，用來幫助使用者修改設定。
     """
 
-    variables: tuple[Variable, ...]
+    variables: tuple[Variable | NamedSystem, ...]
     charts: tuple[Chart, ...]
     titles: tuple[str, ...]
     rows: tuple[tuple[str, ...], ...]

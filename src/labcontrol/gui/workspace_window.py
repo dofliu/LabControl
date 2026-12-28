@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError, usable_name
 from labcontrol.analysis.workspacefile import FORMAT, load_workspace, save_workspace
 from labcontrol.apps.linear_tool import usable_matrix
@@ -47,11 +48,15 @@ from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.import_dialog import ImportDialog
 from labcontrol.gui.linear_dialog import LinearDialog
 from labcontrol.gui.spectrum_dialog import SpectrumDialog
+from labcontrol.gui.system_dialog import SystemDialog
+from labcontrol.gui.system_view import SystemView
 from labcontrol.gui.table_dialog import TableDialog
 from labcontrol.gui.time_dialog import TimeDialog
 from labcontrol.gui.value_table import ValueTable
 from labcontrol.gui.variable_dialog import VariableDialog
 from labcontrol.gui.variable_plot import VariablePlot
+
+Item = Variable | NamedSystem
 
 if TYPE_CHECKING:
     from labcontrol.gui.ode_dialog import OdeEntries
@@ -92,13 +97,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._place = place
         self._path: Path | None = None
         self._digest: str | None = None  # 檔案在開啟或存檔時的指紋
-        self._saved: tuple[Variable, ...] = ()
+        self._saved: tuple[Item, ...] = ()
         self._equations: OdeEntries | None = None  # 上次填寫的方程式與數值
         self._optimization: OptimizeEntries | None = None  # 上次填寫的目標與條件
         self._data_folder = ""  # 上次匯入的資料夾
         self._video_folder = ""  # 上次開啟影片的資料夾
-        self._past: list[tuple[Variable, ...]] = []
-        self._future: list[tuple[Variable, ...]] = []
+        self._past: list[tuple[Item, ...]] = []
+        self._future: list[tuple[Item, ...]] = []
         self._build_actions()
         self._build_stop(emergency_stop)
         self._build_central()
@@ -127,9 +132,9 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.undo_action = action("復原", "復原", "Ctrl+Z", self.undo)
         self.redo_action = action("重做", "重做", "Ctrl+Y", self.redo)
         self.edit_action = action(
-            "修改變數…", "修改", "F2", self.edit_variable, "修改名稱、單位與說明"
+            "修改…", "修改", "F2", self.edit_item, "修改變數的名稱、單位與說明，或系統的內容"
         )
-        self.remove_action = action("刪除變數", "刪除", "Del", self.remove_variables)
+        self.remove_action = action("刪除", "刪除", "Del", self.remove_variables)
         self.result_action = action(
             "取得模擬結果",
             "取得模擬結果",
@@ -228,6 +233,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.measure_positioning,
             "由量測的位置與命令估計伺服機、滑台等機構的速度上限、延遲與死區",
         )
+        self.system_action = action(
+            "建立系統…",
+            "建立系統",
+            "Ctrl+Shift+D",
+            self.create_system,
+            "輸入轉移函數、零點與極點或狀態空間，檢查極點、穩定性與穩態增益",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -261,6 +273,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.positioning_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
+        self.menuBar().addMenu("控制").addAction(self.system_action)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
         bar.setMovable(False)
@@ -279,9 +292,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.addAction(self.console_action)
 
     def _build_stop(self, press: Callable[[], None]) -> None:
-        # 自成一列，視窗很窄時才不會被收進工具列的選單。
+        # 和控制設計的按鈕同一列；下方固定它的寬度，視窗很窄時才不會被收進工具列的選單。
+        control = self.addToolBar("控制")
+        self.insertToolBarBreak(control)
+        control.setMovable(False)
+        control.toggleViewAction().setEnabled(False)
+        control.addAction(self.system_action)
         bar = self.addToolBar("緊急停止")
-        self.insertToolBarBreak(bar)
         bar.setMovable(False)
         bar.toggleViewAction().setEnabled(False)
         space = QWidget()
@@ -289,6 +306,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.addWidget(space)
         self.stop_button = stop_button(press)
         bar.addWidget(self.stop_button)
+        bar.setMinimumWidth(self.stop_button.sizeHint().width() + 30)
         self.stop_shortcut = QShortcut(QKeySequence(STOP_KEY), self)
         self.stop_shortcut.activated.connect(press)
 
@@ -306,13 +324,14 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.table.setItemDelegateForColumn(0, _NameDelegate(self.table))
         self._name_width = _NAME_WIDTHS[0]
         self.table.itemSelectionChanged.connect(self._show_selected)
-        self.table.itemDoubleClicked.connect(lambda _: self.edit_variable())
+        self.table.itemDoubleClicked.connect(lambda _: self.edit_item())
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
         self.table.addActions([self.edit_action, self.remove_action])
         self.empty = QLabel(
             "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，"
             "按「匯入資料」讀取 CSV 等文字檔，按「影片量測」由影片量測角度，"
-            "按「輸入數值」直接輸入，按「微分方程式」由方程式計算，或按「開啟」選擇工作區檔。"
+            "按「輸入數值」直接輸入，按「微分方程式」由方程式計算，"
+            "按「建立系統」輸入轉移函數，或按「開啟」選擇工作區檔。"
         )
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -326,6 +345,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.plot, "圖形")
         self.tabs.addTab(self.values, "數值")
+        self.system_view = SystemView()
+        self.tabs.addTab(self.system_view, "系統")
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(left)
         splitter.addWidget(self.tabs)
@@ -351,11 +372,15 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
     # --- 變數 ---
 
-    def selected(self) -> list[Variable]:
+    def selected(self) -> list[Item]:
         """依清單的順序。"""
         rows = sorted({index.row() for index in self.table.selectionModel().selectedRows()})
         every = tuple(self.workspace)
         return [every[row] for row in rows]
+
+    def selected_variables(self) -> list[Variable]:
+        """選取的變數，不含系統。"""
+        return [v for v in self.selected() if isinstance(v, Variable)]
 
     def select(self, names: set[str]) -> None:
         # 不用 selectRow：它會依使用者是否按著 Ctrl 或 Shift 而有不同的結果。
@@ -392,28 +417,42 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self._past.append(tuple(self.workspace))
             self._use(Workspace(self._future.pop()))
 
-    def edit_variable(self) -> None:
+    def edit_item(self) -> None:
         chosen = self.selected()
         if len(chosen) != 1:
             return
         old = chosen[0]
 
-        def apply(new: Variable) -> None:
+        def apply(new: Item) -> None:
             def edit(workspace: Workspace) -> None:
                 workspace.rename(old.name, new.name)
                 workspace.add(new, replace=True)
 
             self._change(edit, {new.name})
 
+        if isinstance(old, NamedSystem):
+            self._edit_system(old, apply)
+            return
         dialog = VariableDialog(old, apply, self)
         dialog.exec()
         dialog.deleteLater()
 
+    def _edit_system(self, old: NamedSystem, apply: Callable[[Item], None]) -> None:
+        dialog = SystemDialog(old=old, parent=self)
+        while dialog.exec() == QDialog.DialogCode.Accepted:
+            try:
+                apply(dialog.variables[0])
+                break
+            except LabControlError as error:  # 名稱重複時回到對話框，不必重新填寫
+                self._show_error("無法修改系統", error)
+        dialog.deleteLater()
+
     def remove_variables(self) -> None:
-        names = [v.name for v in self.selected()]
+        chosen = self.selected()
+        names, counted = [v.name for v in chosen], _counted(chosen)
         if names:
             self._change(lambda workspace: workspace.remove(*names), set())
-            self._tell(f"已刪除 {len(names)} 個變數，可以復原")
+            self._tell(f"已刪除 {counted}，可以復原")
 
     # --- 模擬結果 ---
 
@@ -468,6 +507,10 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         """開啟輸入數值的對話框；回傳是否加入了變數。"""
         return self._add_from(EntryDialog(usable_name("A", self.workspace), self))
 
+    def create_system(self) -> bool:
+        """開啟建立系統的對話框；回傳是否加入了系統。"""
+        return self._add_from(SystemDialog(usable_name("G", self.workspace), parent=self))
+
     def _add_from(self, dialog: EntryDialog | ImportDialog | AnalysisDialog) -> bool:
         """名稱重複而取消時回到對話框，不必重新設定。"""
         added = False
@@ -493,7 +536,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         labels = {buttons.Cancel: "取消", buttons.Yes: "繼續"}
         return self._ask("檔案很大", visible(text), labels) == buttons.Yes
 
-    def add_variables(self, variables: tuple[Variable, ...]) -> bool:
+    def add_variables(self, variables: tuple[Item, ...]) -> bool:
         """加入並選取變數；名稱已存在時詢問要取代或另外命名。"""
         repeated = [v.name for v in variables if v.name in self.workspace]
         if repeated:
@@ -513,7 +556,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._change(
             lambda workspace: workspace.add(*variables, replace=True), {v.name for v in variables}
         )
-        self._tell(f"已加入 {len(variables)} 個變數")
+        self._tell(f"已加入 {_counted(variables)}")
         return True
 
     def _ask_to_overwrite(self, names: list[str]) -> int:
@@ -527,7 +570,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
     def arrange_time(self) -> bool:
         """開啟時間整理，選取的變數一起處理；回傳是否加入了結果。"""
-        build = partial(TimeDialog, together=self.selected())
+        build = partial(TimeDialog, together=self.selected_variables())
         return self._analyse("無法整理時間", "時間整理", build, timed, "有時間的資料")
 
     def analyse_spectrum(self) -> bool:
@@ -558,7 +601,9 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         return self._analyse(
             "無法計算線性代數",
             "線性代數",
-            partial(LinearDialog, others=tuple(self.workspace), together=self.selected()),
+            partial(
+                LinearDialog, others=self.workspace.variables, together=self.selected_variables()
+            ),
             usable_matrix,
             "矩陣，可以按「輸入數值」直接輸入",
             order=lambda variable: variable.time is not None,
@@ -568,7 +613,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         """開啟常微分方程式，不需要先有變數；回傳是否加入了結果。"""
         from labcontrol.gui.ode_dialog import OdeDialog  # 會載入 scipy.integrate，因此使用時才載入
 
-        dialog = OdeDialog(tuple(self.workspace), self._equations, self)
+        dialog = OdeDialog(self.workspace.variables, self._equations, self)
         added = self._add_from(dialog)
         self._equations = dialog.entries  # 再次開啟時由上次的內容開始
         return added
@@ -578,7 +623,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         # 會載入 scipy.optimize，因此使用時才載入。
         from labcontrol.gui.optimize_dialog import OptimizeDialog
 
-        dialog = OptimizeDialog(tuple(self.workspace), self._optimization, self)
+        dialog = OptimizeDialog(self.workspace.variables, self._optimization, self)
         added = self._add_from(dialog)
         self._optimization = dialog.entries
         return added
@@ -587,7 +632,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         """開啟誤差比對，由選取的兩個變數開始；回傳是否加入了結果。"""
         from labcontrol.gui.compare_dialog import CompareDialog  # 會載入 scipy.optimize
 
-        build = partial(CompareDialog, together=self.selected())
+        build = partial(CompareDialog, together=self.selected_variables())
         return self._analyse(
             "無法比對誤差",
             "誤差比對",
@@ -605,7 +650,11 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         return self._analyse(
             "無法估計速度、延遲與死區",
             "估計",
-            partial(PositioningDialog, others=tuple(self.workspace), together=self.selected()),
+            partial(
+                PositioningDialog,
+                others=self.workspace.variables,
+                together=self.selected_variables(),
+            ),
             fittable,
             "位置，須有時間或是一維的實數資料",
             # 一起選取時，誤差範圍與命令不是位置。
@@ -624,7 +673,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         order: Callable[[Variable], Any] = lambda variable: 0,
     ) -> bool:
         """由選取的變數開始；有多個可以使用時，選擇 ``order`` 最小的。"""
-        every = [v for v in self.workspace if usable(v)]
+        every = [v for v in self.workspace.variables if usable(v)]
         if not every:
             error = WorkspaceError(
                 "工作區沒有可以分析的變數",
@@ -632,7 +681,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             )
             self._show_error(failed, error)
             return False
-        chosen = min([v for v in self.selected() if usable(v)] or every, key=order)
+        chosen = min([v for v in self.selected_variables() if usable(v)] or every, key=order)
         return self._add_from(build(every, chosen, self))
 
     # --- 檔案 ---
@@ -725,7 +774,9 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.workspace))
         for row, variable in enumerate(self.workspace):
-            unit = (variable.unit or "") + _KINDS.get(variable.temperature, "")
+            unit = ""
+            if isinstance(variable, Variable):
+                unit = (variable.unit or "") + _KINDS.get(variable.temperature, "")
             for column, text in enumerate(
                 (variable.name, variable.describe(), unit, variable.note)
             ):
@@ -752,8 +803,15 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.edit_action.setEnabled(len(chosen) == 1)
         self.remove_action.setEnabled(bool(chosen))
         self.console.set_selection(bool(chosen))
-        self.plot.show_variables(tuple(self.workspace), chosen)
-        self.values.show_variable(chosen[0] if chosen else None, max(0, len(chosen) - 1))
+        variables = self.selected_variables()
+        systems = [v for v in chosen if isinstance(v, NamedSystem)]
+        self.plot.show_variables(self.workspace.variables, variables)
+        self.values.show_variable(variables[0] if variables else None, max(0, len(variables) - 1))
+        self.system_view.show_system(systems[0] if systems else None, max(0, len(systems) - 1))
+        # 只列出和選取的內容有關的分頁；沒有選取時維持原本的兩頁。
+        for page in (self.plot, self.values):
+            self.tabs.setTabVisible(self.tabs.indexOf(page), bool(variables) or not systems)
+        self.tabs.setTabVisible(self.tabs.indexOf(self.system_view), bool(systems))
 
     def _show_state(self) -> None:
         name = _UNTITLED if self._path is None else visible(self._path.name)
@@ -766,6 +824,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
     def _tell(self, text: str) -> None:
         self.statusBar().showMessage(visible(text), _MESSAGE_MS)
+
+
+def _counted(items: Sequence[Item]) -> str:
+    """例如「2 個變數、1 個系統」。"""
+    systems = sum(isinstance(v, NamedSystem) for v in items)
+    counts = ((len(items) - systems, "變數"), (systems, "系統"))
+    return "、".join(f"{count} 個{what}" for count, what in counts if count) or "0 個變數"
 
 
 class _NameDelegate(QStyledItemDelegate):

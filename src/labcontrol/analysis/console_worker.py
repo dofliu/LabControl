@@ -24,6 +24,8 @@ from typing import Any, BinaryIO
 import numpy as np
 
 from labcontrol.analysis.console import Failure, pack_message, read_message
+from labcontrol.analysis.namedsystem import NamedSystem, describe_system
+from labcontrol.analysis.systems import LinearSystem
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError
 from labcontrol.analysis.workspacefile import dump_workspace, parse_workspace
 from labcontrol.core.errors import LabControlError
@@ -251,7 +253,9 @@ class Worker:
             self._running = None
 
     def _store(self, data: bytes) -> bytes:
-        self._names.update({v.name: v for v in (parse_workspace(data) if data else ())})
+        """系統在主控台中直接是 ``LinearSystem``，才能交給各種分析的函式。"""
+        for item in parse_workspace(data) if data else ():
+            self._names[item.name] = item.system if isinstance(item, NamedSystem) else item
         return b""
 
     def _fetch(self, names: list[str]) -> bytes:
@@ -260,8 +264,10 @@ class Worker:
             if name not in self._names:
                 raise WorkspaceError(f"主控台沒有變數「{name}」", fix="確認名稱，或先執行程式")
             value = self._names[name]
-            if isinstance(value, Variable):
+            if isinstance(value, (Variable, NamedSystem)):
                 variables.append(replace(value, name=name))
+            elif isinstance(value, LinearSystem):
+                variables.append(NamedSystem(name, value))
             else:
                 variables.append(Variable(name, value))
         return dump_workspace(Workspace(variables)) if variables else b""
@@ -314,6 +320,8 @@ def _signal_main_thread() -> None:
 def _kind(value: Any) -> str | None:
     if isinstance(value, Variable):
         return value.describe() + ("" if value.unit is None else f"，{value.unit}")
+    if isinstance(value, (LinearSystem, NamedSystem)):
+        return describe_system(value if isinstance(value, LinearSystem) else value.system)
     if isinstance(value, (np.ndarray, np.generic)):
         if value.dtype.kind not in "biufc":
             return None

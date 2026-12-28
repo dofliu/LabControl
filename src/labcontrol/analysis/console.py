@@ -24,6 +24,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import Variable, Workspace
 from labcontrol.analysis.workspacefile import dump_workspace, parse_workspace
 from labcontrol.core.errors import LabControlError
@@ -85,7 +86,7 @@ class Finished:
     interrupted: bool
     seconds: float
     names: tuple[NamedValue, ...]
-    variables: tuple[Variable, ...] = ()
+    variables: tuple[Variable | NamedSystem, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -126,9 +127,9 @@ class Console:
         self._names: tuple[NamedValue, ...] = ()
         self._stopping = False
         self._ended = False
-        self._requests: queue.SimpleQueue[tuple[dict[str, Any], tuple[Variable, ...]] | None] = (
-            queue.SimpleQueue()
-        )
+        self._requests: queue.SimpleQueue[
+            tuple[dict[str, Any], tuple[Variable | NamedSystem, ...]] | None
+        ] = queue.SimpleQueue()
         self._stray = self._thread(self._read_stray, "主控台的其他輸出")
         self._thread(self._read, "主控台的回應")
         self._thread(self._write, "主控台的要求")
@@ -158,15 +159,17 @@ class Console:
         """在主控台中執行腳本檔，執行期間的工作資料夾是腳本所在的資料夾。"""
         return self._start({"type": "script", "path": str(Path(path).resolve())})
 
-    def send(self, variables: Iterable[Variable]) -> int:
-        """把變數送到主控台，取代同名的變數。"""
+    def send(self, variables: Iterable[Variable | NamedSystem]) -> int:
+        """把變數與系統送到主控台，取代同名的變數；系統在其中是 ``LinearSystem``。"""
         return self._start({"type": "send"}, tuple(variables))
 
     def fetch(self, names: Iterable[str]) -> int:
         """取得主控台的變數；其中一個不能轉換時全部不取得。不會改變工作區。"""
         return self._start({"type": "fetch", "names": list(names)})
 
-    def _start(self, request: dict[str, Any], variables: tuple[Variable, ...] = ()) -> int:
+    def _start(
+        self, request: dict[str, Any], variables: tuple[Variable | NamedSystem, ...] = ()
+    ) -> int:
         with self._changed:
             if self._ended or self._stopping:
                 raise ConsoleError("主控台已經結束", fix="重新啟動主控台")
@@ -305,7 +308,7 @@ class Console:
         interrupted: bool = False,
         seconds: float = 0.0,
         names: tuple[NamedValue, ...] = (),
-        variables: tuple[Variable, ...] = (),
+        variables: tuple[Variable | NamedSystem, ...] = (),
     ) -> None:
         with self._changed:
             self._task, self._names = None, names

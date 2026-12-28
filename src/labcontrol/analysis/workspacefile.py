@@ -1,4 +1,4 @@
-"""工作區檔（``.lcwork``）：ZIP 檔，內含變數清單 ``workspace.json`` 與 NumPy 的 ``.npy`` 陣列。
+"""工作區檔（``.lcwork``）：ZIP 檔，內含變數與系統的清單 ``workspace.json`` 與 NumPy 的 ``.npy`` 陣列。
 
 不使用 pickle，開啟時不執行檔案中的任何內容。
 """
@@ -13,6 +13,8 @@ from typing import Any
 
 import numpy as np
 
+from labcontrol.analysis.namedsystem import NamedSystem
+from labcontrol.analysis.systems import from_parts
 from labcontrol.analysis.workspace import Variable, Workspace, WorkspaceError
 from labcontrol.core.documents import DocumentFormat, render
 from labcontrol.core.errors import LabControlError
@@ -21,6 +23,7 @@ from labcontrol.core.units import Temperature
 
 _LIST = "workspace.json"
 _NONE = type(None)
+_VARIABLE, _SYSTEM = "variable", "system"
 _DATE = (1980, 1, 1, 0, 0, 0)  # 固定的時間，相同的工作區才會存出相同的檔案
 _DTYPES = tuple(np.dtype(x) for x in ("<f8", "<c16", "|b1", "<i8"))
 _DAMAGED = "改用備份，或重新匯入資料"
@@ -30,13 +33,19 @@ class WorkspaceFileError(WorkspaceError):
     """工作區檔無法讀寫，或內容不正確。"""
 
 
+def _with_kinds(document: dict[str, Any]) -> dict[str, Any]:
+    """第 1 版只有變數。"""
+    rest = {key: value for key, value in document.items() if key != "variables"}
+    return rest | {"items": [{"kind": _VARIABLE} | item for item in document["variables"]]}
+
+
 FORMAT = DocumentFormat(
     name="labcontrol-workspace",
-    version=1,
+    version=2,
     suffix=".lcwork",
     label="工作區檔",
     error=WorkspaceFileError,
-    upgrades={},
+    upgrades={1: _with_kinds},
 )
 
 
@@ -61,22 +70,35 @@ def dump_workspace(workspace: Workspace) -> bytes:
             arrays.append(array)
         return positions[data]
 
-    items = [
-        {
-            "name": v.name,
-            "unit": v.unit,
-            "temperature": None if v.temperature is None else v.temperature.value,
+    def listed(item: Variable | NamedSystem) -> dict[str, Any]:
+        if isinstance(item, NamedSystem):
+            return {
+                "kind": _SYSTEM,
+                "name": item.name,
+                "note": item.note,
+                "sample_time": item.system.sample_time,
+                "arrays": {
+                    k: store(np.ascontiguousarray(v).reshape(v.shape))
+                    for k, v in item.system.parts.items()
+                },
+            }
+        enum = item.enum
+        return {
+            "kind": _VARIABLE,
+            "name": item.name,
+            "unit": item.unit,
+            "temperature": None if item.temperature is None else item.temperature.value,
             "enum": None
-            if v.enum is None
-            else {"name": v.enum.name, "members": [list(x) for x in v.enum.members.items()]},
-            "note": v.note,
-            "values": store(v.values),
-            "time": None if v.time is None else store(v.time),
+            if enum is None
+            else {"name": enum.name, "members": [list(x) for x in enum.members.items()]},
+            "note": item.note,
+            "values": store(item.values),
+            "time": None if item.time is None else store(item.time),
         }
-        for v in workspace
-    ]
+
+    items = [listed(item) for item in workspace]
     try:
-        text = (render(FORMAT.header | {"variables": items}) + "\n").encode("utf-8")
+        text = (render(FORMAT.header | {"items": items}) + "\n").encode("utf-8")
     except UnicodeEncodeError as error:
         raise WorkspaceFileError(
             "變數的說明或單位含有無法編碼的字元", fix="重新輸入含有特殊字元的文字"
@@ -108,21 +130,46 @@ def parse_workspace(data: bytes) -> Workspace:
     if _LIST not in contents or len(contents) != len(entries):
         raise WorkspaceFileError("檔案中沒有變數清單，或內容重複", fix=_DAMAGED)
     document, _ = FORMAT.parse(FORMAT.text(contents.pop(_LIST)))
-    FORMAT.fields(document, "檔案", format=str, format_version=int, app_version=str, variables=list)
-    items = document["variables"]
+    FORMAT.fields(document, "檔案", format=str, format_version=int, app_version=str, items=list)
+    items = document["items"]
     for number, item in enumerate(items, 1):
         _check_fields(item, f"第 {number} 個變數")
-    used = {i for item in items for i in (item["values"], item["time"]) if i is not None}
+    used = {i for item in items for i in _positions(item)}
     if {_entry(i) for i in used} != contents.keys():
         raise WorkspaceFileError("變數清單和檔案中的陣列不相符", fix=_DAMAGED)
     arrays = {i: _array(contents[_entry(i)]) for i in used}
-    return Workspace([_variable(item, arrays, f"第 {n} 個變數") for n, item in enumerate(items, 1)])
+    return Workspace(
+        [
+            (_system if item["kind"] == _SYSTEM else _variable)(item, arrays, f"第 {n} 個變數")
+            for n, item in enumerate(items, 1)
+        ]
+    )
+
+
+def _positions(item: dict[str, Any]) -> list[int]:
+    """使用的陣列的編號。"""
+    if item["kind"] == _SYSTEM:
+        return list(item["arrays"].values())
+    return [i for i in (item["values"], item["time"]) if i is not None]
 
 
 def _check_fields(item: Any, where: str) -> None:
+    if isinstance(item, dict) and item.get("kind") == _SYSTEM:
+        FORMAT.fields(
+            item,
+            where,
+            kind=str,
+            name=str,
+            note=str,
+            sample_time=(int, float, _NONE),
+            arrays=dict,
+        )
+        FORMAT.fields(item["arrays"], f"{where}的陣列", **dict.fromkeys(item["arrays"], int))
+        return
     FORMAT.fields(
         item,
         where,
+        kind=str,
         name=str,
         unit=(str, _NONE),
         temperature=(str, _NONE),
@@ -131,6 +178,8 @@ def _check_fields(item: Any, where: str) -> None:
         values=int,
         time=(int, _NONE),
     )
+    if item["kind"] != _VARIABLE:
+        raise FORMAT.invalid("kind", "更新 LabControl，或改用備份", where)
     if item["enum"] is not None:
         FORMAT.fields(item["enum"], f"{where}的列舉", name=str, members=list)
 
@@ -155,6 +204,14 @@ def _variable(item: dict[str, Any], arrays: dict[int, np.ndarray], where: str) -
         raise WorkspaceFileError(f"{where}不正確：{error.reason}", fix=error.fix) from error
     except (ValueError, TypeError) as error:
         raise WorkspaceFileError(f"{where}的溫度或列舉設定不正確", fix=_DAMAGED) from error
+
+
+def _system(item: dict[str, Any], arrays: dict[int, np.ndarray], where: str) -> NamedSystem:
+    try:
+        parts = {name: arrays[position] for name, position in item["arrays"].items()}
+        return NamedSystem(item["name"], from_parts(parts, item["sample_time"]), item["note"])
+    except LabControlError as error:
+        raise WorkspaceFileError(f"{where}不正確：{error.reason}", fix=_DAMAGED) from error
 
 
 def _members(pairs: list[Any]) -> dict[int, str]:

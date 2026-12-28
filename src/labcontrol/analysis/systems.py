@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import enum
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any
@@ -37,6 +37,14 @@ class Stability(enum.Enum):
     STABLE = "穩定"  # 回到 0
     MARGINAL = "臨界"  # 有極點在界線上，或受捨入誤差影響而無法判斷
     UNSTABLE = "不穩定"  # 持續變大
+
+
+class Form(enum.Enum):
+    """建立系統時使用的寫法。"""
+
+    POLYNOMIALS = "轉移函數"
+    ROOTS = "零點與極點"
+    MATRICES = "狀態空間"
 
 
 @dataclass(frozen=True)
@@ -91,6 +99,32 @@ class LinearSystem:
     @property
     def continuous(self) -> bool:
         return self.sample_time is None
+
+    @property
+    def form(self) -> Form:
+        if self._roots is not None and self._gain is not None:
+            return Form.ROOTS
+        return Form.MATRICES if self.numerator is None else Form.POLYNOMIALS
+
+    def as_roots(self) -> tuple[np.ndarray, np.ndarray, float]:
+        """建立時指定的零點、極點與倍率；只能用於 ``form`` 是 ``Form.ROOTS`` 的系統。"""
+        if self._roots is None or self._gain is None:
+            raise LinearSystemError(
+                "系統不是由零點與極點建立", fix="以 zeros、poles 與 as_transfer_function 取得"
+            )
+        return *self._roots, self._gain
+
+    @property
+    def parts(self) -> dict[str, np.ndarray]:
+        """完整表示系統的陣列，用於存檔；``from_parts`` 得到逐位元相同的系統。"""
+        found = {"a": self.a, "b": self.b, "c": self.c, "d": self.d}
+        if self.numerator is not None and self.denominator is not None:
+            found |= {"numerator": self.numerator, "denominator": self.denominator}
+        if self._roots is not None:
+            found |= {"zeros": self._roots[0], "poles": self._roots[1]}
+        if self._lead is not None:
+            found["lead"] = np.array(self._lead)
+        return found
 
     @cached_property
     def poles(self) -> np.ndarray:
@@ -418,6 +452,47 @@ def zero_pole_gain(
     with np.errstate(all="ignore"):
         b, a = float(k) * np.real(np.poly(roots[0])), np.real(np.poly(roots[1]))
     return _from_polynomials(np.atleast_1d(b), np.atleast_1d(a), period, roots)
+
+
+def from_parts(parts: Mapping[str, np.ndarray], sample_time: float | None = None) -> LinearSystem:
+    """由 ``LinearSystem.parts`` 還原。只檢查型別與大小，不重新計算，因此不會改變任何位元。"""
+    fix = "使用 LinearSystem.parts 的內容"
+    pairs = ({"numerator", "denominator"}, {"zeros", "poles"})
+    names = set(parts)
+    if not {"a", "b", "c", "d"} <= names or any(len(pair & names) == 1 for pair in pairs):
+        raise LinearSystemError("系統的內容不完整", fix=fix)
+    if names - {"a", "b", "c", "d", "lead"}.union(*pairs):
+        raise LinearSystemError("系統含有不認識的內容", fix=fix)
+    n = len(parts["a"]) if np.ndim(parts["a"]) else 0
+    _check_order(n)
+    outputs, inputs = np.shape(parts["d"]) if np.ndim(parts["d"]) == 2 else (0, 0)
+    shapes = {"a": (n, n), "b": (n, inputs), "c": (outputs, n), "d": (outputs, inputs)}
+    single = (outputs, inputs) == (1, 1)
+    for name, value in parts.items():
+        kind = np.complex128 if name in ("zeros", "poles") else np.float64
+        length = len(value) if np.ndim(value) == 1 else -1
+        right = {
+            "numerator": 1 <= length <= n + 1,
+            "denominator": length == n + 1 and value[0] != 0,
+            "zeros": 0 <= length <= n,
+            "poles": length == n,
+            "lead": np.shape(value) == (),
+        }.get(name, np.shape(value) == shapes.get(name))
+        if value.dtype != kind or not np.isfinite(value).all() or not right:
+            raise LinearSystemError(f"系統的「{name}」型別或大小不正確", fix=fix)
+    if not outputs or not inputs or (len(parts) > 4 and not single):
+        raise LinearSystemError("系統的輸入或輸出的個數不正確", fix=fix)
+
+    def pair(first: str, second: str) -> tuple[np.ndarray, np.ndarray] | None:
+        return (_frozen(parts[first]), _frozen(parts[second])) if first in parts else None
+
+    return LinearSystem(
+        *(_frozen(parts[name]) for name in "abcd"),
+        _period(sample_time),
+        *(pair("numerator", "denominator") or (None, None)),
+        pair("zeros", "poles"),
+        float(parts["lead"]) if "lead" in parts else None,
+    )
 
 
 def _from_polynomials(

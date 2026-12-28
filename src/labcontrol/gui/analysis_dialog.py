@@ -36,9 +36,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import Variable
 from labcontrol.apps.background import Lookup
-from labcontrol.apps.workbench import Chart, Outcome, SettingsError, element_label, elements
+from labcontrol.apps.workbench import Chart, Outcome, SettingsError, Trace, element_label, elements
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.gui.console_text import fixed_font
 from labcontrol.gui.labels import Hint
@@ -118,8 +119,8 @@ class ChartView(QWidget):
                 connect="finite",
                 antialias=False,
                 pen=pen,
-                symbol="o" if trace.marks else None,
-                symbolSize=9,
+                symbol=("x" if trace.cross else "o") if trace.marks else None,
+                symbolSize=12 if trace.cross else 9,
                 symbolPen=None,
                 symbolBrush=color,
             )
@@ -127,15 +128,15 @@ class ChartView(QWidget):
             self.plot.addItem(item)
             self.items.append(item)
             if not trace.joined:
-                self._add_legend(trace.name, color, trace.marks)
+                self._add_legend(trace.name, color, trace)
         if same:
             self._draw()
         else:
             self.show_all()
 
-    def _add_legend(self, name: str, color: str, marks: bool) -> None:
-        key = QLabel("●" if marks else "")
-        if marks:
+    def _add_legend(self, name: str, color: str, trace: Trace) -> None:
+        key = QLabel(("✕" if trace.cross else "●") if trace.marks else "")
+        if trace.marks:
             key.setStyleSheet(f"color: {color}")
         else:
             key.setPixmap(swatch(color, Qt.PenStyle.SolidLine).pixmap(28, 12))
@@ -214,7 +215,7 @@ class AnalysisDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(1080, 680)
-        self.variables: tuple[Variable, ...] = ()
+        self.variables: tuple[Variable | NamedSystem, ...] = ()
         self._outcome: Outcome | None = None
         # 同一時間只有一件工作；進行中又改變設定時，只留最後一次的要求。
         self._job: Lookup[Outcome] | None = None
@@ -267,10 +268,7 @@ class AnalysisDialog(QDialog):
         above.setContentsMargins(0, 0, 0, 0)
         above.addWidget(self.charts)
         above.addWidget(self.chart, 1)
-        self.table = QTableWidget()
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table = result_table()
         results = QSplitter(Qt.Orientation.Vertical)
         results.addWidget(self.drawing)
         results.addWidget(self.table)
@@ -451,15 +449,7 @@ class AnalysisDialog(QDialog):
         self.chart.show_chart(charts[self.charts.currentIndex()] if charts else None)
 
     def _fill(self, titles: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
-        self.table.setColumnCount(len(titles))
-        self.table.setHorizontalHeaderLabels([visible(t) for t in titles])
-        self.table.setRowCount(len(rows))
-        for i, row in enumerate(rows):
-            for j, text in enumerate(row):
-                item = QTableWidgetItem(visible(text))
-                # 內容太長而顯示不完時，可以看到全文；提示會被當成 HTML。
-                item.setToolTip(f"<span>{html.escape(visible(text))}</span>" if text else "")
-                self.table.setItem(i, j, item)
+        fill_table(self.table, titles, rows)
 
     def _fail(self, error: Exception) -> None:
         """清除先前的結果，否則會被當成目前設定的結果。"""
@@ -498,6 +488,27 @@ class AnalysisDialog(QDialog):
         self._pause.stop()
         self._job = self._next = None
         super().done(result)
+
+
+def result_table() -> QTableWidget:
+    """只能檢視的表格，各欄平均分配寬度。"""
+    table = QTableWidget()
+    table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    table.verticalHeader().hide()
+    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    return table
+
+
+def fill_table(table: QTableWidget, titles: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
+    table.setColumnCount(len(titles))
+    table.setHorizontalHeaderLabels([visible(t) for t in titles])
+    table.setRowCount(len(rows))
+    for i, row in enumerate(rows):
+        for j, text in enumerate(row):
+            item = QTableWidgetItem(visible(text))
+            # 內容太長而顯示不完時，可以看到全文；提示會被當成 HTML。
+            item.setToolTip(f"<span>{html.escape(visible(text))}</span>" if text else "")
+            table.setItem(i, j, item)
 
 
 def options(kind: type[Enum], default: Enum) -> QComboBox:

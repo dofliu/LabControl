@@ -1,4 +1,4 @@
-"""工作區：以名稱存放計算用的變數，供運算、主控台與繪圖共用。"""
+"""工作區：以名稱存放計算用的變數與線性系統，供運算、主控台與繪圖共用。"""
 
 from __future__ import annotations
 
@@ -6,13 +6,18 @@ import unicodedata
 from collections.abc import Container, Iterable, Iterator
 from dataclasses import dataclass, replace
 from keyword import iskeyword
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.signals import EnumSpec, describe_shape
 from labcontrol.core.units import Temperature, UnitError, conversion, is_temperature
+
+if TYPE_CHECKING:  # 它的模組會匯入這裡
+    from labcontrol.analysis.namedsystem import NamedSystem
+
+    Item = Variable | NamedSystem
 
 _MAX_DIMENSIONS = 2  # 時間序列的時間不計
 
@@ -153,7 +158,9 @@ class Variable:
         """換成 ``float64``；整數太大而不能完整表示時拒絕，不悄悄改變數值。"""
         whole = array.dtype.kind in "iu" and array.size > 0
         if whole and max(int(array.max()), -int(array.min())) > 2**53:
-            raise self._error(f"的{what}含有超過 2 的 53 次方的整數", "先減去起點，或改用較大的單位")
+            raise self._error(
+                f"的{what}含有超過 2 的 53 次方的整數", "先減去起點，或改用較大的單位"
+            )
         return _frozen(array, np.float64)
 
     def _check_unit(self) -> None:
@@ -222,14 +229,23 @@ def usable_name(text: str, used: Container[str] = ()) -> str:
 
 
 class Workspace:
-    """依加入順序存放變數。每個修改動作不是全部成功，就是丟出錯誤且工作區不變。"""
+    """依加入順序存放變數與系統，兩者的名稱不可相同。每個修改動作不是全部成功，就是丟出錯誤且工作區不變。"""
 
-    def __init__(self, variables: Iterable[Variable] = ()) -> None:
-        self._variables: dict[str, Variable] = {}
+    def __init__(self, variables: Iterable[Item] = ()) -> None:
+        self._variables: dict[str, Item] = {}
         self.add(*variables)
 
-    def __iter__(self) -> Iterator[Variable]:
+    def __iter__(self) -> Iterator[Item]:
         return iter(tuple(self._variables.values()))
+
+    @property
+    def variables(self) -> tuple[Variable, ...]:
+        """只有變數，不含系統。"""
+        return tuple(v for v in self if isinstance(v, Variable))
+
+    @property
+    def systems(self) -> tuple[NamedSystem, ...]:
+        return tuple(v for v in self if not isinstance(v, Variable))
 
     def __len__(self) -> int:
         return len(self._variables)
@@ -237,7 +253,7 @@ class Workspace:
     def __contains__(self, name: object) -> bool:
         return isinstance(name, str) and unicodedata.normalize("NFKC", name) in self._variables
 
-    def __getitem__(self, name: str) -> Variable:
+    def __getitem__(self, name: str) -> Item:
         if name not in self:
             raise WorkspaceError(
                 f"工作區沒有變數「{name}」",
@@ -245,7 +261,7 @@ class Workspace:
             )
         return self._variables[unicodedata.normalize("NFKC", name)]
 
-    def add(self, *variables: Variable, replace: bool = False) -> None:
+    def add(self, *variables: Item, replace: bool = False) -> None:
         """加入變數。名稱已存在時拒絕；``replace`` 表示取代，並保留原本的順序。"""
         added = {v.name: v for v in variables}
         if len(added) != len(variables):

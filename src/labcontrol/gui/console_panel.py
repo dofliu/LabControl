@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from labcontrol.analysis.console import Console, Ended, Failure, Finished, NamedValue, Output
+from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import Variable
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.gui.console_text import ConsoleInput, ConsoleOutput, fixed_font
@@ -58,7 +59,9 @@ def read_script(path: Path) -> str:
             return file.read()
     except OSError as error:
         reason = error.strerror or str(error)
-        raise ScriptError(f"無法讀取「{path.name}」：{reason}", fix="確認檔案存在且可以讀取") from error
+        raise ScriptError(
+            f"無法讀取「{path.name}」：{reason}", fix="確認檔案存在且可以讀取"
+        ) from error
     except (SyntaxError, UnicodeDecodeError, LookupError) as error:
         raise ScriptError(f"無法辨識「{path.name}」的文字編碼", fix=fix) from error
 
@@ -71,7 +74,7 @@ class ConsolePanel(FilePrompts, QWidget):
 
     fetched = Signal(tuple)
 
-    def __init__(self, selected: Callable[[], list[Variable]]) -> None:
+    def __init__(self, selected: Callable[[], list[Variable | NamedSystem]]) -> None:
         super().__init__()
         self._selected = selected
         self._has_selection = False
@@ -256,9 +259,7 @@ class ConsolePanel(FilePrompts, QWidget):
     # --- 腳本 ---
 
     def choose_script(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "開啟腳本", self._script_folder, _SCRIPT_FILTER
-        )
+        path, _ = QFileDialog.getOpenFileName(self, "開啟腳本", self._script_folder, _SCRIPT_FILTER)
         if path:
             self.open_script(path)
 
@@ -323,7 +324,7 @@ class ConsolePanel(FilePrompts, QWidget):
             return
         events = self._console.take()
         self._show_output([e for e in events if isinstance(e, Output)])
-        received: tuple[Variable, ...] = ()
+        received: tuple[Variable | NamedSystem, ...] = ()
         for event in events:
             if isinstance(event, Finished):
                 self._show_finished(event)

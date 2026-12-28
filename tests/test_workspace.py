@@ -299,7 +299,7 @@ def npy(array, **options):
 
 
 def first(**fields):
-    return lambda d, e: d["variables"][0].update(fields)
+    return lambda d, e: d["items"][0].update(fields)
 
 
 def array(content):
@@ -313,10 +313,10 @@ HUGE = npy([1.0, 2.0]).replace(b"(2,), }" + b" " * 12, b"(2000000000000,), }")
     ("change", "reason"),
     [
         (lambda d, e: d.update(format="其他"), "不是 LabControl 工作區檔"),
-        (lambda d, e: d.update(format_version=99), "只支援到第 1 版"),
+        (lambda d, e: d.update(format_version=99), "只支援到第 2 版"),
         (lambda d, e: d.update(extra=1), "不認識的欄位「extra」"),
-        (lambda d, e: d.update(variables=[5]), "第 1 個變數的格式不正確"),
-        (lambda d, e: d["variables"][1].pop("note"), "第 2 個變數缺少欄位「note」"),
+        (lambda d, e: d.update(items=[5]), "第 1 個變數的格式不正確"),
+        (lambda d, e: d["items"][1].pop("note"), "第 2 個變數缺少欄位「note」"),
         (first(name="b"), "「b」重複"),
         (first(name="1"), "第 1 個變數不正確：「1」不能當成"),
         (first(unit="不存在"), "第 1 個變數不正確：變數「a」：無法辨識單位"),
@@ -356,8 +356,8 @@ def test_enum_file_errors():
     for members in ([[0, "a"], [1, "b"], [1, "c"]], [[0]], [["0", "a"]], [[[], "a"]], [[0, "a"]]):
 
         def change(d, e, members=members):
-            d["variables"] = [d["variables"][0] | {"time": None}]
-            d["variables"][0]["enum"] = {"name": "模式", "members": members}
+            d["items"] = [d["items"][0] | {"time": None}]
+            d["items"][0]["enum"] = {"name": "模式", "members": members}
             e.clear()
             e["0.npy"] = npy([0, 1])
 
