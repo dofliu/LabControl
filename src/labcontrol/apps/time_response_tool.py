@@ -153,8 +153,8 @@ def analyse_system(item: NamedSystem, settings: SystemSettings) -> Outcome:
             rows.append(("響應指標", "—", "", error.reason))
             notes = (*notes, f"沒有響應指標：{error.reason}")  # 表格的欄位放不下
         else:
-            rows += _metric_rows(found, settings.rise, "", system_error=not loop)
-            traces += _levels(found, float(curve.time[0]), float(curve.time[-1]))
+            rows += metric_rows(found, settings.rise, "", system_error=not loop)
+            traces += levels_of(found, float(curve.time[0]), float(curve.time[-1]))
             # 指標不受畫出的時間影響，但超出時不畫記號
             at = found.settling_time
             if at <= curve.time[-1]:
@@ -176,11 +176,11 @@ def name_of(settings: SystemSettings) -> str:
 def _curve(system: LinearSystem, curve: TimeResponse) -> Trace:
     x, y = curve.time, curve.values
     if system.sample_time is not None:  # 取樣之間保持不變
-        x, y = _held(x, y)
+        x, y = held(x, y)
     return Trace("輸出", x, y)
 
 
-def _held(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def held(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.repeat(x, 2)[1:], np.repeat(y, 2)[:-1]
 
 
@@ -220,7 +220,7 @@ def analyse_record(output: Variable, settings: RecordSettings) -> Outcome:
         chart = Chart(tuple(traces), _TIME, label)
         return Outcome((), (chart,), _TITLES, (), problem=str(error))
     begin, end = found.span
-    traces += _levels(found, begin, end)
+    traces += levels_of(found, begin, end)
     if math.isfinite(found.settling_time):
         at = begin + found.settling_time
         height = _height(source, found, at)
@@ -236,7 +236,7 @@ def analyse_record(output: Variable, settings: RecordSettings) -> Outcome:
         _TITLES,
         (
             ("步階的時刻", number(begin), "s", f"分析到 {number(end)} 秒；其他時間由此起算"),
-            *_metric_rows(found, settings.rise, source.unit or "", system_error=False),
+            *metric_rows(found, settings.rise, source.unit or "", system_error=False),
         ),
         found.notes,
     )
@@ -268,7 +268,7 @@ def _record_traces(source: Variable, command: Variable | None) -> list[Trace]:
             same = command.matched(source)
         except LabControlError:  # 單位不同，不能畫在同一個縱軸
             return traces
-        x, y = _held(command.time, np.where(np.isfinite(same.values), same.values, np.nan))
+        x, y = held(command.time, np.where(np.isfinite(same.values), same.values, np.nan))
         traces.append(Trace(command.name, x, y, layer=-1))
     return traces
 
@@ -295,7 +295,7 @@ def _record_variables(source: Variable, found: StepMetrics, note: str) -> tuple[
 # --- 共用的部分 ---
 
 
-def _metric_rows(
+def metric_rows(
     found: StepMetrics, rise: Rise, unit: str, system_error: bool
 ) -> list[tuple[str, ...]]:
     """``system_error`` 表示命令是 1 的系統，輸出不一定和命令是同一個量。"""
@@ -331,7 +331,7 @@ def _metric_rows(
     return rows
 
 
-def _levels(found: StepMetrics, begin: float, end: float) -> list[Trace]:
+def levels_of(found: StepMetrics, begin: float, end: float) -> list[Trace]:
     """最終值與安定的範圍。"""
     x, room = np.array([begin, end]), found.band * (found.final - found.initial)
     return [

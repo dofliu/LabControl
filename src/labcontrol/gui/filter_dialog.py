@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
-from PySide6.QtWidgets import QDialogButtonBox, QFormLayout, QLineEdit, QWidget
+from PySide6.QtWidgets import QFormLayout, QLineEdit, QWidget
 
 from labcontrol.analysis.filters import MAX_ORDER, MAX_TAPS, Band
 from labcontrol.analysis.sampling import SamplingError, sampling_rate
@@ -21,15 +21,13 @@ from labcontrol.apps.filter_tool import (
     program,
 )
 from labcontrol.apps.workbench import Outcome, SettingsError
-from labcontrol.core.errors import LabControlError
-from labcontrol.gui.analysis_dialog import AnalysisDialog, number, options, whole
+from labcontrol.gui.analysis_dialog import number, options, whole
+from labcontrol.gui.placing_dialog import PlacingDialog
 
 _DEFAULT = FilterSettings(Band.LOWPASS, (1.0,))
 
 
-class FilterDialog(AnalysisDialog):
-    """``place`` 把模組加入方塊圖並回傳要顯示的說明，無法加入時丟出錯誤；省略時沒有這個按鈕。"""
-
+class FilterDialog(PlacingDialog):
     element_title = "圖中的元素"
     element_tip = "只決定圖中顯示哪一個元素；全部的元素都會濾波"
 
@@ -40,18 +38,7 @@ class FilterDialog(AnalysisDialog):
         parent: QWidget | None = None,
         place: Callable[[str, dict[str, Any]], str] | None = None,
     ) -> None:
-        self._place = place
-        super().__init__("濾波器設計", every, chosen, parent)
-
-    def _build(self, every: Sequence[Variable]) -> None:
-        super()._build(every)
-        self.place_button = self.buttons.addButton(
-            "加入方塊圖", QDialogButtonBox.ButtonRole.ActionRole
-        )
-        self.place_button.setToolTip("在主視窗的方塊圖加入相同設定的模組，須自行連接")
-        self.place_button.setAutoDefault(False)
-        self.place_button.setVisible(self._place is not None)
-        self.place_button.clicked.connect(self.place_block)
+        super().__init__("濾波器設計", every, chosen, parent, place)
 
     def _build_settings(self, form: QFormLayout) -> None:
         self.band = options(Band, _DEFAULT.band)
@@ -156,27 +143,10 @@ class FilterDialog(AnalysisDialog):
         settings = self.settings()
         return partial(analyse, variable, settings), program(variable, settings)
 
-    # --- 加入方塊圖 ---
-
-    def refresh(self) -> None:
-        self.place_button.setEnabled(False)
-        super().refresh()
-
-    def _show(self, outcome: Outcome) -> None:
-        super()._show(outcome)
-        self.place_button.setEnabled(True)
-
-    def place_block(self) -> None:
-        if self._outcome is None or self._outcome.block is None or self._place is None:
-            return
-        try:
-            text = self._place(*self._outcome.block)
-        except LabControlError as error:
-            self.message.show_text(str(error), problem=True)
-            return
+    def _placed_note(self) -> str:
         if self.run.currentData() is Run.BOTH_WAYS:
-            text += "\n模組只能由前往後濾波，因此有延遲，和這裡的結果不同"
-        self.message.show_text(text)
+            return "模組只能由前往後濾波，因此有延遲，和這裡的結果不同"
+        return ""
 
 
 def _or(value: float | None, default: float) -> float:

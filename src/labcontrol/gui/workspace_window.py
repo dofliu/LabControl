@@ -286,6 +286,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.draw_root_locus,
             "增益改變時閉迴路極點的移動、穩定的增益範圍，並由極點的位置選擇增益",
         )
+        self.tuning_action = action(
+            "PID 整定…",
+            "PID 整定",
+            "Ctrl+Shift+P",
+            self.tune_controller,
+            "由受控體求 PID 的增益，指定速度與相位裕度，並可加入方塊圖",
+        )
         self.discretize_action = action(
             "離散化…",
             "離散化",
@@ -347,6 +354,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.frequency_action,
             self.response_action,
             self.locus_action,
+            self.tuning_action,
             self.discretize_action,
             self.convert_action,
             self.place_action,
@@ -801,6 +809,12 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         from labcontrol.gui.root_locus_dialog import RootLocusDialog  # 會載入 scipy.optimize
 
         return self._analyse_system("無法計算根軌跡", RootLocusDialog)
+
+    def tune_controller(self) -> bool:
+        """開啟 PID 整定，由選取的系統開始；回傳是否加入了結果。"""
+        from labcontrol.gui.tuning_dialog import TuningDialog  # 會載入 scipy.optimize
+
+        return self._analyse_system("無法整定 PID", partial(TuningDialog, place=self._place))
 
     def discretize_system(self) -> bool:
         """開啟離散化，由選取的系統開始；回傳是否加入了結果。"""

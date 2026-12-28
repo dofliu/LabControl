@@ -87,8 +87,8 @@ def _loop(
     try:
         found, closed = margins(system), feedback(system)
     except LinearSystemError as error:  # 仍可查看開迴路的頻率響應
-        return Outcome((), _bode(response, settings), titles, (), problem=str(error))
-    charts = _bode(response, settings, found)
+        return Outcome((), bode(response, settings), titles, (), problem=str(error))
+    charts = bode(response, settings, found)
     notes = list(found.notes)
     curve = None
     try:
@@ -184,7 +184,7 @@ def _whole(
     more, notes, mark = _bandwidth_rows(system, settings)
     return Outcome(
         _variables(base_name(item, settings.place), response, settings),
-        _bode(response, settings, extra=mark),
+        bode(response, settings, extra=mark),
         _titles(settings),
         tuple(rows + more),
         tuple(notes),
@@ -224,7 +224,7 @@ def _bandwidth_rows(
 # --- 圖 ---
 
 
-def _bode(
+def bode(
     response: FrequencyResponse,
     settings: FrequencySettings,
     found: Margins | None = None,

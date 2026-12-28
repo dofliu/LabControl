@@ -33,6 +33,7 @@ from labcontrol.analysis.systems import (
 )
 from labcontrol.analysis.timeresponse import (
     StepMetrics,
+    TimeResponse,
     TimeResponseError,
     _command,
     _number,
@@ -100,6 +101,9 @@ class Tuning:
     不能計算時是 None。
     ``first_output`` 是命令改變 1 時，控制器輸出一開始改變多少，用來檢查致動器是否會飽和。
 
+    ``output`` 與 ``effort`` 是命令在時刻 0 改變 1 時，受控體的輸出與控制器的輸出；連續執行且有延遲時
+    也以準確的延遲計算，只有延遲相對極短時使用近似。離散時只有取樣時刻的值。
+
     ``controller``、``open_loop`` 與 ``closed_loop`` 是線性系統；指定取樣週期時都是離散的。
     """
 
@@ -115,6 +119,8 @@ class Tuning:
     step: StepMetrics | None
     bandwidth: Bandwidth | None
     first_output: float
+    output: TimeResponse
+    effort: TimeResponse
     controller: LinearSystem
     open_loop: LinearSystem
     closed_loop: LinearSystem
@@ -338,7 +344,7 @@ class _Design:
         if filter_time == 0 and self.period is None and kind.value.endswith("D"):
             raise LinearSystemError(
                 "濾波時間是 0，連續執行時無法計算微分",
-                fix="填入大於 0 的時間，或以 sample_time 指定離散執行",
+                fix="填入大於 0 的時間，或指定取樣週期，改為離散執行",
             )
 
     def frequency(self, name: str, value: Any) -> float:
@@ -487,7 +493,7 @@ class _Design:
             raise LinearSystemError(
                 f"交越頻率 {w:.6g} rad/s 的增益使閉迴路不穩定（{_unstable(unstable[0])}），"
                 "這個頻率的相位裕度沒有意義",
-                fix="改變交越頻率或控制器的種類，並以 root_locus 與 margins 查看受控體",
+                fix="改變交越頻率或控制器的種類，並以根軌跡與頻域分析查看受控體",
             )
         raise self.unreachable(w, ranges[self.sign])
 
@@ -563,19 +569,19 @@ class _Design:
                     if only_gain
                     else f"由 {at:.4g} rad/s 逐次降低交越頻率，"
                     f"仍不能使閉迴路穩定且靈敏度的最大值在 {limit:.3g} 以下",
-                    fix="以 crossover 或 bandwidth 指定頻率，或改變控制器的種類與相位裕度",
+                    fix="指定交越頻率或閉迴路的頻寬，或改變控制器的種類與相位裕度",
                 )
         lowest = float(self.needed(w[:1], self.sign)[0])
         if failed is None and lowest > goal - 1e-3:
             failed = LinearSystemError(
                 f"不能自動選擇交越頻率：相位裕度是 {self.wanted:g} 度時，頻率很低就需要控制器提供 "
                 f"{lowest:.3g} 度的相位，已經超過自動選擇使用的 {goal:g} 度",
-                fix="降低相位裕度、改用含微分的控制器，或以 crossover 或 bandwidth 指定頻率",
+                fix="降低相位裕度、改用含微分的控制器，或指定交越頻率或閉迴路的頻寬",
             )
         raise failed or LinearSystemError(
             "不能由受控體決定交越頻率：它的相位沒有限制速度，例如一階系統可以任意加快；"
             "實際的限制是致動器、雜訊與延遲",
-            fix="以 crossover 或 bandwidth 指定頻率，或加入 delay 與 sample_time",
+            fix="指定交越頻率或閉迴路的頻寬，或填入受控體的延遲或取樣週期",
         )
 
     def with_bandwidth(self, wanted: float) -> _Gains:
@@ -622,7 +628,7 @@ class _Design:
             reason = "有交越頻率（開迴路的倍率須超過 1）"
         raise LinearSystemError(
             f"{self.kind.value} 控制器不能使頻寬是 {wanted:.6g} rad/s 且{reason}{text}",
-            fix="改變頻寬、相位裕度或控制器的種類，或以 crossover 指定交越頻率",
+            fix="改變頻寬、相位裕度或控制器的種類，或改為指定交越頻率",
         )
 
 
@@ -653,11 +659,12 @@ def _summary(design: _Design, g: _Gains, plant: LinearSystem) -> Tuning:
             f"靈敏度的最大值是 {found.sensitivity_peak:.3g}，超過 {_SENSITIVE:g}："
             "受控體和模型稍有不同時，響應可能改變很多；可降低交越頻率或提高相位裕度"
         )
+    curves = _delayed_response(design, controller, closed) if design.delay else None
+    exact = curves is not None
+    output, effort = curves or _response(design, controller, closed)
     step, width = None, None
     try:
-        step = (
-            _delayed_metrics(design, controller, closed) if design.delay else step_metrics(closed)
-        )
+        step = _delayed_metrics(output, closed) if exact else step_metrics(closed)
         width = bandwidth(closed)
     except LinearSystemError as error:
         notes.append(f"沒有計算響應指標：{error.reason}")
@@ -675,6 +682,8 @@ def _summary(design: _Design, g: _Gains, plant: LinearSystem) -> Tuning:
         step=step,
         bandwidth=width,
         first_output=first / (1 + first * through),
+        output=output,
+        effort=effort,
         controller=controller,
         open_loop=loop,
         closed_loop=closed,
@@ -685,10 +694,19 @@ def _summary(design: _Design, g: _Gains, plant: LinearSystem) -> Tuning:
 # --- 延遲與取樣 ---
 
 
-def _delayed_metrics(
+def _response(
     design: _Design, controller: LinearSystem, closed: LinearSystem
-) -> StepMetrics:
-    """連續執行且有延遲時的指標。
+) -> tuple[TimeResponse, TimeResponse]:
+    """命令改變 1 時，受控體與控制器的輸出；延遲使用近似。"""
+    output = step_response(closed)
+    plant = series(design.plant, _pade(design.delay)) if design.delay else design.plant
+    return output, step_response(feedback(controller, plant), output.time)
+
+
+def _delayed_response(
+    design: _Design, controller: LinearSystem, closed: LinearSystem
+) -> tuple[TimeResponse, TimeResponse] | None:
+    """連續執行且有延遲時，命令改變 1 時受控體與控制器的輸出；延遲相對很短時是 None。
 
     近似的延遲在延遲期間有不實的起伏，因此以準確的延遲逐步計算，每一步的輸入以直線變化。
     """
@@ -697,7 +715,7 @@ def _delayed_metrics(
     dt = design.delay / count
     steps = math.ceil(stop / dt)
     if steps > _MOST_STEPS:  # 延遲相對很短，不實的起伏也很短
-        return step_metrics(closed)
+        return None
     plant = design.plant
     (ap, bp, cp), (ac, bc, cc) = _ramped(plant, dt), _ramped(controller, dt)
     dp, dc = float(plant.d[0, 0]), float(controller.d[0, 0])
@@ -712,8 +730,13 @@ def _delayed_metrics(
         output[k + 1] = cp @ xp + dp * arrived
         xc = ac @ xc + bc[0] * (1 - output[k]) + bc[1] * (1 - output[k + 1])
         command[k + 1] = cc @ xc + dc * (1 - output[k + 1])
+    time = np.arange(steps + 1) * dt
+    return TimeResponse(time, output, 0.0, ()), TimeResponse(time, command, 0.0, ())
+
+
+def _delayed_metrics(output: TimeResponse, closed: LinearSystem) -> StepMetrics:
     final = float(closed.steady_gain[0, 0])
-    record = Variable("輸出", output, time=np.arange(steps + 1) * dt)
+    record = Variable("輸出", output.values, time=output.time)
     found = measure_step(record, at=0.0, initial=0.0, final=final)
     return replace(found, steady_error=1 - final, notes=())
 
@@ -741,7 +764,7 @@ def _sampled(
         assert own is not None
         if period is not None and not math.isclose(period, own, rel_tol=1e-9):
             raise LinearSystemError(
-                f"取樣週期 {period:g} 秒和受控體的 {own:g} 秒不同", fix="不填 sample_time"
+                f"取樣週期 {period:g} 秒和受控體的 {own:g} 秒不同", fix="不填取樣週期"
             )
         count = round(delay / own)
         if not math.isclose(count * own, delay, rel_tol=1e-9, abs_tol=1e-12 * own):
