@@ -29,6 +29,7 @@ from test_controller_code import (
     SECTIONS,
     TIMED,
     Harness,
+    pendulum_loop,
     simulate,
 )
 
@@ -1039,6 +1040,37 @@ def test_uno_in_lockstep_matches_the_simulation(burn, name):
             pure.advance()
             remote.advance()
     assert lockstep.steps == 101 and lockstep.retries == len(lost) == 11
+
+
+def test_uno_balances_the_pendulum_in_lockstep(burn):
+    """非線性的倒單擺：Uno 的執行檔由位置與角度估計狀態並計算推力，推力有到達上限。"""
+    model, path = pendulum_loop()
+    lockstep = Lockstep(model, path)
+    assert lockstep.code.memory < UNO_MEMORY / 2
+    uno = burn(lockstep.code)
+    uno.paint()
+    client, _, _ = connected(uno, 1, {})
+    lockstep.controller.device = client
+    plan = compile_model(model)
+    forces, angles = [], []
+    angle = next(n.id for n in model.nodes if n.name == "角度")
+    with Simulation(plan, "0.005") as pure, Simulation(lockstep.plan, "0.005") as remote:
+        pure.start()
+        remote.start()
+        for _ in range(800):
+            expected = {s.ref: v for s, v in zip(plan.signals, pure.signals, strict=True)}
+            for signal, value in zip(lockstep.plan.signals, remote.signals, strict=True):
+                assert value == pytest.approx(expected[signal.ref], abs=5e-4), signal.ref
+                if signal.ref.block_id == angle:
+                    angles.append(float(value))
+                elif signal.ref.block_id.startswith(path):
+                    forces.append(float(value))
+            pure.advance()
+            remote.advance()
+    assert max(map(abs, forces)) == 6
+    assert angles[0] == 0.12 and abs(angles[-1]) < 0.02
+    assert lockstep.steps == 401 and lockstep.retries == 0
+    assert uno.unused() - (UNO_MEMORY - lockstep.code.memory) >= 64
 
 
 def test_uno_signal_blocks_match_the_simulation(burn):

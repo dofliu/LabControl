@@ -406,6 +406,9 @@ class StateFeedback(_Timed):
         self._limited = limit != "none"
         self._k, self._follow = _narrow(k), _narrow(follow)
         self._matrix = follow
+        self.gains = k, follow  # 以下三項供產生控制器程式使用，不可修改
+        self.limits = self._lower, self._upper
+        self.initial_integral = self._initial
 
     def define_inputs(self) -> tuple[PortSpec, ...]:
         command = _port_shape(self._commands)
@@ -535,6 +538,7 @@ class StateEstimator(_Timed):
         fix = "每個狀態一列、每個量測一行；離散執行且使用這一次的量測時填 M，否則填 L"
         check_matrix(self, "估計的增益", gain, (n, p), fix)
         self._initial = read_vector(self, "initial_state", n, "狀態")
+        self.initial_state = self._initial  # 供產生控制器程式使用，不可修改
         self._discrete = self.params["timing"] == "discrete"
         corrected = self._discrete and self.params["current"]
         with np.errstate(all="ignore"):
@@ -549,6 +553,14 @@ class StateEstimator(_Timed):
         self._corrected = corrected and bool(gain.any())
         self._from_u, self._from_y = _narrow(-gain @ d), _narrow(gain)
         self._direct = self._corrected and bool((gain @ d).any())
+        # 輸入依序是 u 與 y 的線性系統，供產生控制器程式使用，不可修改
+        through = np.hstack((-gain @ d, gain))
+        self.matrices = (
+            matrix,
+            np.hstack((b - enter @ d, enter)),
+            self._see,
+            through if self._corrected else np.zeros_like(through),
+        )
 
     def _check_stable(self, matrix: np.ndarray) -> None:
         """誤差會愈來愈大時拒絕，通常是增益填錯。剛好在界線上時允許。"""

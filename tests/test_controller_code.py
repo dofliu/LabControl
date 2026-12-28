@@ -13,17 +13,24 @@ import numpy as np
 import pytest
 import scipy.signal
 
+from test_control_design import PLANT, REGISTRY, WEIGHTS, pendulum_model
+
 from labcontrol import cli
+from labcontrol.analysis.discretization import discretize
+from labcontrol.analysis.estimation import kalman, sampled_noise
 from labcontrol.analysis.filters import Band, Family, design_fir, design_iir
+from labcontrol.analysis.statefeedback import lqr
 from labcontrol.apps import controller_code
 from labcontrol.apps.controller_code import (
     _EMITTERS,
     FILTER_TOLERANCE,
     MAX_MEMORY,
     ControllerCodeError,
+    _linear_error,
     _single_precision_error,
     generate_controller,
 )
+from labcontrol.blocks.control import add_estimator, add_state_feedback
 from labcontrol.blocks.library import BUILTIN_BLOCKS, load_library
 from labcontrol.blocks.math_ops import _FUNCTIONS
 from labcontrol.blocks.signal_processing import add_filter
@@ -52,6 +59,8 @@ SATURATION, DEAD_ZONE, HYSTERESIS = (
 FILTER, SECTIONS, FIR, AVERAGE = (
     f"labcontrol.signal.{name}" for name in ("filter", "sections", "fir", "moving_average")
 )
+SPACE = "labcontrol.discrete.state_space"
+FEEDBACK, ESTIMATOR = (f"labcontrol.control.state_{name}" for name in ("feedback", "estimator"))
 PERIOD = 0.1
 
 compiler = shutil.which("g++") or shutil.which("clang++")
@@ -227,6 +236,13 @@ TIMED = {"period": PERIOD}
 # 第二個區段的 b0 是 0；由 0 開始時，目前的輸入不影響目前的輸出。
 DELAYED = [[0.3, 0.1, 0, 1, -0.6, 0], [0, 0.5, 0.2, 2, -1, 0.3], [1, 0.4, 0.1, 1, 0.2, -0.3]]
 BAND = {"order": 3, "cutoff": 0.8, "upper": 2.5}
+SAMPLED = {"timing": "discrete", "period": PERIOD}
+# 對角線接近 1 的狀態累加變化量，其餘直接計算；兩種都要有。
+SYSTEM = {"a": [[0.9, 0.2, 0], [-0.1, 0.95, 0.3], [0.1, 0, -0.4]], "initial_state": [1, -2, 0.5]}
+PLANT_2 = {"a": [[1, 0.1], [-0.2, 0.9]], "b": [[0, 0.1], [0.1, 0]], "initial_state": [0.3, -1]}
+SEEN = {"c": [[1, 0], [0.5, 1]], "gain": [[0.5, 0.1], [0.2, 0.4]]}
+TWO = {"gain": [[1, -2, 0.5], [0.3, 0, 1]], "limit": "both", "lower": [-2, -3], "upper": [1.5, 4]}
+INTEGRAL = {**SAMPLED, "command": "integral"}
 PID_BASE = {"timing": "discrete", "period": PERIOD, "kp": 1.3, "ki": 0.7}
 CASES = {
     "加減": one(SUM, {"signs": "-+-"}, ((), V, V)),
@@ -303,6 +319,41 @@ CASES = {
     "移動平均": one(AVERAGE, {**TIMED, "count": 7}, (M,)),
     "移動平均兩筆": one(AVERAGE, {**TIMED, "count": 2}),
     "移動平均一筆": one(AVERAGE, {**TIMED, "count": 1}, (V,)),
+    "狀態空間": one(SPACE, {**TIMED, **SYSTEM, "b": [1, 0, 0.5], "c": [1, 0, 2]}),
+    "狀態空間直接饋通": one(SPACE, {**TIMED, "a": 0.7, "d": 0.4}),
+    "狀態空間多輸入多輸出": one(
+        SPACE,
+        {**TIMED, **SYSTEM, "b": [[1, 0], [0, 2], [0.1, 0]], "c": [[1, 0, 2], [0, 0, 1]]}
+        | {"d": [[0, 0.5], [0, 0]]},
+        ((2,),),
+    ),
+    "狀態估計": one(ESTIMATOR, {**SAMPLED, **PLANT_2, **SEEN}, ((2,), (2,))),
+    "狀態估計直接饋通": one(
+        ESTIMATOR, {**SAMPLED, **PLANT_2, **SEEN, "d": [[0.1, 0], [0, 0.2]]}, ((2,), (2,))
+    ),
+    "狀態估計之前的量測": one(
+        ESTIMATOR,
+        {**SAMPLED, **PLANT_2, **SEEN, "current": False, "d": [[0.1, 0], [0, 0.2]]},
+        ((2,), (2,)),
+    ),
+    "狀態估計一個狀態": one(ESTIMATOR, {**SAMPLED, "a": 0.9}, ((), ())),
+    "狀態回授沒有命令": one(FEEDBACK, {**SAMPLED, "gain": [1, -2, 0.5]}, (V, ())),
+    "狀態回授倍率": one(FEEDBACK, {**SAMPLED, "gain": 1.5, "reference_gain": 0.7}, ((), ())),
+    "狀態回授多輸出": one(
+        FEEDBACK, {**SAMPLED, **TWO, "reference_gain": [[1, 0], [-0.5, 2]]}, (V, (2,))
+    ),
+    "狀態回授積分": one(
+        FEEDBACK, {**INTEGRAL, "gain": [1, -2, 0.5], "initial_integral": 0.3}, (V, (), ())
+    ),
+    **{
+        f"狀態回授積分{name}": one(
+            FEEDBACK,
+            {**INTEGRAL, **TWO, "limit": limit, "integral_gain": [[1, 0], [-0.5, 2]]}
+            | {"initial_integral": [0.2, -0.1]},
+            (V, (2,), (2,)),
+        )
+        for name, limit in (("上下限", "both"), ("上限", "upper"), ("下限", "lower"))
+    },
     "PID 預設輸入": one(PID, PID_BASE, ((), ())),
     "PID 一開始就自動": one(PID, {**PID_BASE, "kd": 0.2, "derivative_on": "measurement"}, ((), ())),
 }
@@ -409,6 +460,13 @@ def random_controller(seed):
                 ),
                 lambda: harness.add(FILTER, {**TIMED, **BAND, "order": 2}, a),
                 lambda: harness.add(AVERAGE, {**TIMED, "count": 4}, a),
+                lambda: harness.add(
+                    SPACE, {**TIMED, **SYSTEM, "b": [1, 0, 0.5], "c": [1, 0, 2]}, a
+                ),
+                lambda: harness.add(ESTIMATOR, {**SAMPLED, "a": 0.9}, a, b),
+                lambda: harness.add(
+                    FEEDBACK, {**INTEGRAL, "gain": 0.4, "limit": "both"}, a, b, pick.choice(numbers)
+                ),
                 lambda: harness.add(SATURATION, None, a),
                 lambda: harness.add(HYSTERESIS, None, a),
                 lambda: harness.add(SWITCH, None, pick.choice(booleans), a, b),
@@ -501,7 +559,7 @@ def test_pi_matches_a_hand_written_difference_equation(tmp_path):
 
 @needs_compiler
 def test_reset_restores_the_initial_state(tmp_path):
-    harness = random_controller(3)
+    harness = random_controller(4)
     model, path = harness.build()
     compiled = Compiled(generate_controller(model, path), tmp_path)
     inputs = np.random.default_rng(0).normal(size=(20, compiled.inputs)).tolist()
@@ -509,6 +567,199 @@ def test_reset_restores_the_initial_state(tmp_path):
     assert compiled.step(inputs[0]) != first[0]
     compiled.reset()
     assert [compiled.step(u) for u in inputs] == first
+
+
+# --- 狀態空間、狀態回授與狀態估計 ---
+
+
+def pendulum_loop(integral=True, current=True):
+    """非線性的倒單擺（一般的模組組成）；控制器只量測位置與角度，由狀態估計與狀態回授組成。"""
+    period = 0.01
+    sampled = discretize(PLANT, period).system
+    noise = sampled_noise(PLANT, 0.01, period, noise_input=PLANT.b)
+    feedback = lqr(sampled, *WEIGHTS, tracked=0, integral_weight=50 if integral else None)
+    observer = kalman(sampled, noise, [1e-6, 2.5e-5], current=current)
+    harness = Harness()
+    harness.inner = inner = Model(REGISTRY)
+    held = {"period": period}
+    target, place, angle = (harness.add(HOLD, held, harness.input(hold=False)) for _ in range(3))
+    estimate = add_estimator(inner, observer, "狀態估計")
+    control = add_state_feedback(inner, feedback, "狀態回授", lower=-6, upper=6)
+    links = [
+        (harness.add(MERGE, {"inputs": 2}, place, angle), (estimate, "y")),
+        ((control, "u"), (estimate, "u")),
+        ((estimate, "x"), (control, "x")),
+        (target, (control, "r")),
+        *([(place, (control, "y"))] if integral else []),
+    ]
+    for source, port in links:
+        inner.connect(source, port)
+    harness.output((control, "u"))
+
+    model = pendulum_model((0.0, 0.0, 0.12, 0.0))
+    names = {node.name: node.id for node in model.nodes}
+    pushed = [c.target for c in model.connections if c.source.block_id == names["推力"]]
+    model.remove(names["推力"])
+    system = model.add_subsystem(inner, "控制器")
+    command = model.add(CONSTANT, "命令", {"value": 0.2})
+    sources = ((command, "y"), (names["位置"], "y"), (names["角度"], "y"))
+    for source, (port, _, _) in zip(sources, harness.ports, strict=True):
+        model.connect(source, (system, port))
+    for port in pushed:
+        model.connect((system, inner.nodes[-1].id), port)
+    return model, system
+
+
+@needs_compiler
+@pytest.mark.parametrize(("integral", "current"), [(True, True), (False, True), (True, False)])
+def test_pendulum_controller_matches_the_engine(tmp_path, integral, current):
+    model, path = pendulum_loop(integral, current)
+    rows = simulate(model, path, 600, step=0.001, every=10)
+    forces = np.array([y[0] for _, y in rows])
+    assert np.abs(forces).max() == 6  # 有到達上限
+    assert abs(rows[-1][0][2]) < 0.02 and rows[-1][0][1] == pytest.approx(0.2, abs=0.05)
+    code = generate_controller(model, path)
+    replay(Compiled(code, tmp_path, "double"), rows, 0, 1e-9)
+    replay(Compiled(code, tmp_path, "float"), rows, 0, 2e-4)
+
+
+def random_system(rng):
+    """極點接近 1（取樣很快）到遠離 1 的隨機系統，各狀態的大小也不同。"""
+    n, m, p = (int(k) for k in rng.integers(1, (6, 3, 3)))
+    slow = 10 ** rng.uniform(-4, 0)
+    a = np.eye(n) + slow * (rng.normal(0, 0.4, (n, n)) - np.eye(n))
+    radius = np.abs(np.linalg.eigvals(a)).max()
+    if radius >= 1:  # 向 0 縮小到穩定
+        a *= (1 - 0.1 * slow) / radius
+    scale = np.diag(10 ** rng.uniform(-2, 2, n))
+    return (
+        scale @ a @ np.linalg.inv(scale),
+        scale @ rng.normal(size=(n, m)),
+        rng.normal(size=(p, n)) @ np.linalg.inv(scale),
+        rng.normal(size=(p, m)) * rng.integers(0, 2),
+    )
+
+
+def split_change(a):
+    near = (np.diag(a) > 0.5) & (np.diag(a) < 2)
+    return a - np.diag(near.astype(float))
+
+
+@needs_compiler
+def test_linear_error_is_within_the_estimate(tmp_path):
+    """單精度和雙精度的差不超過估計值，而估計值也不會離譜地大。"""
+
+    def run(seed):
+        rng = np.random.default_rng(seed)
+        a, b, c, d = random_system(rng)
+        estimate = _linear_error(a, b, c, d, split_change(a))
+        m = b.shape[1]
+        params = {k: v.tolist() for k, v in zip("abcd", (a, b, c, d), strict=True)}
+        harness = one(SPACE, {**TIMED, **params}, ((m,) if m > 1 else (),))
+        if estimate > FILTER_TOLERANCE:
+            assert any("單精度" in reason for _, reason in reasons(harness))
+            return None
+        code = generate_controller(*harness.build())
+        kinds = [Compiled(code, tmp_path / str(seed), real) for real in ("float", "double")]
+        # 各輸入不超過 1 時的最大輸出，由脈衝響應逐步相加，和估計的程式分開計算。
+        largest, x = np.abs(d), b
+        for _ in range(200_000):
+            largest = largest + np.abs(c @ x)
+            x = a @ x
+            if np.abs(x).max() < 1e-12 * np.abs(b).max():
+                break
+        worst = 0.0
+        single = rng.uniform(-1, 1, (20_000, m)).astype("f4")
+        for u in (single, np.sign(single), np.ones_like(single)):
+            low, high = (kind.run(u) for kind in kinds)
+            worst = max(worst, float((np.abs(low - high).max(axis=0) / largest.sum(axis=1)).max()))
+        assert worst <= estimate, (seed, worst, estimate)
+        return estimate / worst
+
+    with ThreadPoolExecutor(4) as pool:
+        ratios = [r for r in pool.map(run, range(60)) if r is not None]
+    assert 40 <= len(ratios) and np.median(ratios) < 300
+
+
+@needs_compiler
+def test_fast_sampling_keeps_its_accuracy_in_single_precision(tmp_path):
+    # 時間常數是取樣週期的 10⁵ 倍。逐項相乘再相加時，很小的變化被捨去而停在錯誤的值。
+    pole = 1 - 1e-5
+    params = {**TIMED, "a": pole, "b": 1 - pole, "initial_state": 0.0}
+    code = generate_controller(*one(SPACE, params).build())
+    y = Compiled(code, tmp_path, "float").run(np.ones(1_000_000))[:, 0]
+    np.testing.assert_allclose(y, 1 - pole ** np.arange(len(y)), 0, 5e-7)
+    direct = np.float32(0)
+    for _ in range(1_000_000):
+        direct = np.float32(pole) * direct + np.float32(1 - pole)
+    assert abs(direct - y[-1]) > 1e-3
+
+
+@needs_compiler
+def test_integral_does_not_lose_small_increments(tmp_path):
+    # 每步的增量是累積值的 10⁻⁹，單精度直接相加時完全沒有作用。
+    params = {**INTEGRAL, "gain": 0.0, "initial_integral": 100.0}
+    code = generate_controller(*one(FEEDBACK, params, ((), (), ())).build())
+    y = Compiled(code, tmp_path, "float").run(np.tile([0, 1e-6, 0], (1_000_000, 1)))[:, 0]
+    assert np.float32(100) + np.float32(1e-7) == 100
+    np.testing.assert_allclose(y, 100 + 1e-7 * np.arange(len(y)), 0, 1e-5)
+
+
+def test_estimate_covers_systems_that_do_not_decay():
+    def estimate(a, b):
+        a = np.array(a)
+        n = len(a)
+        return _linear_error(a, np.array(b), np.eye(n), np.zeros((n, 1)), split_change(a))
+
+    assert estimate([[1.0]], [[0.1]]) < 1e-6  # 積分
+    assert estimate([[1, 1e-3], [0, 1]], [[0], [1e-3]]) < 1e-5
+    assert estimate([[1.2, 0.1], [0, 1.1]], [[0], [1]]) < 1e-4  # 發散
+
+
+@needs_compiler
+def test_estimate_covers_a_growing_system(tmp_path):
+    a, b = np.array([[1.02, 0.05], [0, 1.01]]), np.array([[0.0], [1.0]])
+    c, d = np.array([[1.0, 0.0]]), np.zeros((1, 1))
+    estimate = _linear_error(a, b, c, d, split_change(a))
+    params = {"a": a.tolist(), "b": [0, 1], "c": [1, 0]}
+    code = generate_controller(*one(SPACE, {**TIMED, **params}).build())
+    low, high = (Compiled(code, tmp_path, r).run(np.ones(1000)) for r in ("float", "double"))
+    # 固定的正輸入使各項都不互相抵消，因此輸出就是當時可能的最大值。
+    actual = (np.abs(low - high)[2:] / high[2:]).max()
+    assert high[-1] > 1e8 and actual <= estimate < 1e-4
+
+
+def test_input_without_effect_does_not_reject_the_system():
+    # 兩個互不影響的部分，換成混合的狀態後，另一個輸入的作用只剩捨入誤差，不可當成很小的輸出。
+    turn = np.array([[0.6, -0.8], [0.8, 0.6]])
+    a = turn @ np.diag([0.9, 0.7]) @ turn.T
+    b, c = turn * 0.1, turn.T
+    assert 0 < np.abs((c @ a @ a @ b)[0, 1]) < 1e-15
+    params = {k: v.tolist() for k, v in zip("abc", (a, b, c), strict=True)}
+    generate_controller(*one(SPACE, {**TIMED, **params}, ((2,),)).build())
+
+
+def test_linear_system_with_too_little_precision_is_explained():
+    # 轉折頻率很低的二階系統以標準型表示時，係數是接近的大數。
+    params = {"a": [[1.999, 1], [-0.999001, 0]], "b": [1e-6, 0], "c": [1, 0]}
+    ((block, reason),) = reasons(one(SPACE, {**TIMED, **params}))
+    assert block == "控制器 › 模組3" and "單精度" in reason and "超過 0.001 倍" in reason
+    # 相同的系統以位置與速度表示時可以使用
+    params = {"a": [[1, 1e-3], [-1e-3, 0.998]], "b": [0, 1e-3], "c": [1, 0]}
+    generate_controller(*one(SPACE, {**TIMED, **params}).build())
+
+
+def test_memory_of_the_state_blocks():
+    def memory(type_id, params, shapes, held):
+        return generate_controller(*one(type_id, params, shapes).build()).memory - 4 * held
+
+    accumulate = 4  # 輔助函數的 sum
+    # 3 個狀態、初值與新的值，2 個補償；輸出 1 個。係數不占用記憶體。
+    system = {**TIMED, **SYSTEM, "b": [1, 0, 0.5], "c": [1, 0, 2]}
+    assert memory(SPACE, system, ((),), 1) == 4 * (3 + 3 + 3 + 2 + 1) + accumulate
+    # 限制之前與之後的輸出；積分、初值不占用（各元素相同），補償與誤差各 2 個。
+    feedback = {**INTEGRAL, **TWO, "integral_gain": [[1, 0], [-0.5, 2]]}
+    assert memory(FEEDBACK, feedback, (V, (2,), (2,)), 7) == 4 * (2 + 2 + 2 + 2 + 2) + accumulate
 
 
 # --- 濾波器 ---

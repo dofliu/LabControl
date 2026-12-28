@@ -122,6 +122,7 @@ class StateSpaceBlock(LinearBlock):
     def prepare(self) -> None:
         a, b, c, d = read_matrices(self)
         self._initial = read_vector(self, "initial_state", len(a), "狀態")
+        self.initial_state = self._initial  # 供產生控制器程式使用，不可修改
         self._set_matrices(a, b, c, d)
 
 

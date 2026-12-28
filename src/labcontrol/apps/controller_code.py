@@ -17,6 +17,8 @@ from math import inf, isfinite, prod
 
 import numpy as np
 
+from labcontrol.blocks.control import StateEstimator, StateFeedback
+from labcontrol.blocks.discrete import DiscreteStateSpace
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.files import replace_file
@@ -36,7 +38,10 @@ MAX_MEMORY = 100_000
 """任何控制板的上限（位元組）。ESP32 的靜態變數最多約 160 KB，其中一部分由韌體與系統使用。"""
 
 FILTER_TOLERANCE = 1e-3
-"""濾波器以單精度計算時可以接受的誤差，相對於最大的輸出；約是 10 位元類比讀值的一個刻度。"""
+"""濾波器與線性系統以單精度計算時可以接受的誤差，相對於最大的輸出；約是 10 位元類比讀值的一個刻度。"""
+
+HORIZON = 100_000
+"""估計線性系統的誤差時最多考慮的步數。不會衰減的系統（例如積分）的誤差隨時間增加，只估計到這裡。"""
 
 
 class ControllerCodeError(LabControlError):
@@ -536,6 +541,15 @@ _HELPERS = {
         "  return (r != 0 && (r < 0) != (b < 0)) ? r + b : r;\n"
         "}"
     ),
+    # 累加很多很小的變化量時，把捨去的部分留到下一次，否則單精度會漏掉它們。
+    "accumulate": (
+        "static void accumulate(Real &x, Real &rest, Real change) {\n"
+        "  change += rest;\n"
+        "  const Real sum = x + change;\n"
+        "  rest = change - (sum - x);\n"
+        "  x = sum;\n"
+        "}"
+    ),
     # 一個二階區段。x 的前兩個值是區段的輸入，之後兩個是輸出，各是（和前一筆的差，目前的值）；
     # du 與 u 是輸入在前一筆的這兩個值，結束時換成輸出的，供下一個區段使用。
     "section": (
@@ -688,6 +702,157 @@ def _transfer_function(e: _Emitter) -> None:
         rows = ", ".join(_combine([*a[i], b[i, 0]], [*x, u]) for i in range(order))
         e.update(f"const Real {new}[{order}] = {{{rows}}};")
         e.update_each(order, lambda i: f"{state}[{i}] = {new}[{i}];")
+
+
+def _linear_error(
+    a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray, change: np.ndarray
+) -> float:
+    """``_linear_system`` 以單精度計算時的誤差上限，相對於輸入在任意範圍內變動時可能的最大輸出。
+
+    脈衝響應的絕對值總和是輸入不超過 1 時狀態與輸出的最大值。每次計算的捨入誤差不超過各項絕對值的和
+    乘上運算次數，再乘上它到輸出的影響的總和；忽略捨入誤差的二次項。每個輸入分別計算，取最大的比例。
+    """
+    # 發散的系統改為比較除以 grow^k 之後的誤差與輸出；兩者以相同的速度增加。
+    grow = max(1.0, float(np.abs(np.linalg.eigvals(a)).max()))
+    a, b, change = a / grow, b / grow, change / grow
+    size = 256
+    # 發散到超出單精度的範圍（約 e^88）之後不必考慮。
+    steps = HORIZON if grow == 1 else min(HORIZON, 88 / np.log(grow))
+    state, seen = [b], [c]  # A^k B 與 C A^k
+    with np.errstate(all="ignore"):
+        for _ in range(size - 1):
+            state.append(a @ state[-1])
+            seen.append(seen[-1] @ a)
+        ahead = np.linalg.matrix_power(a, size)
+        x, y = np.array(state), np.array(seen)
+        totals = [np.zeros_like(b), np.zeros_like(c), np.zeros_like(d)]
+        for _ in range(int(np.ceil(steps / size))):
+            added = [np.abs(v).sum(axis=0) for v in (x, y, c @ x)]
+            totals = [total + v for total, v in zip(totals, added, strict=True)]
+            if all(np.all(v <= 1e-9 * total) for v, total in zip(added, totals, strict=True)):
+                break
+            x, y = ahead @ x, y @ ahead
+        peak, spread, largest = totals
+        largest = largest + np.abs(d)
+        # 每一項有係數、狀態與乘法的捨入，加上各次加法，以及累加時的 3 次。
+        count = np.count_nonzero(np.hstack((change, b)), axis=1)[:, None] + 5
+        noise = spread @ (count * (np.abs(change) @ peak + np.abs(b)))
+        terms = np.abs(c) @ peak + np.abs(d)
+        noise += (np.count_nonzero(np.hstack((c, d)), axis=1)[:, None] + 2) * terms
+        acts = largest > 1e-12 * terms  # 其餘是輸入對輸出沒有作用，只剩雙精度的捨入
+        return 2.0**-24 * float(np.max(noise[acts] / largest[acts], initial=0.0))
+
+
+def _linear_system(
+    e: _Emitter, matrices: tuple[np.ndarray, ...], initial: np.ndarray, inputs: Sequence[str]
+) -> None:
+    """x[k+1] = A x + B u，y = C x + D u。
+
+    取樣很快時 A 接近單位矩陣，逐項相乘再相加會漏掉很小的變化；對角線接近 1 的狀態改為累加變化量
+    (A - I) x + B u，並補償捨去的部分。係數直接寫在算式中，不占用記憶體。
+    """
+    a, b, c, d = matrices
+    order = len(a)
+    gradual = (a.diagonal() > 0.5) & (a.diagonal() < 2)
+    change = a - np.diag(gradual.astype(float))
+    error = _linear_error(a, b, c, d, change)
+    if not error <= FILTER_TOLERANCE:
+        raise LabControlError(
+            f"控制板以單精度計算時，誤差可能達到輸出的 {error:.2g} 倍，超過 {FILTER_TOLERANCE:g} 倍："
+            "計算時有接近的大數相減，通常是取樣週期相對於系統的反應太短，或階數太高",
+            fix="加長取樣週期、把高階的系統拆成數個低階的串接，或把這個模組移到子系統外；"
+            "低通等濾波改用濾波器模組",
+        )
+    x = e.state("x", order, e.constant(initial, tag="start"))
+    names = [*(f"{x}[{i}]" for i in range(order)), *inputs]
+    items = [_combine(row, names) for row in np.hstack((c, d))]
+    if len(items) == 1:
+        e.set(lambda i: items[0])
+    else:
+        e.fill(items)
+    new = e.local("n")
+    rows = ", ".join(_combine(row, names) for row in np.hstack((change, b)))
+    # 先算完全部的新值，才能覆寫目前的狀態。
+    e.update(f"const Real {new}[{order}] = {{{rows}}};")
+    if gradual.any():
+        rest = e.state("rest", int(gradual.sum()), lambda i: "Real(0)")
+    for i in range(order):
+        if gradual[i]:
+            place = int(gradual[:i].sum())
+            e.update(f"{e.helper('accumulate')}({x}[{i}], {rest}[{place}], {new}[{i}]);")
+        else:
+            e.update(f"{x}[{i}] = {new}[{i}];")
+
+
+def _elements(e: _Emitter, port: int) -> list[str]:
+    """一個輸入（純量或向量）的全部元素。"""
+    return [e.u[port](str(i)) for i in range(prod(e.shapes[port]))]
+
+
+def _state_space(e: _Emitter) -> None:
+    block: DiscreteStateSpace = e.block  # type: ignore[assignment]
+    _linear_system(e, block.matrices, block.initial_state, _elements(e, 0))
+
+
+def _state_estimator(e: _Emitter) -> None:
+    block: StateEstimator = e.block  # type: ignore[assignment]
+    inputs = [*_elements(e, 0), *_elements(e, 1)]
+    _linear_system(e, block.matrices, block.initial_state, inputs)
+
+
+def _state_feedback(e: _Emitter) -> None:
+    """和 ``blocks/control.py`` 的離散執行相同；誤差的積分補償捨去的部分。"""
+    block: StateFeedback = e.block  # type: ignore[assignment]
+    (gain, follow), (lower, upper) = block.gains, block.limits
+    outputs, commands = follow.shape
+    integral = e.params["command"] == "integral"
+    if integral:
+        x = e.state("x", commands, e.constant(block.initial_integral, tag="start"))
+        rest = e.state("rest", commands, lambda i: "Real(0)")
+        command = [f"{x}[{j}]" for j in range(commands)]
+    else:
+        command = [e.u[1]("0" if e.shapes[1] == () else str(j)) for j in range(commands)]
+    names = [*_elements(e, 0), *command]
+    raw = [f"{e.local('raw')}[{i}]" for i in range(outputs)]
+    rows = ", ".join(_combine(row, names) for row in np.hstack((-gain, follow)))
+    e.compute(f"const Real {e.local('raw')}[{outputs}] = {{{rows}}};")
+
+    def clip(i: int) -> str:
+        text = raw[i]
+        if isfinite(lower[i]):
+            text = f"{raw[i]} < {_real(lower[i])} ? {_real(lower[i])} : {text}"
+        if isfinite(upper[i]):
+            text = f"{raw[i]} > {_real(upper[i])} ? {_real(upper[i])} : {text}"
+        return text
+
+    if outputs == 1:
+        e.set(lambda i: clip(0))
+    else:
+        e.fill([clip(i) for i in range(outputs)])
+    if not integral:
+        return
+    for j in range(commands):
+        error = f"{e.local('error')}_{j}"
+        r, y = (e.u[port]("0" if e.shapes[port] == () else str(j)) for port in (1, 2))
+        e.update(f"const Real {error} = {r} - {y};")
+        # 誤差是正或負時，會把哪些已到上下限的輸出推得更遠。
+        stops: dict[str, list[str]] = {">": [], "<": []}
+        for i in range(outputs):
+            if not follow[i, j]:
+                continue
+            up, down = (">", "<") if follow[i, j] > 0 else ("<", ">")
+            if isfinite(upper[i]):
+                stops[up].append(f"{raw[i]} >= {_real(upper[i])}")
+            if isfinite(lower[i]):
+                stops[down].append(f"{raw[i]} <= {_real(lower[i])}")
+        frozen = " || ".join(
+            f"({error} {sign} 0 && ({' || '.join(tests)}))"
+            for sign, tests in stops.items()
+            if tests
+        )
+        change = f"{_real(e.params['period'])} * {error}"
+        add = f"{e.helper('accumulate')}({x}[{j}], {rest}[{j}], {change});"
+        e.update(f"if (!({frozen})) {add}" if frozen else add)
 
 
 def _saturation(e: _Emitter) -> None:
@@ -1013,10 +1178,13 @@ _EMITTERS: Mapping[str, Callable[[_Emitter], None]] = {
     "labcontrol.discrete.unit_delay": _unit_delay,
     "labcontrol.discrete.zero_order_hold": _hold,
     "labcontrol.discrete.transfer_function": _transfer_function,
+    "labcontrol.discrete.state_space": _state_space,
     "labcontrol.nonlinear.saturation": _saturation,
     "labcontrol.nonlinear.dead_zone": _dead_zone,
     "labcontrol.nonlinear.hysteresis": _hysteresis,
     "labcontrol.control.pid": _pid,
+    "labcontrol.control.state_feedback": _state_feedback,
+    "labcontrol.control.state_estimator": _state_estimator,
     "labcontrol.signal.filter": _cascade,
     "labcontrol.signal.sections": _cascade,
     "labcontrol.signal.fir": _fir,
