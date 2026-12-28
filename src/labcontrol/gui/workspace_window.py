@@ -41,6 +41,7 @@ from labcontrol.core.files import fingerprint
 from labcontrol.core.units import Temperature
 from labcontrol.engine.recording import Result
 from labcontrol.gui.analysis_dialog import AnalysisDialog
+from labcontrol.gui.compose_dialog import ComposeDialog
 from labcontrol.gui.console_panel import ConsolePanel
 from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.entry_dialog import EntryDialog
@@ -255,6 +256,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             "由主視窗的方塊圖尋找平衡點，並求得附近的線性系統",
         )
         self.linearize_action.setEnabled(self._model is not None)
+        self.compose_action = action(
+            "組合系統…",
+            "組合系統",
+            "Ctrl+Shift+C",
+            self.compose_systems,
+            "把系統串聯、並聯或接成回授，乘上倍率，並可移除相消的部分",
+        )
         self.frequency_action = action(
             "頻域分析…",
             "頻域分析",
@@ -305,6 +313,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._designs = [
             self.system_action,
             self.linearize_action,
+            self.compose_action,
             self.frequency_action,
             self.response_action,
         ]
@@ -716,6 +725,14 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             order=lambda variable: (
                 variable.name.endswith(ERROR_SUFFIX) or looks_like_command(variable)
             ),
+        )
+
+    def compose_systems(self) -> bool:
+        """開啟組合系統，列出選取的系統；回傳是否加入了結果。"""
+        together = [item for item in self.selected() if isinstance(item, NamedSystem)]
+        name = usable_name("S", self.workspace)
+        return self._analyse_system(
+            "無法組合系統", partial(ComposeDialog, together=together, name=name)
         )
 
     def analyse_frequency(self) -> bool:
