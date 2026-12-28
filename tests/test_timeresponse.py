@@ -246,7 +246,7 @@ def test_random_systems_match_python_control():
         found = step_metrics(system)
         length = 1.3 * max(found.settling_time, np.nan_to_num(found.peak_time), 1e-3)
         t = np.linspace(0, length, 8001)
-        y = control.step_response(given, t).outputs.ravel() / found.final
+        y = np.array(control.step_response(given, t).outputs).ravel() / found.final
         assert np.allclose(step_response(system, t).values / found.final, y, atol=1e-7)
         outside = np.flatnonzero(abs(y - 1) > 0.02)
         settling = t[outside[-1]] if len(outside) else 0

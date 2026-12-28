@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -755,6 +755,17 @@
 - **沒有穩定值時拒絕**，包含和零點相消而由輸出看不到的極點，和頻寬的處理一致。
 - **時間序列**使用相同的定義，但兩筆之間以直線連接。只看最後一段的變化不能確定已經穩定，因此以最後三段平均的比值估計之後還會改變多少，超過安定範圍的一半時拒絕；起伏超過安定的範圍時也拒絕。
 - 離散系統的脈衝不除以取樣週期，和 python-control 不同；這樣脈衝響應的累加就是步階響應。
+
+### 根軌跡（已實作）
+
+程式在 `analysis/rootlocus.py`。
+
+- **特殊的點不由曲線內插。** 和虛軸（單位圓）的交點直接使用頻域分析的相位交越，因此和增益裕度一致，並包含頻率 0、無限大與取樣頻率一半的界線。計算前先把倍率調整成接近 1，結果不受增益的單位影響。
+- **分離點**是 Σ 1/(s - 零點) - Σ 1/(s - 極點) = 0 的位置，以部分分式的箭頭形矩陣求廣義特徵值，不展開多項式，再以牛頓法修正。重複的極點先合併成一項；三個以上的極點同時相遇時，捨入誤差會使重根分開，因此以高一階的微分修正後，確認各階微分都是 0 才合併。
+- **穩定的增益範圍**由交點分段，每段只需要檢查一個增益；選擇離界線最遠的一個，不受捨入誤差影響。
+- **極點**先求矩陣的特徵值，再由開迴路的零點與極點以 Aberth 法修正。特徵值的誤差和整個矩陣的大小成正比，增益很大或 B、C 很大時，較小的極點只剩約 4 位有效數字，修正後約 8 位以上。
+- **曲線的增益**逐次加密，到相鄰兩點的移動量和附近零點、極點的距離相比夠小為止，最多約 5000 點。相鄰兩點以指派問題配對，距離在球面上計算，因此可以經過無限遠。
+- 使用者指定增益時，內部仍以加密後的增益追蹤，再取出指定的部分，軌跡的順序不受間隔影響。
 
 ### 模型的線性化與平衡點（已實作）
 
