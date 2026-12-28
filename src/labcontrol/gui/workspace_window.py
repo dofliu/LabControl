@@ -240,6 +240,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.create_system,
             "輸入轉移函數、零點與極點或狀態空間，檢查極點、穩定性與穩態增益",
         )
+        self.frequency_action = action(
+            "頻域分析…",
+            "頻域分析",
+            "Ctrl+Shift+F",
+            self.analyse_frequency,
+            "波德圖、奈奎斯特圖、增益裕度與相位裕度，或頻寬與共振",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -273,7 +280,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.positioning_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
-        self.menuBar().addMenu("控制").addAction(self.system_action)
+        self._designs = [self.system_action, self.frequency_action]
+        self.menuBar().addMenu("控制").addActions(self._designs)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
         bar.setMovable(False)
@@ -297,7 +305,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.insertToolBarBreak(control)
         control.setMovable(False)
         control.toggleViewAction().setEnabled(False)
-        control.addAction(self.system_action)
+        control.addActions(self._designs)
         bar = self.addToolBar("緊急停止")
         bar.setMovable(False)
         bar.toggleViewAction().setEnabled(False)
@@ -662,6 +670,25 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
                 variable.name.endswith(ERROR_SUFFIX) or looks_like_command(variable)
             ),
         )
+
+    def analyse_frequency(self) -> bool:
+        """開啟頻域分析，由選取的系統開始；回傳是否加入了結果。"""
+        from labcontrol.gui.frequency_dialog import FrequencyDialog  # 會載入 scipy.optimize
+
+        return self._analyse_system("無法分析頻域", FrequencyDialog)
+
+    def _analyse_system(self, failed: str, build: Callable[..., AnalysisDialog]) -> bool:
+        """由第一個選取的系統開始；沒有系統時說明如何建立。"""
+        every = self.workspace.systems
+        if not every:
+            error = WorkspaceError(
+                "工作區沒有線性系統",
+                fix="先按「建立系統」輸入轉移函數，或由主控台取回系統",
+            )
+            self._show_error(failed, error)
+            return False
+        chosen = [item for item in self.selected() if isinstance(item, NamedSystem)] or every
+        return self._add_from(build(every, chosen[0], self))
 
     def _analyse(
         self,

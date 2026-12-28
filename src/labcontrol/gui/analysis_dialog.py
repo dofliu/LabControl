@@ -44,6 +44,7 @@ from labcontrol.core.errors import LabControlError, visible
 from labcontrol.gui.console_text import fixed_font
 from labcontrol.gui.labels import Hint
 from labcontrol.gui.plotting import outline, plain_plot, plot_colors, swatch
+from labcontrol.gui.variable_plot import thinned
 
 _POLL_MS = 30
 _PAUSE_MS = 600  # 停止輸入多行的文字這麼久之後才計算
@@ -63,8 +64,7 @@ class ChartView(QWidget):
         self._colors, ink, background = plot_colors(self)
         self.logarithmic = QCheckBox("縱軸使用對數")
         self.logarithmic.toggled.connect(self._change_scale)
-        self.whole_button = QPushButton("顯示全部")
-        self.whole_button.setToolTip("回到包含全部資料的範圍；以滑鼠拖曳移動，以滾輪縮放")
+        self.whole_button = QPushButton()
         self.whole_button.setAutoDefault(False)
         self.whole_button.clicked.connect(self.show_all)
         self.legend = QHBoxLayout()
@@ -80,6 +80,13 @@ class ChartView(QWidget):
         layout = QVBoxLayout(self)
         layout.addLayout(bar)
         layout.addWidget(self.plot, 1)
+        self._describe_button()
+
+    def _describe_button(self) -> None:
+        focused = self._chart is not None and self._chart.focus is not None
+        self.whole_button.setText("回到原本的範圍" if focused else "顯示全部")
+        where = "一開始的範圍" if focused else "包含全部資料的範圍"
+        self.whole_button.setToolTip(f"回到{where}；以滑鼠拖曳移動，以滾輪縮放")
 
     def show_chart(self, chart: Chart | None) -> None:
         """None 表示清空。橫軸的範圍或意義改變時，回到包含全部資料的範圍。"""
@@ -87,12 +94,12 @@ class ChartView(QWidget):
             chart is not None and self._chart is not None and _frame(chart) == _frame(self._chart)
         )
         before = None if self._chart is None else self._chart.logarithmic
-        self._chart = None  # 改變縱軸時不要畫出先前的資料
+        self._chart = None  # 曲線全部換好之前，範圍改變時不可重畫
         logarithmic = None if chart is None else chart.logarithmic
         self.logarithmic.setEnabled(logarithmic is not None)
         if logarithmic is None or before is not logarithmic:
             self.logarithmic.setChecked(bool(logarithmic))
-        self._chart = chart
+        self._view.setAspectLocked(chart is not None and chart.focus is not None)
         log_x = chart is not None and chart.log_x
         if log_x is not self._log_x:
             self._log_x = log_x
@@ -109,6 +116,7 @@ class ChartView(QWidget):
         plot.setLabel("bottom", _plain(chart.x_label) if chart else "")
         plot.setLabel("left", _plain(chart.y_label) if chart else "")
         if chart is None:
+            self._describe_button()
             return
         count = -1
         for trace in chart.traces:
@@ -129,6 +137,8 @@ class ChartView(QWidget):
             self.items.append(item)
             if not trace.joined:
                 self._add_legend(trace.name, color, trace)
+        self._chart = chart
+        self._describe_button()
         if same:
             self._draw()
         else:
@@ -156,6 +166,13 @@ class ChartView(QWidget):
 
     def show_all(self) -> None:
         if self._chart is None:
+            return
+        if self._chart.focus is not None:
+            left, right, bottom, top = self._chart.focus
+            self._drawing = True
+            self._view.setRange(xRange=(left, right), yRange=(bottom, top), padding=0.0)
+            self._drawing = False
+            self._draw()
             return
         low, high = self._shown(np.array(_frame(self._chart)[1:]))
         self._drawing = True
@@ -187,7 +204,9 @@ class ChartView(QWidget):
             x, y = trace.x, trace.y
             if self.logarithmic.isChecked() and len(y):
                 y = np.where(y > _FLOOR * np.max(np.abs(y)), y, np.nan)
-            if not trace.marks:
+            if trace.path:
+                x, y = thinned(x, y)
+            elif not trace.marks:
                 x, y = outline(self._shown(x), y, _NO_GAPS, low, high, buckets, False)
                 x = 10**x if self._log_x else x  # setData 會自行換成對數
             item.setData(x, y)
@@ -208,8 +227,8 @@ class AnalysisDialog(QDialog):
     def __init__(
         self,
         title: str,
-        every: Sequence[Variable],
-        chosen: Variable | None = None,
+        every: Sequence[Variable | NamedSystem],
+        chosen: Variable | NamedSystem | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -237,7 +256,7 @@ class AnalysisDialog(QDialog):
         self.source.currentIndexChanged.connect(self._source_changed)
         self.element.currentIndexChanged.connect(self.refresh)
 
-    def _build(self, every: Sequence[Variable]) -> None:
+    def _build(self, every: Sequence[Variable | NamedSystem]) -> None:
         self.source = QComboBox()
         for variable in every:
             self.source.addItem(visible(variable.name), variable)
@@ -321,6 +340,10 @@ class AnalysisDialog(QDialog):
         """可以選擇的元素。"""
         return elements(variable)
 
+    def _place_text(self, place: tuple[int, ...]) -> str:
+        """選單中顯示的文字。"""
+        return element_label(place)
+
     def _show_fields(self) -> None:
         """依目前的設定顯示或隱藏欄位。"""
 
@@ -378,7 +401,7 @@ class AnalysisDialog(QDialog):
         self.element.blockSignals(True)
         self.element.clear()
         for place in places:
-            self.element.addItem(element_label(place), place)
+            self.element.addItem(self._place_text(place), place)
         self.element.blockSignals(False)
         self.form.setRowVisible(self.element, len(places) > 1)
         self.refresh()
@@ -539,7 +562,10 @@ def number(name: str, text: str, unit: str = "Hz") -> float | None:
         ) from None
 
 
-def _frame(chart: Chart) -> tuple[str, float, float]:
+def _frame(chart: Chart) -> tuple[str | float, ...]:
+    """橫軸的意義與範圍；這些都相同時，重新計算後保留使用者縮放的範圍。"""
+    if chart.focus is not None:
+        return (chart.x_label, *chart.focus)
     curves = [t.x for t in chart.traces if len(t.x)]
     return (
         chart.x_label,

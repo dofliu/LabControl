@@ -24,10 +24,11 @@ _MOST_ELEMENTS = 100  # 元素更多的矩陣不列在選單中，否則選單�
 
 @dataclass(frozen=True, eq=False)
 class Trace:
-    """圖中的一組資料，``x`` 由小到大。``marks`` 表示只畫出各點，不連成線。
+    """圖中的一組資料，除了 ``path`` 以外 ``x`` 由小到大。``marks`` 表示只畫出各點，不連成線。
 
     ``joined`` 表示和前一組是一對，例如區間的下限與上限：使用相同的顏色，圖例只列一次。
     ``layer`` 較大的畫在前面，相同時後面的蓋住前面的。``cross`` 表示各點畫成 ×，例如極點。
+    ``path`` 表示依先後連成線，``x`` 不必依序，例如奈奎斯特圖；這種圖須指定 ``Chart.focus``。
     """
 
     name: str
@@ -37,16 +38,20 @@ class Trace:
     joined: bool = False
     layer: int = 0
     cross: bool = False
+    path: bool = False
 
 
 @dataclass(frozen=True, eq=False)
 class Chart:
+    """``focus`` 是一開始顯示的範圍（左、右、下、上），這時兩軸的比例相同，圓不會變成橢圓。"""
+
     traces: tuple[Trace, ...]
     x_label: str
     y_label: str
     logarithmic: bool | None = None  # 縱軸預設是否用對數；None 表示有負值，不能使用
     title: str = ""  # 有多張圖時，用來選擇
     log_x: bool = False  # 橫軸固定使用對數，``x`` 須大於 0
+    focus: tuple[float, float, float, float] | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -192,7 +197,10 @@ class Script:
     """
 
     def __init__(
-        self, source: Variable | None, results: Iterable[str], others: Sequence[Variable] = ()
+        self,
+        source: Variable | None,
+        results: Iterable[str],
+        others: Sequence[Variable | NamedSystem] = (),
     ) -> None:
         self.source = source
         self._needed = list(dict.fromkeys(v.name for v in (source, *others) if v is not None))
