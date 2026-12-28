@@ -147,6 +147,9 @@ class PID(Block):
         phase = [_NEW, 0.0, 0.0]
         return BlockState(discrete=phase + x) if self._discrete else BlockState(x, phase)
 
+    def fixed_states(self, size: int) -> np.ndarray:
+        return np.arange(size) < 3  # phase、bias、frozen
+
     # --- 計算 ---
 
     def _state(self, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:

@@ -12,7 +12,7 @@ from typing import Any, Self
 
 import numpy as np
 
-from labcontrol.core.block import Block
+from labcontrol.core.block import Block, BlockState
 from labcontrol.core.errors import LabControlError, SpecError
 from labcontrol.core.spec import exact_seconds
 from labcontrol.engine.compiler import Plan, Signal, Step, common_divisor
@@ -226,6 +226,13 @@ class Simulation:
         """目前時刻的所有訊號，順序與 ``plan.signals`` 相同。陣列不可修改。"""
         self._require_running()
         return tuple(self._table[: len(self.plan.signals)])
+
+    @property
+    def states(self) -> dict[str, BlockState]:
+        """目前時刻各模組的狀態，以識別碼查詢；到達取樣時刻的離散狀態還沒有更新。"""
+        self._require_running()
+        pairs = zip(self.plan.steps, self._runners, strict=True)
+        return {step.block_id: BlockState(r.xc, r.xd) for step, r in pairs}
 
     @property
     def result(self) -> Result:

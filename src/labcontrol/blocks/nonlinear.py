@@ -132,6 +132,9 @@ class Hysteresis(Block):
         # 時刻 0 還沒有固定，因此開始時輸入若已超過門檻，輸出一開始就正確。
         return BlockState(discrete=np.append(position, 0.0))
 
+    def fixed_states(self, size: int) -> np.ndarray:
+        return np.ones(size, dtype=bool)
+
     def _next(self, u: Signals, xd: np.ndarray) -> np.ndarray:
         value = np.ravel(u[0])
         # 輸入是 NaN 時兩個條件都不成立，保持原狀。

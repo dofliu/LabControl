@@ -211,6 +211,14 @@ class Block:
         """
         return math.inf
 
+    def fixed_states(self, size: int) -> np.ndarray:
+        """離散狀態中，哪些是記號（例如自動或手動、已有的筆數），不是可以連續改變的數值。
+
+        回傳長度 ``size`` 的布林陣列，預設都不是。線性化與尋找平衡點時不改變記號。
+        以連續方式執行的模組，離散狀態一律視為記號，不必覆寫。
+        """
+        return np.zeros(size, dtype=bool)
+
     def terminate(self) -> None:
         """釋放資源；發生例外時也會呼叫。"""
 

@@ -116,6 +116,9 @@ class UnitDelay(Sampled):
     def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
         return self._flatten(u[0])
 
+    def fixed_states(self, size: int) -> np.ndarray:
+        return np.full(size, self._boolean)
+
     def _flatten(self, value: np.ndarray) -> np.ndarray:
         return np.broadcast_to(value, self._shape).astype(np.float64).ravel()
 

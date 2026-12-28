@@ -113,6 +113,9 @@ class _Cascade(_Elementwise):
         self._measure(context)
         return BlockState(discrete=np.zeros(1 + len(self._a) * self._size))
 
+    def fixed_states(self, size: int) -> np.ndarray:
+        return np.arange(size) < 1  # 是否已經開始
+
     def _state(self, u: Any, xd: np.ndarray) -> np.ndarray:
         if self._hold and not xd[0]:
             return np.outer(self._steady, u)
@@ -255,6 +258,9 @@ class _Window(_Elementwise):
     def initialize(self, context: InitContext) -> BlockState:
         self._measure(context)
         return BlockState(discrete=np.zeros(1 + self._length * self._size))
+
+    def fixed_states(self, size: int) -> np.ndarray:
+        return np.arange(size) < 1  # 已有的筆數
 
     def _window(self, u: Any, xd: np.ndarray) -> np.ndarray:
         """已有的資料，最後一列是目前的輸入。"""

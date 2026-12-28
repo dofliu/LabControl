@@ -1871,6 +1871,95 @@ except LinearSystemError as error:
 - 兩邊都有直接饋通的回授可能沒有唯一的解，此時會拒絕並說明原因。
 - 組合後最多 100 個狀態。
 
+## 模型的線性化
+
+由方塊圖的模型求得[線性系統](#線性系統)，用於分析穩定性與設計控制器；並尋找狀態不再改變的平衡點。目前只能以 Python 使用，不能在主控台中讀取開啟的模型。
+
+```python
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.engine.linearization import LinearizationError, equilibrium, linearize
+
+# 水槽：截面積 0.02 m²，流出量是 4e-4 × √水位；閥的流量在 0 到 5e-4 m³/s 之間
+model = Model(load_library())
+command = model.add("labcontrol.sources.constant", "閥命令", {"value": 2e-4})
+valve = model.add("labcontrol.nonlinear.saturation", "閥", {"lower": 0, "upper": 5e-4})
+net = model.add("labcontrol.math.sum", "淨流量", {"signs": "+-"})
+area = model.add("labcontrol.math.gain", "除以截面積", {"gain": 1 / 0.02})
+level = model.add("labcontrol.continuous.integrator", "水位", {"initial_value": 0.1})
+root = model.add("labcontrol.math.function", "平方根", {"function": "sqrt"})
+drain = model.add("labcontrol.math.gain", "流出量", {"gain": 4e-4})
+for source, target in [
+    ((command, "y"), (valve, "u")),
+    ((valve, "y"), (net, "u1")),
+    ((drain, "y"), (net, "u2")),
+    ((net, "y"), (area, "u")),
+    ((area, "y"), (level, "u")),
+    ((level, "y"), (root, "u")),
+    ((root, "y"), (drain, "u")),
+]:
+    model.connect(source, target)
+
+# 閥命令固定時，水位最後停在哪裡
+print(f"水位停在 {equilibrium(model).value('水位'):.4g} m")
+
+# 水位要停在 0.64 m，閥命令是多少；再求該處的線性系統
+point = equilibrium(model, free={"閥命令": 2e-4}, outputs={"水位": 0.64})
+print(f"閥命令 {point.value('閥命令'):.4g} m³/s")
+result = linearize(model, "閥命令", "水位", point)
+print(f"狀態 {result.states}，A = {result.system.a[0, 0]:.4g}，B = {result.system.b[0, 0]:.4g}")
+print(f"時間常數 {result.system.modes[0].time_constant:.4g} s")
+
+# 閥全開時命令不再有作用；剛好在全開的位置則沒有單一的斜率
+for value in (6e-4, 5e-4):
+    point = equilibrium(model, inputs={"閥命令": value})
+    try:
+        for note in linearize(model, "閥命令", "水位", point).notes:
+            print("  ", note)
+    except LinearizationError as error:
+        print(error.block, error.reason)
+```
+
+輸出：
+
+```text
+水位停在 0.25 m
+閥命令 0.00032 m³/s
+狀態 ('水位',)，A = -0.0125，B = 50
+時間常數 80 s
+   「閥」的輸出在工作點附近不隨輸入改變，例如已經飽和或在死區內
+   輸入「閥命令」在工作點附近不影響任何狀態與輸出
+閥 剛好在轉折點，兩側的斜率不同（輸入減少時 1，增加時 0）
+```
+
+| 函式 | 用途 |
+|---|---|
+| `equilibrium(模型, …)` | 尋找平衡點 |
+| `operating_point(模型, 時刻, 模擬設定)` | 由 0 秒模擬到指定的時刻，取得當時的狀態 |
+| `linearize(模型, 輸入, 輸出, 工作點)` | 在上述的工作點求線性系統 |
+
+訊號以模組的名稱指定；子系統內的模組寫成「控制器 › 增益」，有多個輸出的模組寫成「模組：埠」。名稱重複時改用（識別碼, 埠），例如 `("b3", "y")`。選擇多個訊號時使用 list。
+
+**線性化**
+
+- **輸入會取代原本的訊號**，接在它前面的部分因此斷開。選擇控制器的輸出當成輸入時，得到的是受控體；選擇命令時，得到的是整個閉迴路。加上 `closed=True` 時不斷開，輸入是加在原本訊號上的變化，例如干擾。
+- **同一個訊號當成輸入與輸出**時，得到的是繞迴路一圈的增益，包含回授的負號。
+- **結果是離開工作點的變化量**，單位和模型相同。實際的值等於變化量加上 `input_values`、`state_values` 或 `output_values`。
+- **只包含會影響輸出的模組。** 沒有列入的模組寫在 `notes`，`stability` 不包含它們。
+- **剛好在轉折點**（例如飽和的上限、死區的邊緣）時，兩側的斜率不同，會拒絕並列出兩側的斜率。已經飽和或在死區內時可以線性化，但輸入沒有作用，`notes` 會說明。
+- **離散模組**：輸入到輸出之間的模組全部以相同的時刻取樣時，得到離散系統。同時有連續與離散的部分，或有多種取樣週期時會拒絕並列出模組；在兩者的交界選擇輸入與輸出，分別線性化。
+- **位置伺服**自行決定更新的時刻，不能線性化，也不能直接計算平衡點。
+- 工作點不是平衡點時，結果只描述當時附近的短暫變化，`notes` 會提醒。
+- 布林訊號與比較的結果視為不變。最多 100 個狀態。
+
+**平衡點**
+
+- **`inputs`** 把訊號固定在指定的數值，**`free`** 由程式決定數值（填入起始值），兩者都取代原本的連線。模型本身不會改變。
+- **`outputs`** 是希望達到的數值。每指定一個輸出，通常需要一個 `free` 的訊號。填 `None` 表示不指定數值，只處理影響這個訊號的模組；控制器的積分不可能平衡、而只需要受控體時使用。
+- **`states`** 是各模組狀態的起始值。平衡點可能不只一個，例如單擺的上方與下方，找到的是起始值附近的一個。不能由條件決定的狀態（例如滑車的位置）會列在 `notes`。
+- 訊號源使用 `time`（預設 0 秒）時的數值。步階在 0 秒時還沒有改變，須指定之後的時刻。
+- 找到的平衡點不一定穩定，以線性化後的 `stability` 判斷。
+
 ## 讀取影片
 
 由手機等拍攝的影片取得每一格的影像與時刻，供[影片量測](#影片量測)使用。只需要量測角度或位置時，直接[在圖形介面量測影片](#在圖形介面量測影片)即可；本節是 Python 的用法。
