@@ -25,27 +25,34 @@ from labcontrol.gui.variable_dialog import may_be_temperature, temperature_box
 NAME = 0  # 名稱的欄
 
 
-class TermTable(QTableWidget):
-    """最後一欄是溫度的種類，需要時才顯示；``widths`` 是沒有顯示與顯示時各欄的寬度。"""
+class EditTable(QTableWidget):
+    """直接在格中填寫的表格。"""
 
-    def __init__(self, titles: Sequence[str], widths: Mapping[bool, Sequence[int]]) -> None:
+    def __init__(self, titles: Sequence[str], height: int = 190) -> None:
         super().__init__(0, len(titles))
         self.setHorizontalHeaderLabels(titles)
         self.verticalHeader().hide()
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
-        self.setMinimumHeight(190)
+        self.setMinimumHeight(height)
         self.itemClicked.connect(self._edit_again)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self._widths = widths
-        self._kind_shown: bool | None = None
-        self.show_kind(False)
 
     def _edit_again(self, item: QTableWidgetItem) -> None:
         """目前的格再按一次時，Qt 不會自動開始編輯。"""
         editable = item.flags() & Qt.ItemFlag.ItemIsEditable
         if editable and self.state() != QAbstractItemView.State.EditingState:
             self.editItem(item)
+
+
+class TermTable(EditTable):
+    """最後一欄是溫度的種類，需要時才顯示；``widths`` 是沒有顯示與顯示時各欄的寬度。"""
+
+    def __init__(self, titles: Sequence[str], widths: Mapping[bool, Sequence[int]]) -> None:
+        super().__init__(titles)
+        self._widths = widths
+        self._kind_shown: bool | None = None
+        self.show_kind(False)
 
     def show_kind(self, shown: bool) -> None:
         if shown is self._kind_shown:  # 保留使用者調整過的寬度

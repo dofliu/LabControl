@@ -916,7 +916,7 @@
 - **介面自動選擇命令**時，只列入改變次數少、像命令的變數，以及指示燈；指示燈被遮住而多出改變時仍選擇它並說明原因，不自動移除，因為軟體分不出哪一次是真正的命令。改為直接填入時刻時帶入偵測到的時刻，由使用者刪除。
 - 沒有時間的讀值只能估計死區，且必須填入讀值的誤差，不以 0 代替，否則雜訊會被當成移動。
 
-### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式、最佳化、誤差比對、速度、延遲與死區、系統的輸入、頻域分析及時域分析已實作）
+### 運算工作台的介面（時間整理、頻譜分析、濾波器設計、曲線擬合、查表換算、線性代數、常微分方程式、最佳化、誤差比對、速度、延遲與死區、系統的輸入、模型線性化、頻域分析及時域分析已實作）
 
 - **分成三層**：`analysis/` 計算；`apps/time_tool.py`、`apps/spectrum_tool.py`、`apps/filter_tool.py`、`apps/fit_tool.py`、`apps/table_tool.py`、`apps/linear_tool.py`、`apps/ode_tool.py`、`apps/optimize_tool.py`、`apps/compare_tool.py` 與 `apps/positioning_tool.py` 依設定整理成圖、表格、變數與對應的程式，不依賴 Qt；`gui/time_dialog.py`、`gui/spectrum_dialog.py`、`gui/filter_dialog.py`、`gui/fit_dialog.py`、`gui/table_dialog.py`、`gui/linear_dialog.py`、`gui/ode_dialog.py`、`gui/optimize_dialog.py`、`gui/compare_dialog.py` 與 `gui/positioning_dialog.py` 只有設定的欄位。共用的部分在 `apps/workbench.py` 與 `gui/analysis_dialog.py`，後續的運算只需提供設定、計算與程式。
 - **程式與計算分開撰寫，以測試確認相同**，不直接執行產生的文字：變數名稱可能來自別人的檔案，介面不應執行由它組成的程式。各種設定都逐位元比對，並在實際的主控台執行一次。
@@ -924,6 +924,8 @@
 - 在背景執行緒計算，同一時間只有一件，並只留下最後一次的設定。計算完成前與發生錯誤時不能加入工作區，也不留下先前的結果，以免被當成目前設定的結果。
 - 對話框關閉後才把變數交給工作區，因此沿用原有的名稱詢問與復原；取消詢問時回到對話框，設定仍保留。
 - **系統的輸入**（`apps/system_tool.py`、`gui/system_dialog.py`）沿用相同的對話框。修改時，欄位的文字使用最短而能還原相同數值的寫法；係數沒有改變時沿用原本的系統物件，因此由計算得到的系統改名後不會變。檢視（`gui/system_view.py`）和對話框共用 `summary`。
+- **模型線性化**（`apps/linearize_tool.py`、`gui/linearize_dialog.py`）是工作區視窗中唯一讀取模型的分析。主視窗交出模型的副本（`ModelSource`），自訂程式碼由主視窗原有的流程取得同意；引擎另外建立模組，因此執行中也可以使用，也不會寫入裝置。使用模型中的參數，不套用操作面板的調整，結果才和存檔的模型及顯示的程式相同。上次的選擇以識別碼與名稱對應。
+- 模擬到工作點可能很久，因此設定改變或關閉對話框時中止（`operating_point` 的 `cancelled`），其他分析的計算仍不能中途取消。
 - **頻域分析**（`apps/frequency_tool.py`、`gui/frequency_dialog.py`）由 `workspace.systems` 選擇系統，沿用相同的對話框；多個輸入與輸出時，「元素」的欄位改為選擇一組。由使用者指定系統是開迴路或整個系統，不猜測，因為由係數無法分辨，而選錯時裕度沒有意義。
 - **時域分析**（`apps/time_response_tool.py`、`gui/time_response_dialog.py`）的來源同時列出系統與時間序列，欄位依種類改變；兩者使用相同的指標，放在同一個對話框才容易比較。預設是「整個系統」，因為響應本來就是對整個系統計算。紀錄沒有答案時仍畫出資料與命令，使用者才能選擇步階的時刻。`StepMetrics.span` 記下分析的起點與終點，圖上的記號由此換回紀錄本身的時間。
 - **不依序的曲線**（奈奎斯特圖）以 `Trace.path` 標示，依先後取點，不依橫軸分段。`Chart.focus` 指定一開始的範圍並固定兩軸的比例；繞過虛軸極點的圓弧可能大上萬倍，顯示全部時看不到 -1 附近。

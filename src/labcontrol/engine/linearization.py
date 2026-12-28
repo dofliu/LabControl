@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType, TracebackType
 from typing import Any, Self
@@ -76,21 +76,85 @@ class Linearization:
     notes: tuple[str, ...]
 
 
+@dataclass(frozen=True, eq=False)
+class SignalChoice:
+    """可以選擇的數值訊號。``key`` 是指定它的方式；``start`` 是模型在時刻 0 的數值。"""
+
+    key: SignalKey
+    ref: PortRef
+    label: str
+    unit: str | None
+    shape: tuple[int, ...]
+    start: np.ndarray
+
+
+@dataclass(frozen=True, eq=False)
+class StateChoice:
+    """有狀態的模組。``key`` 是指定它的方式；``start`` 是模組的初始值。"""
+
+    key: str
+    block_id: str
+    name: str
+    start: np.ndarray
+
+
 # --- 使用者的函式 ---
 
 
+def choices(model: Model) -> tuple[tuple[SignalChoice, ...], tuple[StateChoice, ...]]:
+    """可以用於 ``equilibrium`` 與 ``linearize`` 的訊號，以及可以指定起始值的模組。"""
+    plan = compile_model(model)
+    with _Evaluator(plan, 0.0) as work:
+        work.compute(work.entries)
+        labels = [s.label for s in plan.signals]
+        signals = tuple(
+            SignalChoice(
+                s.label if labels.count(s.label) == 1 else (s.ref.block_id, s.ref.port),
+                s.ref,
+                s.label,
+                s.port.unit,
+                s.shape,
+                np.array(work.raw[i], dtype=np.float64),
+            )
+            for i, s in enumerate(plan.signals)
+            if s.port.kind is SignalKind.NUMBER
+        )
+        every = [x for e in work.entries for x in (e.block.name, e.step.block_id)]
+        states = tuple(
+            StateChoice(
+                e.block.name if every.count(e.block.name) == 1 else e.step.block_id,
+                e.step.block_id,
+                e.block.name,
+                e.x.copy(),
+            )
+            for e in work.entries
+            if e.size
+        )
+    return signals, states
+
+
 def operating_point(
-    model: Model, time: str | float, settings: SimulationSettings | None = None
+    model: Model,
+    time: str | float,
+    settings: SimulationSettings | None = None,
+    *,
+    cancelled: Callable[[], bool] | None = None,
 ) -> OperatingPoint:
     """由時刻 0 模擬到 ``time``，取得當時的狀態。``time`` 須是步長的整數倍。
 
     ``settings`` 是模型檔中的模擬設定，不填時使用預設值；只使用其中的求解器、步長與容許誤差。
+    ``cancelled`` 傳回 True 時中止並丟出錯誤，每個時間步檢查一次。
     """
+
+    def check(_: Simulation) -> None:
+        if cancelled is not None and cancelled():
+            raise LinearizationError("已中止模擬", fix="需要工作點時，重新計算")
+
     settings = settings or SimulationSettings()
     plan = compile_model(model)
     options = {"rtol": settings.rtol, "atol": settings.atol}
     with Simulation(plan, settings.step, settings.solver, **options) as simulation:
-        simulation.run(time)
+        simulation.run(time, check)
         values = simulation.signals
         return OperatingPoint(
             simulation.time,
@@ -636,7 +700,7 @@ class _Linearizer:
         if closed and (blocked := [i for i in self.inputs if i in work.fixed]):
             raise LinearizationError(
                 f"訊號「{work.plan.signals[blocked[0]].label}」在工作點已指定數值，迴路是斷開的",
-                fix="不使用 closed，或以沒有指定這個訊號的工作點線性化",
+                fix="改成取代原本的訊號（不使用 closed），或以沒有指定這個訊號的工作點線性化",
             )
         self.notes: list[str] = []
 
@@ -937,7 +1001,7 @@ class _Search:
             if i in work.fixed:
                 raise LinearizationError(
                     f"訊號「{work.plan.signals[i].label}」指定了兩次",
-                    fix="只放在 inputs 或 free 其中一個",
+                    fix="固定的數值（inputs）與由程式決定（free）只能選擇一種",
                 )
             work.fixed[i] = self._filled(i, value)
         self.free = [work.find(key) for key in free]
@@ -948,7 +1012,7 @@ class _Search:
         if wrong := [i for i, v in self.targets.items() if v is not None and i in work.fixed]:
             raise LinearizationError(
                 f"訊號「{work.plan.signals[wrong[0]].label}」同時是取代的訊號與希望達到的訊號",
-                fix="要固定它時只放在 inputs",
+                fix="要固定它時，只指定固定的數值（inputs）",
             )
         if self.targets:
             chosen = _upstream(work, self.targets, set(work.fixed))
@@ -962,7 +1026,7 @@ class _Search:
         if timed := [e for e in self.entries if e.timed]:
             raise LinearizationError(
                 "模組自行決定更新的時刻，無法直接計算平衡點",
-                fix="以 operating_point 模擬到穩定之後的時刻",
+                fix="改用模擬到穩定之後的時刻（operating_point）",
                 block=timed[0].block.name,
             )
         self._start(states)
@@ -970,7 +1034,8 @@ class _Search:
         if count > MAX_UNKNOWNS:
             raise LinearizationError(
                 f"有 {count} 個狀態，超過上限 {MAX_UNKNOWNS} 個",
-                fix="以 outputs 選擇需要的部分，或以 operating_point 模擬到穩定之後的時刻",
+                fix="以希望達到的訊號（outputs）選擇需要的部分，"
+                "或改用模擬到穩定之後的時刻（operating_point）",
             )
 
     def _filled(self, i: int, value: Any) -> Any:
@@ -1023,7 +1088,7 @@ class _Search:
         else:
             raise LinearizationError(
                 "找不到平衡點：模組在不同的狀態之間來回切換，例如遲滯開關或上下限",
-                fix="改變起始值或輸入；持續振盪的系統以 operating_point 取得某個時刻的狀態",
+                fix="改變起始值或輸入；持續振盪的系統改用模擬取得某個時刻的狀態（operating_point）",
             )
         self._confirm()
         return OperatingPoint(
@@ -1094,7 +1159,7 @@ class _Search:
         if not np.isfinite(r).all():
             raise LinearizationError(
                 "由起始值算出的變化率是無限大或 NaN",
-                fix="以 states 指定合理的起始值，並檢查輸入是否除以零或超出定義域",
+                fix="指定合理的狀態起始值（states），並檢查輸入是否除以零或超出定義域",
             )
         for _ in range(_ITERATIONS):
             matrix, sizes, moving = self._slopes()
@@ -1150,8 +1215,8 @@ class _Search:
         raise LinearizationError(
             f"找不到平衡點，這些差距無法成為 0：{listed}",
             fix="確認在這些輸入下有可能平衡，例如沒有輸入一直固定的積分；"
-            "以 states 指定較接近的起始值，或以 free 讓程式決定輸入。"
-            "只需要部分模組平衡時，以 outputs 選擇相關的訊號",
+            "指定較接近的狀態起始值（states），或讓程式決定輸入（free）。"
+            "只需要部分模組平衡時，選擇相關的訊號（outputs）",
         )
 
     def _notes(self, undetermined: list[str]) -> list[str]:

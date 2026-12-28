@@ -113,7 +113,7 @@
 | [頻譜分析](USER_GUIDE.md#頻譜分析)：振幅頻譜、功率頻譜密度、找出弦波成分、RMS 與峰值 | 完成，可由工作區視窗或 Python 使用；RMS 與峰值另有[模組](blocks/signal.md)可用於模擬 | `test_spectrum.py`、`test_spectrum_gui.py` | M4-9、M4-11a |
 | [線性系統](USER_GUIDE.md#線性系統)：轉移函數、零點與極點、狀態空間的建立與互相轉換，極點、零點、穩定性與穩態增益，連續與離散 | 完成，工作區視窗的「建立系統」 | `test_systems.py`、`test_namedsystem.py`、`test_system_gui.py` | M5-1、M5-13a |
 | [系統的組合](USER_GUIDE.md#系統的組合)：串聯、並聯與回授，可控制性與可觀測性，移除相消的部分（最小實現），連續與離散 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_interconnection.py` | M5-2 |
-| [模型的線性化](USER_GUIDE.md#模型的線性化)：由方塊圖求 A、B、C、D，尋找平衡點與達到指定輸出所需的輸入，連續或單一取樣率的離散模型 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_linearization.py` | M5-3 |
+| [模型的線性化](USER_GUIDE.md#模型的線性化)：由方塊圖求 A、B、C、D，尋找平衡點與達到指定輸出所需的輸入，連續或單一取樣率的離散模型 | 完成，工作區視窗的「模型線性化」 | `test_linearization.py`、`test_linearize_gui.py` | M5-3、M5-13d-1 |
 | [頻域分析](USER_GUIDE.md#頻域分析)：頻率響應（波德圖）、奈奎斯特圖與圈數、增益裕度、相位裕度、延遲裕度、和 -1 的最短距離、頻寬，連續與離散 | 完成，工作區視窗的「頻域分析」 | `test_frequency.py`、`test_frequency_gui.py` | M5-4、M5-13b |
 | [時域分析](USER_GUIDE.md#時域分析)：步階與脈衝響應、上升時間、超越量、安定時間、穩態誤差與誤差常數，連續與離散；也可由模擬或量測的時間序列求得，沒有穩定值時說明原因 | 完成，工作區視窗的「時域分析」。時間序列只以模擬與產生的資料測試過，尚未以實際的量測確認 | `test_timeresponse.py`、`test_time_response_gui.py` | M5-5、M5-13c |
 | [根軌跡](USER_GUIDE.md#根軌跡)：增益改變時的閉迴路極點、分離點、和虛軸或單位圓的交點、穩定的增益範圍、漸近線，以及由位置求增益，連續與離散 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_rootlocus.py` | M5-6 |

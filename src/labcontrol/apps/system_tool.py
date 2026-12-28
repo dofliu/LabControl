@@ -54,7 +54,7 @@ def settings_of(item: NamedSystem) -> SystemSettings:
         item.name,
         system.form,
         discrete=not system.continuous,
-        sample_time="" if system.sample_time is None else _digits(system.sample_time),
+        sample_time="" if system.sample_time is None else digits(system.sample_time),
         note=item.note,
     )
     if system.form is Form.POLYNOMIALS:
@@ -63,7 +63,7 @@ def settings_of(item: NamedSystem) -> SystemSettings:
         )
     if system.form is Form.ROOTS:
         zeros, poles, gain = system.as_roots()
-        return replace(result, zeros=_line(zeros), poles=_line(poles), gain=_digits(gain))
+        return replace(result, zeros=_line(zeros), poles=_line(poles), gain=digits(gain))
     texts = {name: "\n".join(map(_line, getattr(system, name))) for name in "abcd"}
     return replace(result, **texts)
 
@@ -74,16 +74,16 @@ def same_content(one: SystemSettings, other: SystemSettings) -> bool:
 
 
 def _line(values: np.ndarray) -> str:
-    return "  ".join(_digits(value) for value in values)
+    return "  ".join(digits(value) for value in values)
 
 
-def _digits(value: complex) -> str:
+def digits(value: complex) -> str:
     """最短而且能還原成相同數值的文字，不含空白。"""
     if isinstance(value, (complex, np.complexfloating)):
         if value.imag:
-            imaginary = _digits(value.imag)
+            imaginary = digits(value.imag)
             sign = "" if imaginary.startswith("-") else "+"
-            return f"{_digits(value.real)}{sign}{imaginary}j"
+            return f"{digits(value.real)}{sign}{imaginary}j"
         value = value.real
     return repr(float(value)).removesuffix(".0")
 

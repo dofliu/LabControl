@@ -59,6 +59,8 @@ from labcontrol.gui.variable_plot import VariablePlot
 Item = Variable | NamedSystem
 
 if TYPE_CHECKING:
+    from labcontrol.apps.linearize_tool import ModelSource
+    from labcontrol.gui.linearize_dialog import LinearizeEntries
     from labcontrol.gui.ode_dialog import OdeEntries
     from labcontrol.gui.optimize_dialog import OptimizeEntries
 
@@ -82,6 +84,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
     ``result`` 取得目前可以使用的模擬結果，沒有時回傳 None。這個視窗可能蓋住主視窗，且主視窗的
     快速鍵在這裡沒有作用，因此也有緊急停止，按下時呼叫 ``emergency_stop``。
     ``place`` 把模組（類型代號與參數）加入方塊圖並回傳說明，不能加入時丟出錯誤。
+    ``model`` 取得主視窗目前的模型，使用者不同意執行其中的程式碼時回傳 None，沒有模型或模型有錯誤
+    時丟出錯誤；引數是詢問時所在的視窗。
     """
 
     def __init__(
@@ -89,17 +93,20 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         result: Callable[[], Result | None],
         emergency_stop: Callable[[], None],
         place: Callable[[str, dict[str, Any]], str] | None = None,
+        model: Callable[[QWidget], ModelSource | None] | None = None,
     ) -> None:
         super().__init__()
         self.resize(1300, 680)  # 工具列的按鈕都看得到
         self.workspace = Workspace()
         self._result = result
         self._place = place
+        self._model = model
         self._path: Path | None = None
         self._digest: str | None = None  # 檔案在開啟或存檔時的指紋
         self._saved: tuple[Item, ...] = ()
         self._equations: OdeEntries | None = None  # 上次填寫的方程式與數值
         self._optimization: OptimizeEntries | None = None  # 上次填寫的目標與條件
+        self._linearization: LinearizeEntries | None = None  # 上次選擇的訊號與工作點
         self._data_folder = ""  # 上次匯入的資料夾
         self._video_folder = ""  # 上次開啟影片的資料夾
         self._past: list[tuple[Item, ...]] = []
@@ -240,6 +247,14 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.create_system,
             "輸入轉移函數、零點與極點或狀態空間，檢查極點、穩定性與穩態增益",
         )
+        self.linearize_action = action(
+            "模型線性化…",
+            "模型線性化",
+            "Ctrl+Shift+L",
+            self.linearize_model,
+            "由主視窗的方塊圖尋找平衡點，並求得附近的線性系統",
+        )
+        self.linearize_action.setEnabled(self._model is not None)
         self.frequency_action = action(
             "頻域分析…",
             "頻域分析",
@@ -287,7 +302,12 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.positioning_action,
         ]
         self.menuBar().addMenu("分析").addActions(analyses)
-        self._designs = [self.system_action, self.frequency_action, self.response_action]
+        self._designs = [
+            self.system_action,
+            self.linearize_action,
+            self.frequency_action,
+            self.response_action,
+        ]
         self.menuBar().addMenu("控制").addActions(self._designs)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
         bar = self.addToolBar("工作區")
@@ -346,7 +366,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，"
             "按「匯入資料」讀取 CSV 等文字檔，按「影片量測」由影片量測角度，"
             "按「輸入數值」直接輸入，按「微分方程式」由方程式計算，"
-            "按「建立系統」輸入轉移函數，或按「開啟」選擇工作區檔。"
+            "按「建立系統」輸入轉移函數，按「模型線性化」由方塊圖求得線性系統，"
+            "或按「開啟」選擇工作區檔。"
         )
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -525,6 +546,25 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
     def create_system(self) -> bool:
         """開啟建立系統的對話框；回傳是否加入了系統。"""
         return self._add_from(SystemDialog(usable_name("G", self.workspace), parent=self))
+
+    def linearize_model(self) -> bool:
+        """由主視窗的模型求線性系統，不需要先有變數；回傳是否加入了系統。"""
+        if self._model is None:
+            return False
+        try:
+            source = self._model(self)
+        except LabControlError as error:
+            self._show_error("無法線性化模型", error)
+            return False
+        if source is None:
+            return False
+        from labcontrol.gui.linearize_dialog import LinearizeDialog  # 使用時才載入
+
+        name = usable_name("P", self.workspace)
+        dialog = LinearizeDialog(source, name, self._linearization, self)
+        added = self._add_from(dialog)
+        self._linearization = dialog.entries  # 修改模型後再次開啟時，由上次的選擇開始
+        return added
 
     def _add_from(self, dialog: EntryDialog | ImportDialog | AnalysisDialog) -> bool:
         """名稱重複而取消時回到對話框，不必重新設定。"""
@@ -711,7 +751,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         if not every:
             error = WorkspaceError(
                 "工作區沒有線性系統",
-                fix="先按「建立系統」輸入轉移函數，或由主控台取回系統",
+                fix="先按「建立系統」輸入轉移函數，或按「模型線性化」由方塊圖取得",
             )
             self._show_error(failed, error)
             return False

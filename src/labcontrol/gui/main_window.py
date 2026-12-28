@@ -10,7 +10,7 @@ from contextlib import closing, suppress
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
@@ -59,6 +59,7 @@ from labcontrol.apps.panelfile import (
 from labcontrol.apps.paramtext import describe_param
 from labcontrol.apps.recovery import Leftover, Origin, RecoveryStore, Snapshot
 from labcontrol.apps.userlibrary import UserLibrary, default_folder, notices, uses
+from labcontrol.apps.workbench import SettingsError
 from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.files import fingerprint, fingerprint_of, keep_copy
@@ -87,6 +88,9 @@ from labcontrol.gui.panel_view import PanelView
 from labcontrol.gui.signal_table import SignalTable
 from labcontrol.gui.waveform import Waveform
 from labcontrol.gui.workspace_window import WorkspaceWindow
+
+if TYPE_CHECKING:
+    from labcontrol.apps.linearize_tool import ModelSource
 
 SPEEDS = (0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, None)
 _REFRESH_MS = 50
@@ -679,7 +683,7 @@ class MainWindow(FilePrompts, QMainWindow):
         text = f"已儲存：{self._path.name}"
         if self._panel_path is not None:
             text += f"、{self._panel_path.name}"
-        count = len(self.panel.adjusted) + sum(map(len, self._adjusted.values()))
+        count = self._adjusted_count
         if model and count:
             text += f"（操作面板調整過的 {count} 個參數不會寫入模型）"
         self.statusBar().showMessage(visible(text), _MESSAGE_MS)
@@ -1310,13 +1314,13 @@ class MainWindow(FilePrompts, QMainWindow):
             if status.state.active:  # 結束時由 _show_outcome 一併列出
                 self._show_messages()
 
-    def _approved(self) -> bool:
-        """沒有自訂程式碼，或使用者看過全文後同意。"""
+    def _approved(self, parent: QWidget | None = None) -> bool:
+        """沒有自訂程式碼，或使用者看過全文後同意。``parent`` 是詢問時所在的視窗。"""
         model = self._opened.model
         codes = dict(model.pending_code)
         if not codes:
             return True
-        if CodeDialog(model, self).exec() != CodeDialog.DialogCode.Accepted:
+        if CodeDialog(model, parent or self).exec() != CodeDialog.DialogCode.Accepted:
             return False
         model.approve_code(codes)
         return True
@@ -1431,7 +1435,10 @@ class MainWindow(FilePrompts, QMainWindow):
         """工作區是獨立的視窗，和模型無關：更換模型時變數不變。"""
         if self._workspace is None:
             self._workspace = WorkspaceWindow(
-                self._finished_result, self.device_bar.emergency_stop, self._place_block
+                self._finished_result,
+                self.device_bar.emergency_stop,
+                self._place_block,
+                self._model_to_linearize,
             )
         self._workspace.set_result_available(self._has_result)
         self._workspace.show()
@@ -1445,6 +1452,31 @@ class MainWindow(FilePrompts, QMainWindow):
         name = self.diagram.canvas.place_block(type_id, params)
         self.views.setCurrentWidget(self.diagram)
         return f"已在主視窗的方塊圖加入「{name}」，須自行連接"
+
+    def _model_to_linearize(self, parent: QWidget) -> ModelSource | None:
+        """目前的模型的副本；不同意執行自訂程式碼時是 None。執行中也可以使用，不影響執行。"""
+        from labcontrol.apps.linearize_tool import ModelSource  # 會載入 scipy.linalg
+
+        if self._opened is None:
+            raise SettingsError("還沒有模型", fix="先在主視窗開啟或建立模型")
+        if not self._runnable:
+            raise SettingsError("模型有錯誤", fix="依主視窗下方的訊息修正後，再線性化")
+        if not self._approved(parent):
+            return None
+        modified = self._path is None or self._model_text() != self._saved_text
+        return ModelSource(
+            self._opened.model,
+            self._opened.settings,
+            self._name,
+            self._path,
+            modified,
+            self._adjusted_count,
+        )
+
+    @property
+    def _adjusted_count(self) -> int:
+        """操作面板調整過、沒有寫入模型的參數個數。"""
+        return len(self.panel.adjusted) + sum(map(len, self._adjusted.values()))
 
     def show_console(self) -> None:
         self.show_workspace()
