@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -743,6 +743,18 @@
 - 離散系統的 z - p 以 `expm1` 計算，取樣很快而兩者都接近 1 時不會失去有效位數。
 - 由零點與極點計算的頻率響應先和原本的矩陣或係數比較，相對差距超過 10⁻⁶ 時拒絕。
 - python-control 的離散系統交越頻率有誤差（測試中該處的倍率和 1 相差達 1%），因此離散系統以代回轉移函數確認，和它只做粗略比對。
+
+### 時域分析（已實作）
+
+程式在 `analysis/timeresponse.py`。
+
+- **指標不由圖上的點內插。** 線性系統先以分段的固定間隔計算輸出與斜率，由兩端的值與斜率組成的三次多項式找出全部的轉向處；兩個轉向之間只會變大或變小，再以矩陣指數準確求解需要的時刻。
+- **時間的間隔由當時還沒有消失的成分中最快的決定**，每一步約 0.1 弧度或 0.1 個時間常數。時間常數相差很多倍的系統不會漏掉快的部分，也不需要大量的點。計算到和最終值的差距遠小於安定的範圍為止，因此很小而很慢的成分也會計入安定時間。
+- **計算的是和最終值的差距**，不先算出輸出再相減，接近最終值時不會失去有效位數。
+- 間隔相同的時刻只計算一次矩陣指數，其餘以矩陣乘法分段推進；狀態先調整大小，結果不受單位影響。
+- **沒有穩定值時拒絕**，包含和零點相消而由輸出看不到的極點，和頻寬的處理一致。
+- **時間序列**使用相同的定義，但兩筆之間以直線連接。只看最後一段的變化不能確定已經穩定，因此以最後三段平均的比值估計之後還會改變多少，超過安定範圍的一半時拒絕；起伏超過安定的範圍時也拒絕。
+- 離散系統的脈衝不除以取樣週期，和 python-control 不同；這樣脈衝響應的累加就是步階響應。
 
 ### 模型的線性化與平衡點（已實作）
 

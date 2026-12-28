@@ -1730,7 +1730,7 @@ Hann 29.25 1.96
 
 ## 線性系統
 
-由轉移函數、零點與極點，或狀態空間的矩陣建立線性系統，檢查極點、零點、穩定性與穩態增益，並互相轉換。目前只能以 Python 或在[主控台](#使用主控台)中使用；頻率響應與裕度見[頻域分析](#頻域分析)；圖形介面與控制器設計在後續的項目加入。
+由轉移函數、零點與極點，或狀態空間的矩陣建立線性系統，檢查極點、零點、穩定性與穩態增益，並互相轉換。目前只能以 Python 或在[主控台](#使用主控台)中使用；頻率響應與裕度見[頻域分析](#頻域分析)；步階響應與安定時間見[時域分析](#時域分析)；圖形介面與控制器設計在後續的項目加入。
 
 ```python
 from labcontrol.analysis.systems import (
@@ -1944,6 +1944,88 @@ print(f"{discrete.gain_margin:.4g} 倍，在 {discrete.gains[0].frequency:.4g} r
 - **`bandwidth`** 要求系統穩定，且穩態的倍率不是 0。沒有降到界線時是無限大。
 - 開迴路的倍率低於 10⁻¹² 時，相位受捨入誤差影響，不列為交越。
 - 沒有考慮飽和、死區與量化等非線性，也沒有考慮模型的誤差；實際使用前仍須以模擬確認。
+
+## 時域分析
+
+計算[線性系統](#線性系統)的步階與脈衝響應，以及上升時間、超越量、安定時間與穩態誤差；相同的指標也可以由模擬或量測的時間序列求得。目前只能以 Python 或在[主控台](#使用主控台)中使用，圖形介面在後續的項目加入。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.interconnection import feedback
+from labcontrol.analysis.systems import transfer_function
+from labcontrol.analysis.timeresponse import (
+    impulse_response, measure_step, steady_errors, step_metrics, step_response,
+)
+from labcontrol.analysis.workspace import Variable
+
+# 馬達的位置控制：開迴路是 8 / (s² + 2 s)，以負回授接回
+loop = transfer_function([8], [1, 2, 0])
+closed = feedback(loop)
+found = step_metrics(closed)
+print(f"上升時間 {found.rise_time:.3g} 秒，超越量 {100 * found.overshoot:.3g}%")
+print(f"最大值 {found.peak:.4g}，在 {found.peak_time:.3g} 秒；安定時間 {found.settling_time:.3g} 秒")
+
+# 命令以固定的速度增加時，輸出落後多少
+errors = steady_errors(loop)
+print(f"步階誤差 {errors.step:g}，斜坡誤差 {errors.ramp:g}")
+
+# 曲線；不填時刻時自動選擇
+print("步階", step_response(closed, [0.5, 1, 2]).values.round(3))
+print("脈衝", impulse_response(closed, [0.5, 1, 2]).values.round(3))
+
+# 時間序列：命令在 1 秒時由 20 mm 變成 25 mm（計算產生，不是實測資料）
+time = np.arange(0, 13, 0.01)
+position = np.full(len(time), 20.0)
+position[100:] += 4.9 * step_response(closed, time[100:] - 1).values
+output = Variable("位置", position, "mm", time)
+command = Variable("命令", np.where(time < 1, 20.0, 25.0), "mm", time)
+measured = measure_step(output, command)
+print(f"最終值 {measured.final:.4g} mm，穩態誤差 {measured.steady_error:.2g} mm")
+print(f"安定時間 {measured.settling_time:.3g} 秒，超越量 {100 * measured.overshoot:.3g}%")
+```
+
+輸出：
+
+```text
+上升時間 0.493 秒，超越量 30.5%
+最大值 1.305，在 1.19 秒；安定時間 3.87 秒
+步階誤差 0，斜坡誤差 0.25
+步階 [0.629 1.257 0.969]
+脈衝 [ 1.778  0.529 -0.342]
+最終值 24.9 mm，穩態誤差 0.1 mm
+安定時間 3.87 秒，超越量 30.5%
+```
+
+| 函式 | 用途 |
+|---|---|
+| `step_response(系統, 時間)` | 輸入由 0 變成 1 時的輸出（`time`、`values`） |
+| `impulse_response(系統, 時間)` | 脈衝輸入的輸出 |
+| `step_metrics(系統)` | 步階響應的指標 |
+| `measure_step(輸出, 命令)` | 由時間序列求得相同的指標 |
+| `steady_errors(開迴路)` | 對步階、斜坡與拋物線命令的穩態誤差，以及誤差常數 |
+
+- **填入哪個系統**：`step_metrics` 使用 `feedback` 得到的閉迴路，`steady_errors` 使用開迴路，並假設以負回授直接接回。只處理一個輸入與一個輸出，其他的先以 `channel` 選擇。
+- **指標的定義**：
+  - `rise_time` 是第一次到達變化量的 10% 到第一次到達 90% 的時間，比例以 `levels` 改變。
+  - `settling_time` 是最後一次進入最終值 ± 2% 變化量的時刻，範圍以 `band` 改變。阻尼不同時，它可能突然多出或少掉半個週期，因為某一次擺動剛好超出或沒有超出範圍。
+  - `overshoot` 是超過最終值的最大量，`undershoot` 是往反方向的最大量，都是和變化量的比：0.1 是 10%。
+  - `peak` 與 `peak_time` 是超越時的最大值與時刻，沒有超越時是 NaN。
+  - `steady_error` 是命令減去最終值。線性系統的命令是 1，只有輸出和命令是同一個量時才有意義。
+- 時間都由步階開始的時刻起算，不是紀錄的時間。
+- **沒有穩定值時拒絕並說明原因**：不穩定或有積分作用的系統列出相關的極點；穩態的倍率是 0 時沒有變化量可以比較。`step_response` 仍可畫出曲線。
+- **離散系統**只有取樣時刻的值，時間都是取樣週期的倍數，兩次取樣之間實際的輸出可能更大。脈衝是第一個取樣時刻為 1、其餘為 0，不除以取樣週期，其他軟體可能不同。
+- 連續系統有直接饋通時，脈衝響應在時刻 0 另有無限高的脈衝，面積寫在 `impulse`，不包含在 `values` 中。
+- 自動選擇的時刻間隔不固定，畫圖時須使用 `time`，不可當成固定間隔。
+
+使用時間序列時：
+
+- **命令**只改變一次時，步階的時刻自動找出。改變多次時以 `at` 指定其中一次，並分析到下一次改變為止。沒有命令時也以 `at` 指定，但沒有穩態誤差。逐漸改變的命令不是步階。
+- **起始值**是步階之前的平均，**最終值**是最後 10% 時間的平均。可以用 `initial` 與 `final` 指定，`stop` 可以提早結束分析。
+- **最後仍在起伏，或仍往同一個方向改變時拒絕**，不會把還沒有到達的值當成最終值。延長紀錄，或以 `final` 指定。還會改變的量由最後三段的平均估計，只適用於逐漸變慢的變化；變化極慢或被雜訊蓋過時可能看不出來。
+- **雜訊**會使最大值偏大、安定時間偏長。超越量和雜訊相近時會提醒；雜訊大時先[濾波](#濾波器設計)，但濾波本身會增加延遲與改變超越量。
+- 兩筆資料之間以直線連接，因此時間的誤差最多約一個取樣間隔；上升期間的資料太少時會提醒。
+- 沒有考慮飽和等非線性：線性系統的指標只適用於命令夠小、致動器沒有飽和時，實際使用前仍須以模擬確認。
 
 ## 模型的線性化
 
