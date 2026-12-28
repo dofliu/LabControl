@@ -266,7 +266,8 @@ def test_unplugging_keeps_the_result_and_needs_a_new_connection(loop, qtbot, plu
     board.unplug()
     wait_for(qtbot, loop, RunState.FAILED)
     assert "控制板" in outcome(loop) or "連線" in outcome(loop) or "回應" in outcome(loop)
-    assert len(loop._execution.simulation.result.records[0].time) > 200
+    # 第 21 次算完、回應還沒處理就拔除時，只有前 20 個取樣週期，每個 10 筆
+    assert len(loop._execution.simulation.result.records[0].time) >= 200
     qtbot.waitUntil(lambda: loop.board_bar.link.lost, timeout=WAIT)
     assert "連線中斷" in texts(loop) and not loop.run_action.isEnabled()
     leave(qtbot, loop)
