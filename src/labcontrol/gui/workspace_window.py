@@ -43,6 +43,7 @@ from labcontrol.core.units import Temperature
 from labcontrol.engine.recording import Result
 from labcontrol.gui.analysis_dialog import AnalysisDialog
 from labcontrol.gui.compose_dialog import ComposeDialog
+from labcontrol.gui.convert_dialog import ConvertDialog
 from labcontrol.gui.console_panel import ConsolePanel
 from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.entry_dialog import EntryDialog
@@ -292,6 +293,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.discretize_system,
             "把連續系統換成固定取樣週期的離散系統，並比較前後的頻率響應",
         )
+        self.convert_action = action(
+            "轉換寫法…",
+            "轉換寫法",
+            "Ctrl+Shift+X",
+            self.convert_system,
+            "在轉移函數、零點與極點及狀態空間之間互相轉換，並確認頻率響應相同",
+        )
         self.place_action = action(
             "加入方塊圖",
             "加入方塊圖",
@@ -340,6 +348,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.response_action,
             self.locus_action,
             self.discretize_action,
+            self.convert_action,
             self.place_action,
         ]
         self.menuBar().addMenu("控制").addActions(self._designs)
@@ -798,6 +807,10 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         from labcontrol.gui.discretize_dialog import DiscretizeDialog  # 會載入 scipy.optimize
 
         return self._analyse_system("無法離散化", DiscretizeDialog)
+
+    def convert_system(self) -> bool:
+        """開啟轉換寫法，由選取的系統開始；回傳是否加入了結果。"""
+        return self._analyse_system("無法轉換寫法", ConvertDialog)
 
     def place_systems(self) -> bool:
         """把選取的系統加入主視窗的方塊圖；有一個沒有對應的模組時全部不加入。"""
