@@ -284,6 +284,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.draw_root_locus,
             "增益改變時閉迴路極點的移動、穩定的增益範圍，並由極點的位置選擇增益",
         )
+        self.discretize_action = action(
+            "離散化…",
+            "離散化",
+            "Ctrl+Shift+E",
+            self.discretize_system,
+            "把連續系統換成固定取樣週期的離散系統，並比較前後的頻率響應",
+        )
         # 只在清單中有作用：在主控台按 Del 時不可刪除工作區的變數。
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.console_action = action(
@@ -324,6 +331,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.frequency_action,
             self.response_action,
             self.locus_action,
+            self.discretize_action,
         ]
         self.menuBar().addMenu("控制").addActions(self._designs)
         self.menuBar().addMenu("檢視").addAction(self.console_action)
@@ -775,6 +783,12 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         from labcontrol.gui.root_locus_dialog import RootLocusDialog  # 會載入 scipy.optimize
 
         return self._analyse_system("無法計算根軌跡", RootLocusDialog)
+
+    def discretize_system(self) -> bool:
+        """開啟離散化，由選取的系統開始；回傳是否加入了結果。"""
+        from labcontrol.gui.discretize_dialog import DiscretizeDialog  # 會載入 scipy.optimize
+
+        return self._analyse_system("無法離散化", DiscretizeDialog)
 
     def _analyse_system(self, failed: str, build: Callable[..., AnalysisDialog]) -> bool:
         """由第一個選取的系統開始；沒有系統時說明如何建立。"""

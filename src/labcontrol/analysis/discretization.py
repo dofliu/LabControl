@@ -147,7 +147,7 @@ def discretize(
         )
     if not system.continuous:
         raise LinearSystemError(
-            f"系統已經是離散的，取樣週期是 {system.sample_time:g} 秒", fix="填入連續系統"
+            f"系統已經是離散的，取樣週期是 {system.sample_time:g} 秒", fix="選擇或填入連續系統"
         )
     if not isinstance(method, Method):
         raise LinearSystemError(
@@ -378,7 +378,7 @@ def _notes(
         effect = (
             "取樣時刻的值仍然準確，但兩次取樣之間的變化看不到，控制器也來不及反應"
             if method is Method.HOLD
-            else "結果和原本的系統可能相差很多，請以 compare_response 確認"
+            else "結果和原本的系統可能相差很多，請比較前後的頻率響應（compare_response）"
         )
         notes.append(
             f"取樣太慢：{_listed(slow)} 的一個週期最少只取樣 {count:.2g} 次，少於 {_FEWEST:g} 次；"
