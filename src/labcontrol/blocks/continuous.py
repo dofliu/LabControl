@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from labcontrol.blocks.linear import LinearBlock, TransferFunctionBlock
+from labcontrol.blocks.linear import StateSpaceBlock, TransferFunctionBlock, state_space_params
 from labcontrol.core.block import Block, BlockState, InitContext, Signals
 from labcontrol.core.signals import Shape, SignalError, describe_shape
 from labcontrol.core.spec import (
@@ -178,7 +178,7 @@ class TransferFunction(TransferFunctionBlock):
         return self._advance(u, xc)
 
 
-class StateSpace(LinearBlock):
+class StateSpace(StateSpaceBlock):
     """線性狀態方程式，可有多個輸入與輸出。"""
 
     spec = _spec(
@@ -187,45 +187,11 @@ class StateSpace(LinearBlock):
         "x' = A x + B u，y = C x + D u",
         (PortSpec("u", "輸入", feedthrough=False),),
         (PortSpec("y", "輸出"),),
-        ParamSpec("a", "A", [[-1.0]], ParamKind.ARRAY, ndim=(0, 2), tunable=True),
-        ParamSpec("b", "B", [[1.0]], ParamKind.ARRAY, ndim=(0, 1, 2), tunable=True),
-        ParamSpec("c", "C", [[1.0]], ParamKind.ARRAY, ndim=(0, 1, 2), tunable=True),
-        ParamSpec("d", "D", 0.0, ParamKind.ARRAY, ndim=(0, 2), tunable=True),
-        ParamSpec("initial_state", "初始狀態", 0.0, ParamKind.ARRAY, ndim=(0, 1)),
+        *state_space_params(-1.0),
     )
 
-    def prepare(self) -> None:
-        a, b, c, d = (self.params[name] for name in "abcd")
-        a, c = np.atleast_2d(a), np.atleast_2d(c)  # 一維的 C 是一列
-        b = b[:, None] if b.ndim == 1 else np.atleast_2d(b)  # 一維的 B 是一行
-        n = len(a)
-        self._check("A", a, (n, n))
-        self._check("B", b, (n, b.shape[1]))
-        self._check("C", c, (len(c), n))
-        shape = (len(c), b.shape[1])
-        # 純量 0 代表整個矩陣都是 0。
-        d = np.zeros(shape) if d.ndim == 0 and d == 0 else np.atleast_2d(d)
-        self._check("D", d, shape)
-        initial = self.params["initial_state"]
-        if initial.shape not in ((), (n,)):
-            raise ParameterError(
-                f"參數「初始狀態」是{describe_shape(initial.shape)}，但 A 有 {n} 個狀態",
-                fix=f"改用長度 {n} 的向量；填純量時套用到所有狀態",
-                block=self.name,
-            )
-        self._set_matrices(a, b, c, d)
-
-    def _check(self, name: str, matrix: np.ndarray, shape: tuple[int, int]) -> None:
-        if matrix.shape != shape:
-            raise ParameterError(
-                f"參數「{name}」是{describe_shape(matrix.shape)}，應為{describe_shape(shape)}",
-                fix="A 的列數與行數是狀態個數；B 每個狀態一列、每個輸入一行；"
-                "C 每個輸出一列、每個狀態一行；D 每個輸出一列、每個輸入一行",
-                block=self.name,
-            )
-
     def initialize(self, context: InitContext) -> BlockState:
-        return BlockState(np.broadcast_to(self.params["initial_state"], len(self._a)))
+        return BlockState(self._initial)
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return self._output(u, xc)

@@ -1,11 +1,24 @@
-"""控制器模組：PID。"""
+"""控制器模組：PID、狀態回授、狀態估計。
+
+狀態回授與狀態估計的增益由 ``analysis/statefeedback.py`` 與 ``analysis/estimation.py`` 設計，
+``add_state_feedback`` 與 ``add_estimator`` 把設計的結果加入模型。
+"""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 
+from labcontrol.blocks.linear import (
+    check_matrix,
+    read_matrices,
+    read_vector,
+    state_space_params,
+)
 from labcontrol.core.block import Block, BlockState, InitContext, Signals
-from labcontrol.core.signals import SignalKind
+from labcontrol.core.model import Model
+from labcontrol.core.signals import Shape, SignalKind
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -16,11 +29,44 @@ from labcontrol.core.spec import (
     exact_seconds,
 )
 
-# 離散狀態「phase」的值。
+if TYPE_CHECKING:
+    from labcontrol.analysis.estimation import Estimator
+    from labcontrol.analysis.statefeedback import StateFeedback as StateFeedbackDesign
+
+_LIMIT = ParamSpec(
+    "limit",
+    "輸出限制",
+    "none",
+    ParamKind.CHOICE,
+    choices={"none": "沒有限制", "upper": "只有上限", "lower": "只有下限", "both": "上下限都有"},
+)
+_TIMING = (
+    ParamSpec(
+        "timing",
+        "執行方式",
+        "continuous",
+        ParamKind.CHOICE,
+        choices={"continuous": "連續", "discrete": "離散"},
+    ),
+    ParamSpec("period", "取樣週期", 0.01, unit="s", minimum=1e-9, description="離散執行時使用"),
+)
+
+_MARGIN = 1e-9  # 估計的誤差剛好不衰減時，允許的捨入誤差
+
+# PID 的離散狀態「phase」的值。
 _NEW, _AUTO, _MANUAL = 0.0, 1.0, 2.0
 
 
-class PID(Block):
+class _Timed(Block):
+    """規格的參數須包含 ``_TIMING``，由使用者選擇連續或離散執行。"""
+
+    def define_sample_time(self) -> SampleTime:
+        if self.params["timing"] == "discrete":
+            return SampleTime.discrete(exact_seconds(self.params["period"]))
+        return SampleTime.continuous()
+
+
+class PID(_Timed):
     """並聯式 PID：P、I、D 三項相加後限制輸出。
 
     ``x`` 是控制用的狀態 [積分項, 微分濾波器的輸出]，連續執行時是連續狀態，離散執行時是離散狀態。
@@ -54,18 +100,7 @@ class PID(Block):
                 choices={"error": "誤差", "measurement": "量測值"},
             ),
             ParamSpec("initial_integral", "積分項初始值", 0.0),
-            ParamSpec(
-                "limit",
-                "輸出限制",
-                "none",
-                ParamKind.CHOICE,
-                choices={
-                    "none": "沒有限制",
-                    "upper": "只有上限",
-                    "lower": "只有下限",
-                    "both": "上下限都有",
-                },
-            ),
+            _LIMIT,
             ParamSpec("lower", "下限", -1.0, tunable=True, description="限制包含下限時使用"),
             ParamSpec("upper", "上限", 1.0, tunable=True, description="限制包含上限時使用"),
             ParamSpec(
@@ -96,16 +131,7 @@ class PID(Block):
                 ParamKind.CHOICE,
                 choices={"hold": "由目前輸出接續", "direct": "直接使用手動輸入"},
             ),
-            ParamSpec(
-                "timing",
-                "執行方式",
-                "continuous",
-                ParamKind.CHOICE,
-                choices={"continuous": "連續", "discrete": "離散"},
-            ),
-            ParamSpec(
-                "period", "取樣週期", 0.01, unit="s", minimum=1e-9, description="離散執行時使用"
-            ),
+            *_TIMING,
         ),
         SampleTime.continuous(),
     )
@@ -136,11 +162,6 @@ class PID(Block):
         self._tracking = p["tracking_time"] if p["anti_windup"] == "back_calculation" else None
         self._on_error = p["derivative_on"] == "error"
         self._hold = p["manual_start"] == "hold"
-
-    def define_sample_time(self) -> SampleTime:
-        if self.params["timing"] == "discrete":
-            return SampleTime.discrete(exact_seconds(self.params["period"]))
-        return SampleTime.continuous()
 
     def initialize(self, context: InitContext) -> BlockState:
         x = [self.params["initial_integral"], 0.0]
@@ -259,4 +280,382 @@ class PID(Block):
         return np.array([raw - x for x in limits], dtype=np.float64)
 
 
-BLOCKS: tuple[type[Block], ...] = (PID,)
+def _port_shape(size: int) -> Shape:
+    return () if size == 1 else (size,)
+
+
+def _narrow(matrix: np.ndarray) -> np.ndarray:
+    """只有一行時去掉該維度，``np.dot`` 才能直接乘上純量的訊號。"""
+    return matrix[:, 0] if matrix.shape[1] == 1 else matrix
+
+
+class StateFeedback(_Timed):
+    """u = -K x + N r，或 u = -K x + Ki ∫(r - y) dt，之後限制輸出。
+
+    誤差的積分在連續執行時是連續狀態，離散執行時是離散狀態。連續執行的離散狀態記住各個積分
+    是否暫停，只在主要時間步改變，求解器的試算才不會時而積分、時而停止。
+    """
+
+    spec = BlockSpec(
+        "labcontrol.control.state_feedback",
+        "狀態回授",
+        "控制器",
+        "由全部的狀態計算輸出，增益由極點配置或 LQR 求得，可以加上誤差的積分",
+        (
+            PortSpec("x", "狀態"),
+            PortSpec("r", "命令", required=False, default=0.0),
+        ),
+        (PortSpec("u", "輸出"),),
+        (
+            ParamSpec(
+                "gain",
+                "狀態的增益",
+                [[1.0]],
+                ParamKind.ARRAY,
+                ndim=(0, 1, 2),
+                tunable=True,
+                description="K，每個輸出一列、每個狀態一行",
+            ),
+            ParamSpec(
+                "command",
+                "跟隨命令的方式",
+                "gain",
+                ParamKind.CHOICE,
+                choices={"gain": "命令的倍率", "integral": "誤差的積分"},
+            ),
+            ParamSpec(
+                "reference_gain",
+                "命令的倍率",
+                0.0,
+                ParamKind.ARRAY,
+                ndim=(0, 1, 2),
+                tunable=True,
+                description="N，每個輸出一列、每個命令一行；使用命令的倍率時才需要",
+            ),
+            ParamSpec(
+                "integral_gain",
+                "積分的增益",
+                1.0,
+                ParamKind.ARRAY,
+                ndim=(0, 1, 2),
+                tunable=True,
+                description="Ki，每個輸出一列、每個命令一行；使用誤差的積分時才需要",
+            ),
+            ParamSpec(
+                "initial_integral",
+                "誤差積分的初始值",
+                0.0,
+                ParamKind.ARRAY,
+                ndim=(0, 1),
+                description="還沒有乘上 Ki",
+            ),
+            _LIMIT,
+            ParamSpec(
+                "lower",
+                "下限",
+                -1.0,
+                ParamKind.ARRAY,
+                ndim=(0, 1),
+                tunable=True,
+                description="限制包含下限時使用",
+            ),
+            ParamSpec(
+                "upper",
+                "上限",
+                1.0,
+                ParamKind.ARRAY,
+                ndim=(0, 1),
+                tunable=True,
+                description="限制包含上限時使用",
+            ),
+            *_TIMING,
+        ),
+        SampleTime.continuous(),
+    )
+
+    def prepare(self) -> None:
+        p = self.params
+        k = np.atleast_2d(p["gain"])  # 一維是一列
+        m = len(k)
+        self._discrete = p["timing"] == "discrete"
+        self._integral = p["command"] == "integral"
+        name, label = (
+            ("integral_gain", "積分的增益") if self._integral else ("reference_gain", "命令的倍率")
+        )
+        follow = p[name]
+        if follow.ndim == 0 and follow == 0:
+            follow = np.zeros((m, 1))  # 純量 0 表示不使用命令
+        elif follow.ndim == 1:  # 只有一個輸出時是一列，否則是一行
+            follow = follow[None, :] if m == 1 else follow[:, None]
+        else:
+            follow = np.atleast_2d(follow)
+        fix = "每個輸出一列（列數和「狀態的增益」相同）、每個命令一行"
+        check_matrix(self, label, follow, (m, follow.shape[1]), fix)
+        self._outputs, self._states, self._commands = m, k.shape[1], follow.shape[1]
+        self._initial = read_vector(self, "initial_integral", self._commands, "命令")
+        limit = p["limit"]
+        infinite = np.full(m, np.inf)
+        upper = read_vector(self, "upper", m, "輸出")
+        lower = read_vector(self, "lower", m, "輸出")
+        self._upper = upper if limit in ("upper", "both") else infinite
+        self._lower = lower if limit in ("lower", "both") else -infinite
+        if np.any(self._lower >= self._upper):
+            raise ParameterError(
+                "參數「下限」沒有小於「上限」", fix="讓每個輸出的下限小於上限", block=self.name
+            )
+        self._limited = limit != "none"
+        self._k, self._follow = _narrow(k), _narrow(follow)
+        self._matrix = follow
+
+    def define_inputs(self) -> tuple[PortSpec, ...]:
+        command = _port_shape(self._commands)
+        ports = (
+            PortSpec("x", "狀態", shape=_port_shape(self._states)),
+            PortSpec(
+                "r",
+                "命令",
+                shape=command,
+                feedthrough=not self._integral and bool(self._matrix.any()),
+                required=False,
+                default=0.0,
+            ),
+        )
+        if not self._integral:
+            return ports
+        return (*ports, PortSpec("y", "量測值", shape=command, feedthrough=False))
+
+    def define_outputs(self) -> tuple[PortSpec, ...]:
+        return (PortSpec("u", "輸出", shape=_port_shape(self._outputs)),)
+
+    def initialize(self, context: InitContext) -> BlockState:
+        if not self._integral:
+            return BlockState()
+        if self._discrete:
+            return BlockState(discrete=self._initial)
+        return BlockState(self._initial, np.zeros(self._commands))
+
+    # --- 計算 ---
+
+    def _raw(self, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        """限制之前的輸出，每個輸出一個元素。"""
+        raw = -np.dot(self._k, u[0])
+        if self._integral:
+            return raw + np.dot(self._matrix, xd if self._discrete else xc)
+        # 命令沒有作用時不是直接饋通，收到的是 None
+        return raw if u[1] is None else raw + np.dot(self._follow, u[1])
+
+    def _frozen(self, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        """哪些積分須暫停：有輸出已到上下限，而且繼續積分只會使它更超出。"""
+        if not self._limited:
+            return np.zeros(self._commands, dtype=bool)
+        raw = self._raw(u, xc, xd)[:, None]
+        push = self._matrix * self._error(u)  # 每個積分使每個輸出改變的方向
+        high, low = raw >= self._upper[:, None], raw <= self._lower[:, None]
+        return ((high & (push > 0)) | (low & (push < 0))).any(axis=0)
+
+    @staticmethod
+    def _error(u: Signals) -> np.ndarray:
+        return np.atleast_1d(u[1] - u[2])
+
+    # --- 執行方法 ---
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        y = self._raw(u, xc, xd)
+        if self._limited:
+            y = np.clip(y, self._lower, self._upper)
+        return (y[0] if self._outputs == 1 else y,)
+
+    def derivatives(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        if not xc.size:
+            return xc
+        return np.where(xd > 0, 0.0, self._error(u))
+
+    def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        if not self._integral:
+            return xd
+        frozen = self._frozen(u, xc, xd)
+        if self._discrete:
+            return xd + np.where(frozen, 0.0, self.params["period"] * self._error(u))
+        return frozen.astype(np.float64)
+
+    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        """限制之前的輸出到達上下限的時刻；和 PID 相同，有積分暫停時不尋找。"""
+        if not self._limited:
+            return np.zeros(0)
+        limits = [x for x in (self._lower, self._upper) if np.isfinite(x[0])]
+        if xd.any():
+            return np.ones(len(limits) * self._outputs)
+        raw = self._raw(u, xc, xd)
+        return np.concatenate([raw - x for x in limits])
+
+
+class StateEstimator(_Timed):
+    """由受控體的輸入與量測估計全部的狀態，增益固定；公式和 ``analysis/estimation.py`` 相同。
+
+    狀態在離散執行時是取得這一次的量測之前的預測，在連續執行時就是估計值。
+    """
+
+    spec = BlockSpec(
+        "labcontrol.control.state_estimator",
+        "狀態估計",
+        "控制器",
+        "觀測器或卡爾曼濾波：由受控體的輸入與量測估計全部的狀態",
+        (PortSpec("u", "受控體的輸入", feedthrough=False), PortSpec("y", "量測值")),
+        (PortSpec("x", "估計的狀態"),),
+        (
+            *state_space_params(0.0),
+            ParamSpec(
+                "gain",
+                "估計的增益",
+                0.5,
+                ParamKind.ARRAY,
+                ndim=(0, 1, 2),
+                tunable=True,
+                description="每個狀態一列、每個量測一行；離散執行且使用這一次的量測時是 M，否則是 L",
+            ),
+            ParamSpec(
+                "current",
+                "使用這一次的量測",
+                True,
+                ParamKind.BOOLEAN,
+                description="離散執行時使用；否則只使用之前的量測",
+            ),
+            *_TIMING,
+        ),
+        SampleTime.continuous(),
+    )
+
+    def prepare(self) -> None:
+        a, b, c, d = read_matrices(self)
+        n, p = len(a), len(c)
+        gain = self.params["gain"]
+        if gain.ndim == 1:  # 只有一個量測時是一行，否則是一列
+            gain = gain[:, None] if p == 1 else gain[None, :]
+        gain = np.atleast_2d(gain)
+        fix = "每個狀態一列、每個量測一行；離散執行且使用這一次的量測時填 M，否則填 L"
+        check_matrix(self, "估計的增益", gain, (n, p), fix)
+        self._initial = read_vector(self, "initial_state", n, "狀態")
+        self._discrete = self.params["timing"] == "discrete"
+        corrected = self._discrete and self.params["current"]
+        with np.errstate(all="ignore"):
+            enter = a @ gain if corrected else gain
+            matrix = a - enter @ c
+        self._check_stable(matrix)
+        self._sizes = n, b.shape[1], p
+        # 下一個狀態（或微分）= a x + b u + l y，估計值 = x + m (y - C x - D u)
+        self._a = matrix
+        self._b, self._l = _narrow(b - enter @ d), _narrow(enter)
+        self._see = np.eye(n) - gain @ c if corrected else np.eye(n)
+        self._corrected = corrected and bool(gain.any())
+        self._from_u, self._from_y = _narrow(-gain @ d), _narrow(gain)
+        self._direct = self._corrected and bool((gain @ d).any())
+
+    def _check_stable(self, matrix: np.ndarray) -> None:
+        """誤差會愈來愈大時拒絕，通常是增益填錯。剛好在界線上時允許。"""
+        if not np.isfinite(matrix).all():
+            raise ParameterError(
+                "矩陣和增益相乘的結果太大，無法計算", fix="檢查係數與單位", block=self.name
+            )
+        poles = np.linalg.eigvals(matrix)
+        if self._discrete:
+            bad = np.abs(poles).max() > 1 + _MARGIN
+        else:
+            bad = poles.real.max() > _MARGIN * np.abs(poles).max()
+        if bad:
+            raise ParameterError(
+                "這個增益使估計的誤差愈來愈大",
+                fix="檢查增益的正負號，以及 A、B、C、D 是否和執行方式（連續或離散）相同；"
+                "離散執行且使用這一次的量測時填 M（update_gain），否則填 L（gain）",
+                block=self.name,
+            )
+
+    def define_inputs(self) -> tuple[PortSpec, ...]:
+        _, inputs, measured = self._sizes
+        return (
+            PortSpec("u", "受控體的輸入", shape=_port_shape(inputs), feedthrough=self._direct),
+            PortSpec("y", "量測值", shape=_port_shape(measured), feedthrough=self._corrected),
+        )
+
+    def define_outputs(self) -> tuple[PortSpec, ...]:
+        return (PortSpec("x", "估計的狀態", shape=_port_shape(self._sizes[0])),)
+
+    def initialize(self, context: InitContext) -> BlockState:
+        if self._discrete:
+            return BlockState(discrete=self._initial)
+        return BlockState(self._initial)
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        x = xd if self._discrete else xc
+        if self._corrected:
+            x = np.dot(self._see, x) + np.dot(self._from_y, u[1])
+            if self._direct:
+                x = x + np.dot(self._from_u, u[0])
+        return (x[0] if x.size == 1 else x,)
+
+    def _advance(self, u: Signals, x: np.ndarray) -> np.ndarray:
+        return np.dot(self._a, x) + np.dot(self._b, u[0]) + np.dot(self._l, u[1])
+
+    def derivatives(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        return xc if self._discrete else self._advance(u, xc)
+
+    def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        return self._advance(u, xd) if self._discrete else xd
+
+
+# --- 由設計的結果建立 ---
+
+
+def _execution(sample_time: float | None) -> dict[str, Any]:
+    if sample_time is None:
+        return {"timing": "continuous"}
+    return {"timing": "discrete", "period": sample_time}
+
+
+def add_state_feedback(
+    model: Model,
+    design: StateFeedbackDesign,
+    name: str | None = None,
+    *,
+    lower: Any = None,
+    upper: Any = None,
+) -> str:
+    """把 ``lqr`` 或 ``place_poles`` 的結果加入模型，回傳模組的識別碼。
+
+    ``lower`` 與 ``upper`` 是輸出的下限與上限（致動器的極限），不填時沒有限制。
+    有積分控制時另有輸入 ``y``，依 ``design.tracked`` 的順序接上受控體的輸出。
+    """
+    params: dict[str, Any] = {"gain": design.gain, **_execution(design.plant.sample_time)}
+    if design.integral_gain is not None:
+        params |= {"command": "integral", "integral_gain": design.integral_gain}
+    elif design.reference_gain is not None:
+        params["reference_gain"] = design.reference_gain
+    limits = {k: v for k, v in (("lower", lower), ("upper", upper)) if v is not None}
+    if limits:
+        params |= limits
+        params["limit"] = "both" if len(limits) == 2 else next(iter(limits))
+    return model.add(StateFeedback.spec.type_id, name, params)
+
+
+def add_estimator(
+    model: Model, design: Estimator, name: str | None = None, *, initial_state: Any = 0.0
+) -> str:
+    """把 ``place_observer`` 或 ``kalman`` 的結果加入模型，回傳模組的識別碼。
+
+    輸入 ``u`` 接受控體實際的輸入（限制之後），``y`` 依 ``design.measured`` 的順序接上量測。
+    ``initial_state`` 是一開始估計的狀態。
+    """
+    plant, rows = design.plant, list(design.measured)
+    params = {
+        "a": plant.a,
+        "b": plant.b,
+        "c": plant.c[rows],
+        "d": plant.d[rows],
+        "gain": design.gain if design.update_gain is None else design.update_gain,
+        "current": design.current,
+        "initial_state": initial_state,
+        **_execution(plant.sample_time),
+    }
+    return model.add(StateEstimator.spec.type_id, name, params)
+
+
+BLOCKS: tuple[type[Block], ...] = (PID, StateFeedback, StateEstimator)

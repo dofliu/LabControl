@@ -1,6 +1,6 @@
 # 使用說明
 
-適用版本：0.3.1。本檔只說明已經可以使用的功能。
+適用版本：0.4.0。本檔只說明已經可以使用的功能。
 
 ## 安裝
 
@@ -500,10 +500,10 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [數學](blocks/math.md)：加減、乘除、增益、絕對值、最大最小、數學函數。
 - [邏輯與路由](blocks/logic.md)：比較、邏輯、切換開關、合併、分解。
 - [連續動態](blocks/continuous.md)：積分、轉移函數、狀態空間。
-- [離散動態](blocks/discrete.md)：單位延遲、零階保持、離散轉移函數。
+- [離散動態](blocks/discrete.md)：單位延遲、零階保持、離散轉移函數、離散狀態空間。
 - [非線性](blocks/nonlinear.md)：飽和、死區、遲滯。
 - [輸出](blocks/output.md)：示波器資料、終端、記錄到工作區。
-- [控制器](blocks/control.md)：PID。
+- [控制器](blocks/control.md)：PID、狀態回授、狀態估計（觀測器與卡爾曼濾波）。
 - [訊號處理](blocks/signal.md)：濾波器、二階區段濾波器、FIR 濾波器、移動平均、RMS、峰值。
 - [感測與致動](blocks/actuators.md)：位置伺服。
 - [自訂](blocks/custom.md)：Python 函數。
@@ -2268,7 +2268,7 @@ kp = 4.83，積分時間 86.8 秒
 
 ## 狀態回授
 
-由希望的極點位置（極點配置）或權重（LQR）求狀態回授的增益，可以加上積分控制，使輸出跟隨命令。連續與離散系統、一個或多個輸入都可以使用。目前只能以 Python 或在[主控台](#使用主控台)中使用，圖形介面與對應的模組在後續的項目加入。
+由希望的極點位置（極點配置）或權重（LQR）求狀態回授的增益，可以加上積分控制，使輸出跟隨命令。連續與離散系統、一個或多個輸入都可以使用。設計目前只能以 Python 或在[主控台](#使用主控台)中使用，結果可以填入[狀態回授模組](blocks/control.md#狀態回授-state_feedback)，或以 Python [加入模型](#把控制器加入模型)；設計的圖形介面在後續的項目加入。
 
 ```python
 import numpy as np
@@ -2338,7 +2338,7 @@ K = [ -82.12  -44.24 -137.43  -19.01] ，Ki = -57.2
 | `notes` | 需要注意的事 |
 
 - **須知道全部的狀態。** 沒有量測的狀態以[狀態估計](#狀態估計)求得。
-- **沒有考慮致動器飽和。** 用 `control` 檢查命令改變時需要多大的輸出，並以非線性模型模擬確認。有積分時，飽和期間須停止積分。
+- **沒有考慮致動器飽和。** 用 `control` 檢查命令改變時需要多大的輸出，並以非線性模型模擬確認。有積分時，飽和期間須停止積分；狀態回授模組填入上下限後會自動處理。
 - **極點愈遠離原本的位置，增益愈大**，也愈容易受雜訊、延遲與模型誤差影響。相位裕度的大小低於 30 度時提醒；負值表示相位超前時會先到達界線。
 - **權重的起點**可以用 1 ÷ 可以接受的最大值²，再依模擬調整。連續系統的一個輸入 LQR 至少有 60 度的相位裕度；離散系統、加上觀測器或狀態有延遲時沒有這項保證。
 - 離散系統的成本是各次取樣的總和，不是積分。沿用連續系統的 Q 與 R 時，結果接近但不相同；積分的權重也是如此。
@@ -2349,7 +2349,7 @@ K = [ -82.12  -44.24 -137.43  -19.01] ，Ki = -57.2
 
 ## 狀態估計
 
-只有部分的狀態有感測器時，由輸入與量測的輸出估計全部的狀態，例如由位置估計速度；再以估計值取代[狀態回授](#狀態回授)需要的狀態。連續與離散系統、一個或多個量測都可以使用。目前只能以 Python 或在[主控台](#使用主控台)中使用，圖形介面與對應的模組在後續的項目加入。
+只有部分的狀態有感測器時，由輸入與量測的輸出估計全部的狀態，例如由位置估計速度；再以估計值取代[狀態回授](#狀態回授)需要的狀態。連續與離散系統、一個或多個量測都可以使用。設計目前只能以 Python 或在[主控台](#使用主控台)中使用，結果可以填入[狀態估計模組](blocks/control.md#狀態估計-state_estimator)，或以 Python [加入模型](#把控制器加入模型)；設計的圖形介面在後續的項目加入。
 
 ```python
 import numpy as np
@@ -2448,6 +2448,81 @@ print(f"控制器有 {whole.controller.order} 個狀態、{whole.controller.inpu
 - 控制器本身不穩定時提醒：量測中斷或輸出飽和時，它的輸出可能持續變大。
 - 各狀態或量測的單位相差約 10⁷ 倍以上時，可能誤判為看不到，須換成大小相近的單位。
 - 只處理固定的增益，不包含隨時間改變的卡爾曼濾波，也沒有考慮致動器飽和。
+
+## 把控制器加入模型
+
+以[狀態回授](#狀態回授)與[狀態估計](#狀態估計)設計的結果，可以用 Python 加入模型，不必自行填入矩陣：
+
+- **`add_state_feedback(模型, 狀態回授, 名稱, lower=…, upper=…)`**：加入狀態回授模組，並填入致動器的上下限。
+- **`add_estimator(模型, 估計器, 名稱, initial_state=…)`**：加入狀態估計模組。
+- **`add_system(模型, 線性系統, 名稱, initial_state=…)`**：加入狀態空間或離散狀態空間模組，由系統是連續或離散決定。`output_feedback` 的 `controller` 也可以這樣加入，但它沒有上下限。
+
+三個函式都傳回模組的識別碼。在圖形介面中，則由模組面板加入模組，再填入設計得到的矩陣。
+
+以下控制一個質量 0.5 kg 的滑台：只量測位置，推力最多 2 N，另有 0.3 N 的固定干擾。
+
+```python
+from labcontrol.analysis.discretization import discretize
+from labcontrol.analysis.estimation import place_observer
+from labcontrol.analysis.statefeedback import lqr
+from labcontrol.analysis.systems import state_space
+from labcontrol.blocks.control import add_estimator, add_state_feedback
+from labcontrol.blocks.library import load_library
+from labcontrol.blocks.linear import add_system
+from labcontrol.core.model import Model
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.simulation import Simulation
+
+# 狀態是位置與速度，輸入是推力，每 0.01 秒取樣一次
+cart = state_space([[0, 1], [0, 0]], [0, 1 / 0.5], [1, 0])
+digital = discretize(cart, 0.01).system
+control = lqr(digital, [100, 0], 0.1, tracked=0, integral_weight=20000)
+observer = place_observer(digital, [0.7, 0.72])
+
+model = Model(load_library())
+target = model.add("labcontrol.sources.constant", "目標", {"value": 0.2})
+push = model.add("labcontrol.sources.constant", "干擾", {"value": 0.3})
+total = model.add("labcontrol.math.sum", "合力", {"signs": "++"})
+plant = add_system(model, cart, "滑台")
+estimate = add_estimator(model, observer, "狀態估計")
+feedback = add_state_feedback(model, control, "狀態回授", lower=-2, upper=2)
+scope = model.add("labcontrol.output.scope", "紀錄", {"inputs": 2})
+for source, target_port in [
+    ((target, "y"), (feedback, "r")),
+    ((plant, "y"), (feedback, "y")),
+    ((estimate, "x"), (feedback, "x")),
+    ((plant, "y"), (estimate, "y")),
+    ((feedback, "u"), (estimate, "u")),
+    ((feedback, "u"), (total, "u1")),
+    ((push, "y"), (total, "u2")),
+    ((total, "y"), (plant, "u")),
+    ((plant, "y"), (scope, "u1")),
+    ((feedback, "u"), (scope, "u2")),
+]:
+    model.connect(source, target_port)
+
+with Simulation(compile_model(model), step="0.01") as simulation:
+    simulation.run(5)
+record = simulation.result["紀錄"]
+position, force = (series.values for series in record.series)
+print(f"推力最大 {force.max():.2f} N、最小 {force.min():.2f} N")
+for second in (0.2, 0.5, 1, 2, 5):
+    k = round(second * 100)
+    print(f"{record.time[k]:.1f} s：位置 {position[k]:.4f} m、推力 {force[k]:.3f} N")
+```
+
+輸出：
+
+```text
+推力最大 2.00 N、最小 -1.79 N
+0.2 s：位置 0.0697 m、推力 0.261 N
+0.5 s：位置 0.2053 m、推力 -1.175 N
+1.0 s：位置 0.1990 m、推力 -0.289 N
+2.0 s：位置 0.2000 m、推力 -0.300 N
+5.0 s：位置 0.2000 m、推力 -0.300 N
+```
+
+推力最後是 -0.3 N，剛好抵消干擾，位置沒有誤差。
 
 ## 模型的線性化
 
@@ -2952,7 +3027,7 @@ labcontrol controller 模型檔 控制器 -o controller.cpp
 子系統須符合以下條件，不符合時會列出每一個模組與修正方式：
 
 - **每個輸入先接零階保持**，取樣週期都相同，偏移是 0。控制板只在取樣時刻計算，沒有零階保持時，模擬的結果會和控制板不同。
-- **只使用可以轉換的模組**：常數；全部的數學、邏輯與路由、離散動態、非線性模組；離散執行的 PID；濾波器、二階區段濾波器、FIR 濾波器與移動平均。連續動態、RMS 與峰值、自訂程式碼、硬體 I/O 與常數以外的訊號源不能轉換，須放在子系統外。
+- **只使用可以轉換的模組**：常數；全部的數學、邏輯與路由、非線性模組；單位延遲、零階保持與離散轉移函數；離散執行的 PID；濾波器、二階區段濾波器、FIR 濾波器與移動平均。連續動態、離散狀態空間、狀態回授、狀態估計、RMS 與峰值、自訂程式碼、硬體 I/O 與常數以外的訊號源不能轉換，須放在子系統外。
 - 示波器資料、記錄到工作區與終端會略過，其他部分不受影響。
 - **輸入最多 31 個數值，輸出最多 32 個**，這是和控制板通訊的限制。向量的每個元素各算一個。
 

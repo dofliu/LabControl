@@ -5,11 +5,11 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個、6 個訊號處理、1 個感測與致動與 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、6 個訊號處理、3 個控制設計、1 個感測與致動與 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 ## 基本模組
 
-訊號處理、感測與致動以外的模組是 M1 的首批模組。
+訊號處理、感測與致動、離散狀態空間、狀態回授與狀態估計以外的模組是 M1 的首批模組。狀態估計可以用於觀測器與卡爾曼濾波，狀態回授可以用於極點配置與 LQR。
 
 | 類別 | 名稱 | 狀態 | 測試 | 實機驗證 | 工作項目 |
 |---|---|---|---|---|---|
@@ -37,6 +37,7 @@
 | 離散動態 | [單位延遲](blocks/discrete.md) | 完成 | `test_discrete.py` | 不適用 | M1-10 |
 | 離散動態 | [零階保持](blocks/discrete.md) | 完成 | `test_discrete.py` | 不適用 | M1-10 |
 | 離散動態 | [離散轉移函數](blocks/discrete.md) | 完成 | `test_discrete.py` | 不適用 | M1-10 |
+| 離散動態 | [離散狀態空間](blocks/discrete.md) | 完成 | `test_control_design.py` | 不適用 | M5-11a |
 | 非線性與查表 | [飽和](blocks/nonlinear.md) | 完成 | `test_nonlinear.py` | 不適用 | M1-11 |
 | 非線性與查表 | [死區](blocks/nonlinear.md) | 完成 | `test_nonlinear.py` | 不適用 | M1-11 |
 | 非線性與查表 | [遲滯](blocks/nonlinear.md) | 完成 | `test_nonlinear.py` | 不適用 | M1-11 |
@@ -44,6 +45,8 @@
 | 輸出與顯示 | [終端](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 輸出與顯示 | [記錄到工作區](blocks/output.md) | 完成 | `test_output.py` | 不適用 | M1-12 |
 | 控制器 | [PID](blocks/control.md) | 完成 | `test_control.py` | 不適用 | M1-14 |
+| 控制器 | [狀態回授](blocks/control.md) | 完成 | `test_control_design.py` | 不適用 | M5-11a |
+| 控制器 | [狀態估計](blocks/control.md) | 完成 | `test_control_design.py` | 不適用 | M5-11a |
 | 訊號處理 | [濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
 | 訊號處理 | [二階區段濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
 | 訊號處理 | [FIR 濾波器](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
@@ -116,8 +119,8 @@
 | [根軌跡](USER_GUIDE.md#根軌跡)：增益改變時的閉迴路極點、分離點、和虛軸或單位圓的交點、穩定的增益範圍、漸近線，以及由位置求增益，連續與離散 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_rootlocus.py` | M5-6 |
 | [離散化](USER_GUIDE.md#離散化)：零階保持、雙線性（可指定對準的頻率）與匹配極零點，比較前後的頻率響應，取樣太慢時提醒 | 完成，目前只能以 Python 使用；介面在 M5-13 | `test_discretization.py` | M5-7 |
 | [PID 整定](USER_GUIDE.md#pid-整定)：由線性系統或步階響應求 P、PI、PD 與 PID 的增益，指定交越頻率或頻寬與相位裕度，包含延遲與離散執行；由步階響應估計一階加延遲的模型 | 完成，目前只能以 Python 使用；介面在 M5-13。步階響應只以產生的資料測試過，尚未以實際的量測確認 | `test_tuning.py` | M5-8 |
-| [狀態回授](USER_GUIDE.md#狀態回授)：極點配置與 LQR，可以加上積分控制，命令的倍率、裕度與干擾的影響，連續與離散，一個或多個輸入 | 完成，目前只能以 Python 使用；模組在 M5-11，介面在 M5-13 | `test_statefeedback.py` | M5-9 |
-| [狀態估計](USER_GUIDE.md#狀態估計)：觀測器與穩態的卡爾曼濾波，估計誤差的共變異數，連續雜訊的取樣換算，和狀態回授組成控制器後的裕度與干擾的影響，連續與離散，一個或多個量測 | 完成，目前只能以 Python 使用；模組在 M5-11，介面在 M5-13。只以模擬的雜訊測試過，尚未以實際的量測確認 | `test_estimation.py` | M5-10 |
+| [狀態回授](USER_GUIDE.md#狀態回授)：極點配置與 LQR，可以加上積分控制，命令的倍率、裕度與干擾的影響，連續與離散，一個或多個輸入 | 完成，設計目前只能以 Python 使用，結果可用於[模組](blocks/control.md)；介面在 M5-13 | `test_statefeedback.py` | M5-9 |
+| [狀態估計](USER_GUIDE.md#狀態估計)：觀測器與穩態的卡爾曼濾波，估計誤差的共變異數，連續雜訊的取樣換算，和狀態回授組成控制器後的裕度與干擾的影響，連續與離散，一個或多個量測 | 完成，設計目前只能以 Python 使用，結果可用於[模組](blocks/control.md)；介面在 M5-13。只以模擬的雜訊測試過，尚未以實際的量測確認 | `test_estimation.py` | M5-10 |
 | [讀取影片](USER_GUIDE.md#讀取影片)：逐格的影像與時刻，由使用者指定拍攝影格率 | 完成，由影片量測或 Python 使用；只以合成的影片測試過，需要選用套件 PyAV | `test_video.py` | R3-1、R3-10 |
 | [影片量測](USER_GUIDE.md#影片量測)：追蹤顏色標記，換算角度或位置，由指示燈找出命令的時刻，並列出誤差範圍 | 完成，可由工作區視窗或 Python 使用；只以合成的影像與影片測試過，尚未以實際拍攝的影片確認 | `test_tracking.py`、`test_video_gui.py` | R3-2、R3-3 |
 | [誤差比對](USER_GUIDE.md#誤差比對)：對齊模擬與量測的時間，RMSE、最大誤差、平均誤差與穩態誤差，並和量測的誤差範圍比較 | 完成，可由工作區視窗或 Python 使用；只以產生的資料與合成的影片測試過，尚未以實際的量測確認 | `test_comparison.py`、`test_compare_gui.py` | R3-4 |

@@ -1,4 +1,4 @@
-"""離散動態模組：單位延遲、零階保持、離散轉移函數。
+"""離散動態模組：單位延遲、零階保持、離散轉移函數、離散狀態空間。
 
 只在取樣時刻（偏移 + 整數 × 取樣週期）計算，兩次取樣之間輸出保持不變。
 """
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from labcontrol.blocks.linear import TransferFunctionBlock
+from labcontrol.blocks.linear import StateSpaceBlock, TransferFunctionBlock, state_space_params
 from labcontrol.core.block import Block, BlockState, InitContext, Signals
 from labcontrol.core.signals import Shape, SignalError, SignalKind, describe_shape
 from labcontrol.core.spec import (
@@ -185,4 +185,31 @@ class DiscreteTransferFunction(Sampled, TransferFunctionBlock):
         return self._advance(u, xd)
 
 
-BLOCKS: tuple[type[Block], ...] = (UnitDelay, ZeroOrderHold, DiscreteTransferFunction)
+class DiscreteStateSpace(Sampled, StateSpaceBlock):
+    """線性差分方程式，可有多個輸入與輸出。"""
+
+    spec = _spec(
+        "state_space",
+        "離散狀態空間",
+        "x[k+1] = A x[k] + B u[k]，y[k] = C x[k] + D u[k]",
+        PortSpec("u", "輸入", feedthrough=False),
+        PortSpec("y", "輸出"),
+        *state_space_params(0.5),
+    )
+
+    def initialize(self, context: InitContext) -> BlockState:
+        return BlockState(discrete=self._initial)
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        return self._output(u, xd)
+
+    def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        return self._advance(u, xd)
+
+
+BLOCKS: tuple[type[Block], ...] = (
+    UnitDelay,
+    ZeroOrderHold,
+    DiscreteTransferFunction,
+    DiscreteStateSpace,
+)

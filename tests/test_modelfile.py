@@ -95,6 +95,18 @@ CASES = [
         "discrete.transfer_function",
         {"numerator": [0.3, 0.1], "denominator": [1, -1.2, 0.5], "period": 0.05, "offset": 0.01},
     ),
+    (
+        "discrete.state_space",
+        {
+            "a": [[0.5, 0.2], [-0.1, 1 / 3]],
+            "b": [[1, 0], [0.3, 1]],
+            "c": [0.7, -1],
+            "d": [[0, 0.1]],
+            "initial_state": [0.3, -1],
+            "period": 0.05,
+            "offset": 0.01,
+        },
+    ),
     ("nonlinear.saturation", {"limit": "upper", "lower": -0.2, "upper": 0.6}),
     ("nonlinear.dead_zone", {"lower": -0.7, "upper": 0.1}),
     (
@@ -122,6 +134,36 @@ CASES = [
         },
     ),
     ("control.pid", {"ki": 3, "kd": 0.05, "limit": "upper", "timing": "discrete", "period": 0.05}),
+    (
+        "control.state_feedback",
+        {
+            "gain": [[1, 1 / 3], [0.2, -1]],
+            "command": "integral",
+            "integral_gain": [[2, 0], [0.5, 1]],
+            "initial_integral": [0.1, 0],
+            "limit": "both",
+            "lower": [-0.5, -0.8],
+            "upper": 0.7,
+            "timing": "discrete",
+            "period": 0.05,
+        },
+    ),
+    ("control.state_feedback", {"gain": [2, 0.3], "reference_gain": 1.7}),
+    ("control.state_feedback", {"command": "integral", "limit": "upper", "upper": 0.4}),
+    (
+        "control.state_estimator",
+        {
+            "a": [[1, 0.05], [0, 0.9]],
+            "b": [0, 0.05],
+            "c": [1, 0],
+            "d": 0.1,
+            "initial_state": [0.2, 0],
+            "gain": [0.3, 0.7],
+            "timing": "discrete",
+            "period": 0.05,
+        },
+    ),
+    ("control.state_estimator", {"current": False, "gain": 1 / 3}),
     (
         "signal.filter",
         {
