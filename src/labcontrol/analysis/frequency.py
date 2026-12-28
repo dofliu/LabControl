@@ -830,7 +830,11 @@ class _Curve:
         if self.gain and not self.flat_size:
             marks += [w for w in self.crossings(self.log, self.log_turns) if w > 0]
         low, high = min(marks) / 10, min(max(marks) * 10, self.top)
-        w = np.concatenate([*self.segments, self.log_turns, [low, high]])
+        extra = [low, high]
+        if low >= high:  # 離散系統的變化全部在取樣頻率的一半以上
+            low = high / 1000
+            extra = np.geomspace(low, high, 100)
+        w = np.concatenate([*self.segments, self.log_turns, extra])
         w = np.unique(w[(w >= low) & (w <= high)])
         # 計算時需要緊鄰極點的頻率，畫圖時只會得到沒有意義的極大值。
         for root in (*self.zeros_s, *self.poles_s):

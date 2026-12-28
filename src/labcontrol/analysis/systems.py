@@ -73,6 +73,7 @@ class LinearSystem:
     numerator: np.ndarray | None = None
     denominator: np.ndarray | None = None
     _roots: tuple[np.ndarray, np.ndarray] | None = None  # 直接指定的零點與極點
+    _lead: float | None = None  # 有零點與極點但沒有多項式時，最高次係數的比值
 
     @property
     def order(self) -> int:
@@ -142,13 +143,17 @@ class LinearSystem:
         """和零點相消的極點，也就是由輸入到輸出的關係中看不到的部分。只檢查單輸入單輸出。"""
         if self.inputs != 1 or self.outputs != 1:
             return ()
-        zeros = [(center, len(members)) for center, members in self._zero_roots.groups]
+        zeros = [center for center, members in self._zero_roots.groups for _ in members]
         rounding = self._pole_roots.rounding + self._zero_roots.rounding
         found = []
         for mode in self.modes:
             room = max(1e-9 * abs(mode.pole), rounding)
-            same = sum(count for center, count in zeros if abs(center - mode.pole) <= room)
-            found += [mode.pole] * min(mode.count, same)
+            for _ in range(mode.count):  # 一個零點只能和一個極點相消
+                nearest = min(zeros, key=lambda z: abs(z - mode.pole), default=math.inf)
+                if abs(nearest - mode.pole) > room:
+                    break
+                zeros.remove(nearest)
+                found.append(mode.pole)
         return tuple(found)
 
     @cached_property
@@ -252,7 +257,7 @@ class LinearSystem:
     @property
     def _gain(self) -> float | None:
         if self._roots is None or self.numerator is None:
-            return None
+            return self._lead
         return float(self.numerator[0])
 
     @cached_property

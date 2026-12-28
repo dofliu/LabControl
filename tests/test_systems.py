@@ -180,6 +180,10 @@ def test_cancelled_poles_are_reported(change):
     # 很接近但可以分辨的不算
     assert transfer_function([1, 1.0001], np.poly([-1, -2])).cancelled == ()
     assert transfer_function([1, 1e-4], [1, 1000, 0, 0]).cancelled == ()
+    # 兩個相近而分開的極點都離零點很近時，一個零點只能和其中一個相消
+    close = 1e-10
+    pair = state_space(np.diag([1, 1 + close]), [1, 1], [1, 1], sample_time=0.1)
+    assert len(pair.modes) == 2 and len(pair.cancelled) == 1
 
 
 def routh_changes(coefficients):

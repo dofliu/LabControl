@@ -569,6 +569,13 @@ def test_no_loop_gain_has_no_limits():
     assert nyquist(tf([0], [1, 1])).encirclements == 0
 
 
+def test_automatic_frequencies_when_everything_changes_above_half_the_rate():
+    system = transfer_function([1], [1, -math.exp(-100)], 0.01)
+    found = frequency_response(system)
+    assert len(found.frequency) >= 50 and found.frequency[-1] == pytest.approx(math.pi / 0.01)
+    assert found.magnitude == pytest.approx(1)
+
+
 def test_example_in_the_guide_prints_what_it_says(capsys):
     text = (Path(__file__).parents[1] / "docs" / "USER_GUIDE.md").read_text("utf-8")
     section = text.split("\n## 頻域分析\n")[1].split("\n## ")[0]
