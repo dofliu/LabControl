@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -710,7 +710,7 @@
 程式在 `analysis/systems.py`，以 `LinearSystem` 表示，M5 的其他項目都使用它。
 
 - **一律保存狀態空間**，由轉移函數建立時採用和「轉移函數」模組相同的實現，另外保留原本的多項式；由零點與極點建立時保留輸入的值。計算時使用最準確的一種。
-- **重複的極點**計算後會散開，m 次重複的誤差約是捨入誤差的 m 次方根。程式由特徵值的條件數估計各自的誤差，合併無法分辨的極點，並使用平均值，因為各自的誤差會互相抵銷。對角矩陣等不敏感的極點即使很接近也不合併。
+- **重複的極點**計算後會散開，m 次重複的誤差約是捨入誤差的 m 次方根。程式由特徵值的條件數估計各自的誤差，合併無法分辨的極點，並使用平均值，因為各自的誤差會互相抵銷。平均值的誤差由投影的大小估計，附近有其他極點時（例如取樣很快的雙積分器）比捨入誤差大得多。對角矩陣等不敏感的極點即使很接近也不合併。
 - **穩定性有三種結果。** 雙積分器或無阻尼振盪的極點因捨入誤差落在界線的任一側，直接比較會得到隨機的結論，因此列為臨界。
 - **零點**以 Emami-Naeini 與 Van Dooren 的方法先移除無限遠的零點。直接解廣義特徵值時，它們會變成很大的有限值，和真正的零點難以區分；這個方法也適用於輸入與輸出個數不同的系統。
 - 矩陣先調整各狀態、輸入與輸出的大小再計算，結果不受使用的單位影響。
@@ -729,6 +729,20 @@
 - 是否為 0 以兩種大小判斷。只看一側時，和資料中殘留的捨入誤差比較；兩側合起來看時，結果和狀態使用的單位無關。只用後者時，極點接近 0 的狀態會把一側的誤差平分到兩側，使 10⁻¹⁴ 看起來是 10⁻⁷。
 - **移除後比較頻率響應**，相對差距超過 10⁻⁶ 時表示移除了有影響的部分，改用較嚴的標準重做，不會悄悄改變系統。
 - 接近相消只有指定允許的變化時才移除。不會衰減的極點除外，因為頻率響應即使相差很小，時間響應仍會持續變大。
+
+### 頻域分析（已實作）
+
+程式在 `analysis/frequency.py`。
+
+- **交越頻率不由圖上的點內插。** 以零點與極點的微分公式找出倍率與相位全部的轉向處，兩個轉向之間只會變大或變小，再逐段求解。計算用的頻率以各個根和虛軸的距離為單位加密，很窄的共振不會漏掉。
+- **穩定性由閉迴路的極點判斷，不由裕度推論。** 多次交越或開迴路不穩定時，裕度的正負號不能表示是否穩定。
+- **增益裕度是一個範圍**（`lowest_gain` 到 `gain_margin`），因為開迴路不穩定或條件穩定時，倍率降低也會不穩定。界線可以在頻率 0、無限大（直接饋通）或取樣頻率的一半。
+- **相位連續計算**，每個根的相位各自連續，再相加。虛軸上的極點由右側繞過，因此減少 180 度，和奈奎斯特圖的繞行方向相同。
+- **奈奎斯特圖的圈數由曲線的點計算**，再和閉迴路的極點核對，不一致時拒絕。繞行的半徑須小於和其他零點、極點及閉迴路極點的距離，否則圈數會錯誤。
+- 每個頻率都是實數（例如 1/s²）或倍率都是 1 的系統，交越不是單獨的點，另外處理，只列出最接近界線的。
+- 離散系統的 z - p 以 `expm1` 計算，取樣很快而兩者都接近 1 時不會失去有效位數。
+- 由零點與極點計算的頻率響應先和原本的矩陣或係數比較，相對差距超過 10⁻⁶ 時拒絕。
+- python-control 的離散系統交越頻率有誤差（測試中該處的倍率和 1 相差達 1%），因此離散系統以代回轉移函數確認，和它只做粗略比對。
 
 ### 模型的線性化與平衡點（已實作）
 

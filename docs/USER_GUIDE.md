@@ -1730,7 +1730,7 @@ Hann 29.25 1.96
 
 ## 線性系統
 
-由轉移函數、零點與極點，或狀態空間的矩陣建立線性系統，檢查極點、零點、穩定性與穩態增益，並互相轉換。目前只能以 Python 或在[主控台](#使用主控台)中使用；圖形介面、頻率響應圖與控制器設計在後續的項目加入。
+由轉移函數、零點與極點，或狀態空間的矩陣建立線性系統，檢查極點、零點、穩定性與穩態增益，並互相轉換。目前只能以 Python 或在[主控台](#使用主控台)中使用；頻率響應與裕度見[頻域分析](#頻域分析)；圖形介面與控制器設計在後續的項目加入。
 
 ```python
 from labcontrol.analysis.systems import (
@@ -1870,6 +1870,80 @@ except LinearSystemError as error:
 - 不能控制或看不到，是指影響小到無法和捨入誤差分辨。影響很小但不是 0 的部分，實際上可能需要極大的輸入或極準確的感測器，這裡不會提醒。
 - 兩邊都有直接饋通的回授可能沒有唯一的解，此時會拒絕並說明原因。
 - 組合後最多 100 個狀態。
+
+## 頻域分析
+
+計算[線性系統](#線性系統)的頻率響應（波德圖）、奈奎斯特圖、增益裕度與相位裕度，以及頻寬。目前只能以 Python 或在[主控台](#使用主控台)中使用，圖形介面在後續的項目加入。
+
+```python
+from labcontrol.analysis.frequency import bandwidth, frequency_response, margins, nyquist
+from labcontrol.analysis.interconnection import feedback, series
+from labcontrol.analysis.systems import transfer_function
+from labcontrol.core.units import Quantity
+
+# 馬達的位置控制：電壓到角度，經過比例控制器
+plant = transfer_function([10], [0.05, 1.05, 1, 0])
+loop = series(0.5, plant)
+found = margins(loop)
+print(f"增益裕度 {found.gain_margin:.3g} 倍（{found.gain_margin_decibels:.3g} dB）")
+print(f"相位裕度 {found.phase_margin:.3g} 度，在 {found.phases[0].frequency:.3g} rad/s")
+print(f"最多可以再延遲 {1000 * found.delay_margin:.3g} ms")
+print(f"擾動最多放大 {found.sensitivity_peak:.3g} 倍")
+
+# 波德圖的資料；不填頻率時自動選擇範圍
+bode = frequency_response(loop, [1, 2, 10])
+print("倍率 (dB)", bode.decibels.round(2), "相位 (度)", bode.phase.round(1))
+
+closed = bandwidth(feedback(loop))
+print(f"閉迴路頻寬 {closed.frequency:.3g} rad/s（{closed.hertz:.3g} Hz），共振 {closed.peak:.3g} 倍")
+
+# 倍率乘上 6：超過增益裕度，曲線順時針圍繞 -1 兩圈
+curve = nyquist(series(6, loop))
+print(curve.closed_loop.value, curve.encirclements)
+
+# 本身不穩定的受控體：倍率太小時反而不穩定
+unstable = transfer_function([2], [1, -1])
+for note in margins(unstable).notes:
+    print("  ", note)
+
+# 離散系統只到取樣頻率的一半
+discrete = margins(transfer_function([0.5], [1, -1], Quantity(10, "ms")))
+print(f"{discrete.gain_margin:.4g} 倍，在 {discrete.gains[0].frequency:.4g} rad/s")
+```
+
+輸出：
+
+```text
+增益裕度 4.2 倍（12.5 dB）
+相位裕度 19.2 度，在 2.12 rad/s
+最多可以再延遲 158 ms
+擾動最多放大 3.27 倍
+倍率 (dB) [ 10.96   0.93 -27.03] 相位 (度) [-137.9 -159.1 -200.9]
+閉迴路頻寬 3.37 rad/s（0.536 Hz），共振 3.01 倍
+不穩定 -2
+   倍率降到 0.5 倍以下時也會變成不穩定；致動器飽和相當於降低倍率，須特別注意
+4 倍，在 314.2 rad/s
+```
+
+| 函式 | 用途 |
+|---|---|
+| `frequency_response(系統, 頻率)` | 各頻率的倍率（`magnitude`、`decibels`）與相位（`phase`，度） |
+| `margins(開迴路)` | 增益裕度、相位裕度、延遲裕度、和 -1 的最短距離，以及全部的交越頻率 |
+| `nyquist(開迴路)` | 封閉的曲線、圍繞 -1 的圈數與開迴路不穩定的極點個數 |
+| `bandwidth(閉迴路, 比例)` | 倍率降到穩態的 1/√2（約 -3 dB）的頻率，以及共振的高度 |
+
+- **填入哪個系統**：`margins` 與 `nyquist` 使用開迴路，也就是控制器、受控體與感測器串聯，並假設以負回授直接接回。`bandwidth` 使用 `feedback` 得到的閉迴路。只處理一個輸入與一個輸出，其他的先以 `channel` 選擇。
+- **頻率**的單位是 rad/s，結果另有 `hertz`。離散系統只到取樣頻率的一半。
+- **先看 `closed_loop`。** 它由閉迴路的極點判斷。不是穩定時，裕度不表示安全的程度，`notes` 會說明。
+- **`gain_margin` 與 `lowest_gain`** 是倍率的範圍：閉迴路目前穩定時，開迴路的倍率乘上兩者之間的任何數字都仍然穩定。沒有界線時分別是無限大與 0。致動器飽和相當於降低倍率，因此 `lowest_gain` 大於 0 時須特別注意。
+- **`phase_margin`** 取最接近界線的一個，倍率沒有經過 1 時是無限大。負值不一定表示不穩定，仍以 `closed_loop` 為準。
+- **`delay_margin`** 是閉迴路變成不穩定所需的額外延遲（秒），只在目前穩定時有意義。取樣、計算與通訊的延遲都要算在內；`margins` 不會自動加入。
+- **`distance`** 是奈奎斯特圖和 -1 的最短距離，倒數是 `sensitivity_peak`。它同時考慮倍率與相位；增益裕度與相位裕度都很大，而它很小時會提醒。
+- **相位連續變化**，不折回 ±180 度。頻率趨近 0 時，每個積分是 -90 度，倍率是負值時再減 180 度；經過虛軸上的極點時減少 180 度。
+- **奈奎斯特圖的圈數**以逆時針為正。閉迴路不穩定的極點個數 = `open_unstable` - `encirclements`。曲線經過 -1 時圈數沒有定義，是 None。`detour` 標示由外側繞過虛軸（離散是單位圓）上極點的圓弧，畫圖時可以不顯示。
+- **`bandwidth`** 要求系統穩定，且穩態的倍率不是 0。沒有降到界線時是無限大。
+- 開迴路的倍率低於 10⁻¹² 時，相位受捨入誤差影響，不列為交越。
+- 沒有考慮飽和、死區與量化等非線性，也沒有考慮模型的誤差；實際使用前仍須以模擬確認。
 
 ## 模型的線性化
 

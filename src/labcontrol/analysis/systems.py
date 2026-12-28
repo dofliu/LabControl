@@ -544,6 +544,7 @@ class _Roots:
     values: np.ndarray
     errors: np.ndarray
     size: float  # 計算誤差和它成正比，通常是矩陣的大小
+    matrix: np.ndarray | None = None  # 由這個矩陣的特徵值得到；直接指定時是 None
 
     @staticmethod
     def exact(values: np.ndarray) -> _Roots:
@@ -564,7 +565,7 @@ class _Roots:
         most = (_SAFETY * EPSILON) ** (1 / n) * size
         errors = np.minimum(_SAFETY * EPSILON * size * sensitivity, most)
         order = np.lexsort((values.imag, values.real))
-        return _Roots(_frozen(values.astype(np.complex128)[order]), errors[order], size)
+        return _Roots(_frozen(values.astype(np.complex128)[order]), errors[order], size, balanced)
 
     @property
     def rounding(self) -> float:
@@ -574,7 +575,33 @@ class _Roots:
     def room(self, center: complex) -> float:
         """一組根的平均值的誤差範圍；只有一個時使用它自己的誤差。"""
         alone = self.errors[self.values == center]
-        return max(self.rounding, float(alone.min(initial=math.inf)) if len(alone) == 1 else 0.0)
+        single = float(alone.min(initial=math.inf)) if len(alone) == 1 else 0.0
+        return max(self.rounding, single, self._means.get(center, 0.0))
+
+    @cached_property
+    def _means(self) -> dict[complex, float]:
+        """重複的根的平均值的誤差。附近有其他的根時，它比捨入誤差大得多，例如取樣很快的雙積分器。"""
+        if self.matrix is None:
+            return {}
+        found = {}
+        for center, members in self.groups:
+            if 1 < len(members) < len(self.values):
+                inside = np.isin(self.values, members)
+                form, _, count = scipy.linalg.schur(
+                    self.matrix,
+                    output="complex",
+                    sort=lambda x, inside=inside: bool(inside[np.abs(self.values - x).argmin()]),
+                )
+                if count != len(members):  # 分不開時不放寬
+                    continue
+                # 投影到這一組的方向時，誤差放大的倍數
+                tilt = scipy.linalg.solve_sylvester(
+                    form[:count, :count], -form[count:, count:], -form[:count, count:]
+                )
+                larger = math.sqrt(1 + float(np.linalg.norm(tilt)) ** 2)
+                most = float(self.errors[inside].max())
+                found[center] = min(self.rounding * larger, most)
+        return found
 
     def settled(self, origin: float) -> np.ndarray:
         values = self.values.copy()

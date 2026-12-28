@@ -420,3 +420,11 @@ def test_example_in_the_guide_prints_what_it_says(capsys):
     output = section.split("```text\n")[1].split("```")[0]
     exec(compile(code, "USER_GUIDE.md", "exec"), {})
     assert capsys.readouterr().out == output
+
+
+def test_repeated_pole_close_to_another_is_still_an_integrator():
+    # 平均值的誤差比捨入誤差大得多；曾經得到 -1e10 的穩態增益
+    exact = zero_pole_gain([0.994], [0.99, 1, 1], 4e-4, 0.01)
+    system = state_space(exact.a, exact.b, exact.c, exact.d, 0.01)
+    assert [(m.pole, m.count) for m in system.modes if m.count > 1] == [(1, 2)]
+    assert system.steady_gain[0, 0] == math.inf
