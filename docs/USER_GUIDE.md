@@ -2171,6 +2171,101 @@ print(discretize(controller, 0.1, Method.BILINEAR).notes[0])
 - 沒有包含計算與通訊的延遲。每次計算的結果延後一個取樣週期輸出時，另以 `series` 串聯 `transfer_function([1], [1, 0], 取樣週期)`。
 - 只能由連續換成離散，不能反過來，也不能改變離散系統的取樣週期。
 
+## PID 整定
+
+由受控體的線性系統或步階響應求 PID 的增益，使迴路在指定的頻率有指定的相位裕度，並列出整定後的裕度與響應指標。結果可以直接填入 [PID 模組](blocks/control.md#pid-pid)。目前只能以 Python 或在[主控台](#使用主控台)中使用，圖形介面在後續的項目加入。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.systems import transfer_function
+from labcontrol.analysis.tuning import ControllerKind, fit_step_model, tune_pid
+from labcontrol.analysis.workspace import Variable
+
+# 馬達的位置控制：指定交越頻率與相位裕度
+plant = transfer_function([8], [1, 2, 0])
+found = tune_pid(plant, ControllerKind.PD, crossover=6, phase_margin=65)
+print(f"kp = {found.kp:.4g}，kd = {found.kd:.4g}，濾波時間 {found.filter_time:.3g} 秒")
+print(f"相位裕度 {found.margins.phase_margin:.4g} 度，頻寬 {found.bandwidth.frequency:.3g} rad/s")
+print(f"超越量 {100 * found.step.overshoot:.2g}%，安定時間 {found.step.settling_time:.2g} 秒")
+print(f"命令改變 1 時，控制器的輸出一開始是 {found.first_output:.3g}")
+
+# 改以每 0.02 秒計算一次的程式執行，參數可以直接填入 PID 模組
+digital = tune_pid(plant, ControllerKind.PD, crossover=6, phase_margin=65, sample_time=0.02)
+print({name: v if isinstance(v, str) else round(v, 4) for name, v in digital.parameters.items()})
+
+# 由步階響應整定：加熱器的輸出由 30% 變成 50%（計算產生，不是實測資料）
+time = np.arange(0, 600, 1.0)
+rise = 16 * -np.expm1(-np.maximum(time - 60 - 12, 0) / 90)
+noise = 0.05 * np.random.default_rng(1).standard_normal(len(time))
+temperature = Variable("溫度", 40 + rise + noise, time=time)
+heater = Variable("加熱", np.where(time < 60, 30.0, 50.0), time=time)
+model = fit_step_model(temperature, heater)
+print(f"倍率 {model.gain:.3g}，時間常數 {model.time_constant:.3g} 秒，延遲 {model.delay:.3g} 秒")
+heating = tune_pid(model, ControllerKind.PI)  # 不指定頻率時自動選擇
+print(f"kp = {heating.kp:.3g}，積分時間 {heating.integral_time:.3g} 秒")
+print(f"交越頻率 {heating.crossover:.3g} rad/s，超越量 {100 * heating.step.overshoot:.2g}%")
+```
+
+輸出：
+
+```text
+kp = 2.837，kd = 0.5828，濾波時間 0.0205 秒
+相位裕度 65 度，頻寬 8.3 rad/s
+超越量 11%，安定時間 1 秒
+命令改變 1 時，控制器的輸出一開始是 31.2
+{'kp': 2.1975, 'ki': 0.0, 'kd': 0.6386, 'filter_time': 0.0291, 'timing': 'discrete', 'period': 0.02}
+倍率 0.8，時間常數 90.1 秒，延遲 12 秒
+kp = 4.83，積分時間 86.8 秒
+交越頻率 0.043 rad/s，超越量 5.7%
+```
+
+`tune_pid(受控體, 種類, …)` 的設定：
+
+| 設定 | 說明 |
+|---|---|
+| 受控體 | 連續或離散的線性系統，或 `fit_step_model` 得到的模型 |
+| 種類 | `ControllerKind.P`、`PI`、`PD` 或 `PID`（預設） |
+| `crossover` 或 `bandwidth` | 開迴路倍率是 1 的頻率，或閉迴路的頻寬（rad/s），只能填一個；都不填時自動選擇 |
+| `phase_margin` | 相位裕度（度），預設是 60；愈大愈穩定，超越量通常愈小 |
+| `delay` | 受控體的延遲（秒） |
+| `sample_time` | 控制器以程式執行時的取樣週期；不填表示連續執行 |
+| `filter_time` | 微分的濾波時間，預設是微分時間的十分之一 |
+| `time_ratio` | PID 的積分時間是微分時間的幾倍，預設是 4 |
+
+結果：
+
+| 內容 | 說明 |
+|---|---|
+| `kp`、`ki`、`kd`、`filter_time` | PID 模組的參數；`integral_time` 與 `derivative_time` 是教科書常用的 Ti 與 Td |
+| `parameters` | 可以直接填入 PID 模組的參數，包含取樣週期 |
+| `crossover`、`phase_margin` | 交越頻率與該處的相位裕度 |
+| `margins` | 整個迴路的增益裕度、相位裕度與延遲裕度，見[頻域分析](#頻域分析) |
+| `step`、`bandwidth` | 命令改變 1 時的響應指標與閉迴路的頻寬，見[時域分析](#時域分析) |
+| `first_output` | 命令改變 1 時，控制器的輸出一開始改變多少 |
+| `controller`、`open_loop`、`closed_loop` | 線性系統，可以另外畫波德圖、步階響應或根軌跡 |
+| `notes` | 需要注意的事 |
+
+- **交越頻率決定速度。** 頻率愈高反應愈快，但控制器的輸出愈大，也愈容易受雜訊與延遲影響。結果只在致動器沒有飽和時成立：命令的大小乘上 `first_output` 若超過致動器的範圍，須降低交越頻率，或在 PID 模組設定上下限後以模擬確認。
+- **自動選擇**由受控體的相位決定，是保守的起點，不是最佳值。靈敏度的最大值超過 2 時會再降低頻率。一階系統沒有延遲時可以任意加快，因此會請你指定。
+- **P 控制器**只有一個增益，頻率與相位裕度只能指定一項。
+- **不能符合時說明原因**，並列出該頻率可以得到的相位裕度。閉迴路不穩定時拒絕。
+- 其他頻率的裕度可能更小，例如有共振時。`margins` 包含全部的交越頻率，`notes` 會提醒。
+- 響應指標假設微分對象是誤差，也就是 PID 模組的預設值。改成量測值時，裕度不變，但命令改變時的響應較平緩。
+- **`sample_time`** 使受控體以零階保持換算，保持造成的延遲已經計入。假設控制器在取樣的同時送出結果；計算或通訊需要時間時，加入 `delay`。指標只看取樣時刻的值。
+- **延遲**：指定 `sample_time` 時準確計算，不必是取樣週期的整數倍。連續執行時，增益與響應指標仍以準確的延遲計算，但 `margins`、`bandwidth`、`open_loop` 與 `closed_loop` 使用近似的公式：交越頻率附近的誤差極小，但以 `closed_loop` 畫步階響應時，延遲期間會有不實的起伏，可達最終值的 10%。
+- 倍率是負值的受控體（例如冷卻），得到的增益都是負值，可以直接填入。
+
+`fit_step_model(輸出, 輸入)` 估計一階加延遲的模型：
+
+- 記錄受控體**單獨**對步階的響應，控制器須切到手動。步階之前輸出須已經穩定，並記錄到接近新的穩定值。
+- 輸入改變多次時，以 `at` 指定其中一次的時刻，`stop` 可以提早結束。
+- `gain` 的單位是輸出的單位除以輸入的單位。工作區的變數換算單位後，增益也須跟著改變。
+- `residual` 是模型和資料相差的比例。超過 5% 時提醒，例如輸出有振盪；這時改用較完整的模型。
+- 輸出一直改變而沒有穩定、變化和雜訊相近，或資料太少時拒絕並說明原因。
+- 延遲比取樣間隔短時不能準確估計，會提醒。這時須指定交越頻率：自動選擇由延遲決定速度，結果可能太快。
+- 只以計算產生的資料測試過，尚未以實際的量測確認。
+
 ## 模型的線性化
 
 由方塊圖的模型求得[線性系統](#線性系統)，用於分析穩定性與設計控制器；並尋找狀態不再改變的平衡點。目前只能以 Python 使用，不能在主控台中讀取開啟的模型。
