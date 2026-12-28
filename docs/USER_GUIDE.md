@@ -1802,6 +1802,75 @@ except LinearSystemError as error:
 - 轉換後會比較頻率響應，相對差距超過百萬分之一時拒絕。階數高，或離散系統的取樣太快而極點都靠近 1 時會發生，此時保留狀態空間的形式。
 - 最多 100 個狀態。使用前先查看 `notes`。
 
+## 系統的組合
+
+把[線性系統](#線性系統)串聯、並聯或接成回授，檢查哪些部分不能由輸入控制或由輸出看到，並移除相消的部分。目前只能以 Python 或在[主控台](#使用主控台)中使用。
+
+```python
+from labcontrol.analysis.interconnection import feedback, minimal, parallel, series, structure
+from labcontrol.analysis.systems import LinearSystemError, transfer_function
+
+# 馬達：電壓到轉速；PI 控制器 = 比例 + 積分
+motor = transfer_function([10], [0.5, 1])
+controller = parallel(0.4, transfer_function([2], [1, 0]))
+closed = feedback(series(controller, motor))
+print("閉迴路極點", closed.poles.round(3), closed.stability.value)
+print("穩態時輸出是命令的", closed.steady_gain[0, 0].round(9), "倍")
+
+# 以控制器的零點消去不穩定的極點：由命令到輸出看起來正常
+plant = transfer_function([1], [1, -1])
+risky = feedback(series(transfer_function([5, -5], [1, 3]), plant))
+print("實際的系統", risky.stability.value)
+result = minimal(risky)
+numerator, denominator = result.system.as_transfer_function()
+print("移除後", numerator.round(9), denominator.round(9), result.system.stability.value)
+for note in structure(risky).notes + result.notes:
+    print("  ", note)
+
+# 零點 -1.001 只是接近極點 -1，須指定允許的變化才會移除
+close = transfer_function([1, 1.001], [1, 3, 2])
+print(minimal(close).system.order, minimal(close, 0.01).system.order)
+print(minimal(close, 0.01).notes[-1])
+
+try:
+    feedback(transfer_function([1, 1], [1, 2]), -1)
+except LinearSystemError as error:
+    print(error.reason)
+```
+
+輸出：
+
+```text
+閉迴路極點 [-5.-3.873j -5.+3.873j] 穩定
+穩態時輸出是命令的 1.0 倍
+實際的系統 不穩定
+移除後 [5.] [1. 8.] 穩定
+   輸入無法改變極點 1；其中有不會自行衰減的部分，任何控制器都不能使系統穩定，須改變輸入的位置
+   移除極點 1；狀態經過重新組合，不再對應原本的物理量
+   其中極點 1 不會自行衰減：實際的系統內部仍可能持續變大，不能以移除後的系統判斷穩定性
+2 1
+移除的部分只是接近相消，頻率響應最多改變 0.053%
+回授形成沒有唯一解的代數迴路：直接饋通繞一圈的倍率剛好使輸入無法決定
+```
+
+| 函式 | 用途 |
+|---|---|
+| `series(甲, 乙, …)` | 依訊號經過的順序串聯，甲的輸出接到乙的輸入 |
+| `parallel(甲, 乙, …)` | 輸入相同，輸出相加；要相減時使用 `series(乙, -1)` |
+| `feedback(前向, 回授, sign=-1)` | 參考輸入到輸出的閉迴路。回授不填時是 1；正回授填 `sign=1` |
+| `structure(系統)` | 可控制性與可觀測性：`controllable`、`observable`，以及無法控制或看不到的極點 |
+| `minimal(系統, 允許的變化)` | 移除相消的部分，得到狀態最少的系統 |
+
+- **倍率**可以直接寫成數字；多個輸入與輸出時寫成矩陣，每個輸出一列。
+- **取樣週期**須相同。連續與離散的系統不能直接組合，先換成相同的取樣週期。
+- **組合時不移除任何狀態**，`stability` 因此包含相消而看不到的部分。狀態依填入的順序排列，仍然對應各自的物理量。
+- **`stabilizable`** 表示不能控制的部分都會自行衰減，可以用狀態回授使系統穩定；**`detectable`** 表示看不到的部分都會自行衰減，可以用觀測器估計。
+- **不要以 `minimal` 的結果判斷穩定性。** 移除不會衰減的極點時會提醒；實際的系統內部仍可能持續變大。移除後的狀態是重新組合的，不再對應原本的物理量。
+- **`tolerance`**（允許的變化）是頻率響應的相對變化，例如 0.01 是 1%。不會自行衰減的極點只是接近相消時一律保留，因為剩餘的影響會隨時間變大。
+- 不能控制或看不到，是指影響小到無法和捨入誤差分辨。影響很小但不是 0 的部分，實際上可能需要極大的輸入或極準確的感測器，這裡不會提醒。
+- 兩邊都有直接饋通的回授可能沒有唯一的解，此時會拒絕並說明原因。
+- 組合後最多 100 個狀態。
+
 ## 讀取影片
 
 由手機等拍攝的影片取得每一格的影像與時刻，供[影片量測](#影片量測)使用。只需要量測角度或位置時，直接[在圖形介面量測影片](#在圖形介面量測影片)即可；本節是 Python 的用法。

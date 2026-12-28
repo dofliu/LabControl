@@ -482,7 +482,7 @@ def _reduced(*system: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, n
     依 Emami-Naeini 與 Van Dooren（1982）的方法：先使 D 的各列獨立，再對轉置的系統做一次。
     直接解廣義特徵值時，無限遠的零點會因捨入誤差變成很大的有限值。
     """
-    a, b, c, d = _scaled(*system)
+    a, b, c, d, _ = _balanced(*system)
     whole = np.block([[a, b], [c, d]])
     room = 10 * max(whole.shape) * EPSILON * float(np.linalg.norm(whole))
     a, b, c, d = _full_row_rank(a, b, c, d, room)
@@ -512,19 +512,22 @@ def _full_row_rank(
     return a, b, c, d
 
 
-def _scaled(
+def _balanced(
     a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """調整狀態、輸入與輸出的大小，使判斷是否為 0 時和各自的單位無關；零點不變。"""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """調整狀態、輸入與輸出的大小，使判斷是否為 0 時和各自的單位無關；零點不變。
+
+    最後一項依序是各狀態、輸入與輸出的倍率 t：第 i 列除以 t[i]，第 j 行乘以 t[j]。
+    """
     n, m, p = len(a), b.shape[1], len(c)
     whole = np.zeros((n + m + p, n + m + p))
     whole[:n, :n], whole[:n, n : n + m] = a, b
     whole[n + m :, :n], whole[n + m :, n : n + m] = c, d
     level = float(np.linalg.norm(a)) or 1.0
     whole[n : n + m, n + m :] = level  # 假設由輸出接回輸入，輸入與輸出才會一起調整
-    whole = scipy.linalg.matrix_balance(whole, permute=False)[0]
+    whole, (scaling, _) = scipy.linalg.matrix_balance(whole, permute=False, separate=True)
     b, d = whole[:n, n : n + m], whole[n + m :, n : n + m]
-    return whole[:n, :n], b, whole[n + m :, :n], d
+    return whole[:n, :n], b, whole[n + m :, :n], d, scaling
 
 
 # --- 數值 ---

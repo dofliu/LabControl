@@ -28,15 +28,21 @@ def console(tmp_path):
 
 
 def finish(console):
-    """等待目前的工作結束，回傳合併後的輸出與結束的事件。"""
-    outputs, end = [], time.monotonic() + LIMIT
+    """等待目前的工作結束，回傳合併後的輸出與結束的事件。
+
+    不經過 ``print`` 的輸出使用另一條管道，可能排在結束之後而一起取出，因此不可丟棄。
+    """
+    outputs, ending, end = [], None, time.monotonic() + LIMIT
     while time.monotonic() < end:
         for event in console.take(1.0):
             if not isinstance(event, Output):
-                return outputs, event
+                ending = ending or event
+                continue
             if outputs and outputs[-1].error == event.error:
                 event = Output(outputs.pop().text + event.text, event.error)
             outputs.append(event)
+        if ending is not None:
+            return outputs, ending
     raise AssertionError(f"沒有在時限內結束；輸出：{outputs[-3:]}")
 
 

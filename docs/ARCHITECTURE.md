@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -716,6 +716,18 @@
 - **轉換後比較頻率響應**，相對差距超過 10⁻⁶ 時拒絕，和濾波器的 `transfer_function` 相同。
 - 穩態增益在積分作用時是無限大；原點的極點與零點先相消再計算，不會得到 0 除以 0。
 - 不檢查單位：矩陣各元素的單位各不相同，由 M5-3 線性化時的輸入與輸出提供。
+
+### 系統的組合與最小實現（已實作）
+
+程式在 `analysis/interconnection.py`。
+
+- **組合時不移除相消的部分**，也不改用多項式。狀態依引數的順序排列而保留物理意義，穩定性才會包含看不到的部分。
+- 回授的直接饋通以聯立方程式求解。先調整各輸入的大小再判斷是否有唯一解，結論不受單位影響。
+- **可控制性以極點逐一判斷**：極點 p 不能控制時，`[A − p I, B]` 的秩不足。由 `[B, AB, A²B, …]` 求秩在階數稍高時就會因次方而失去有效位數。可觀測性以轉置的系統判斷。
+- **移除時**以正交轉換把這些方向分離後截去，反覆進行到沒有為止，因此可以列出每個移除的極點與原因。
+- 是否為 0 以兩種大小判斷。只看一側時，和資料中殘留的捨入誤差比較；兩側合起來看時，結果和狀態使用的單位無關。只用後者時，極點接近 0 的狀態會把一側的誤差平分到兩側，使 10⁻¹⁴ 看起來是 10⁻⁷。
+- **移除後比較頻率響應**，相對差距超過 10⁻⁶ 時表示移除了有影響的部分，改用較嚴的標準重做，不會悄悄改變系統。
+- 接近相消只有指定允許的變化時才移除。不會衰減的極點除外，因為頻率響應即使相差很小，時間響應仍會持續變大。
 
 ### 讀取影片（已實作）
 
