@@ -255,6 +255,24 @@ def test_continuous_lqr_has_the_guaranteed_margins():
         assert found.gain_margin == math.inf and found.lowest_gain <= 0.5 + 1e-6
 
 
+@pytest.mark.parametrize("scale", [1e-16, 1e-8, 1e8, 1e16])
+def test_weights_far_from_the_size_of_the_input_are_solved(scale):
+    """Q 與 R 同時改變時增益不變，成本跟著改變；和輸入的大小相差很多時也能求解。"""
+    plant = discretize(pendulum(), 0.01).system
+    one = lqr(plant, [25, 0, 100, 0], 0.01)
+    other = lqr(plant, np.array([25, 0, 100, 0]) * scale, 0.01 * scale)
+    assert other.gain == pytest.approx(one.gain, rel=1e-8)
+    assert other.cost_matrix == pytest.approx(scale * one.cost_matrix, rel=1e-8)
+    # 不需要準確控制：增益只要使系統穩定
+    assert lqr(plant, 1e-14, 1).disturbance.stable
+
+
+def test_conditionally_stable_margin_is_judged_by_its_size():
+    """開迴路不穩定而使相位裕度是負值時，60 度以上不應提醒。"""
+    found = lqr(state_space([[1, 1], [0, 1]], [0, 1], [1, 0]), np.ones((2, 2)), 1)
+    assert found.margins.phase_margin < -60 and not found.notes
+
+
 def test_unstable_mode_without_weight_is_mirrored():
     found = lqr(state_space(2, 1, 1), 0, 1)
     assert found.poles == pytest.approx([-2]) and found.gain[0, 0] == pytest.approx(4)

@@ -103,9 +103,10 @@ class StateFeedback:
         notes = list(self._notes)
         if not self._whole_gain.any():
             notes.append("增益全部是 0：不需要控制就已經符合，控制器沒有作用")
-        elif self.margins is not None and self.margins.phase_margin < _LOW_PHASE:
+        elif self.margins is not None and abs(self.margins.phase_margin) < _LOW_PHASE:
+            # 負值表示相位超前時先到達界線，同樣以大小判斷
             notes.append(
-                f"相位裕度只有 {self.margins.phase_margin:.3g} 度，"
+                f"相位裕度只有 {abs(self.margins.phase_margin):.3g} 度，"
                 "延遲或模型的誤差容易使系統不穩定；把極點移近原本的位置，或改用 lqr"
             )
         return tuple(notes)
@@ -179,21 +180,8 @@ def place_poles(
         raise LinearSystemError(f"輸入無法改變極點 {_listed(fixed)}，不能移到其他位置", fix=fix)
     chosen, notes = _tracked(system, tracked, integral)
     a, b, _, _ = _with_integrals(system, chosen if integral else ())
-    wanted = _roots_of("極點", poles)
-    if len(wanted) != len(a):
-        extra = f"，另有 {len(chosen)} 個誤差的積分" if integral else ""
-        raise LinearSystemError(
-            f"填入 {len(wanted)} 個極點，系統有 {system.order} 個狀態{extra}",
-            fix=f"填入 {len(a)} 個極點",
-        )
-    outside = wanted[wanted.real >= 0] if system.continuous else wanted[np.abs(wanted) >= 1]
-    if len(outside):
-        raise LinearSystemError(
-            f"極點 {_written(outside[0], pair=True)} 不穩定",
-            fix="連續系統的實部須小於 0"
-            if system.continuous
-            else "離散系統的大小須小於 1；由 s 平面的位置以 exp(s × 取樣週期) 換算",
-        )
+    extra = f"，另有 {len(chosen)} 個誤差的積分" if integral else ""
+    wanted = _wanted(system, poles, len(a), extra)
     gain = _placed(a, b, wanted, system.sample_time)
     if system.inputs > 1:
         notes.append("輸入不只一個，符合這些極點的增益不只一組，這是對模型誤差較不敏感的一組")
@@ -280,22 +268,7 @@ def _tracked(
 ) -> tuple[tuple[int, ...], list[str]]:
     """跟隨命令的輸出。沒有指定而又做不到時，只說明原因，仍可求回授的增益。"""
     explicit = value is not None or integral
-    if value is None:
-        chosen = tuple(range(system.outputs))
-    else:
-        items = [value] if isinstance(value, (int, np.integer)) else value
-        try:
-            chosen = tuple(items)
-        except TypeError:
-            chosen = ()
-        whole = all(isinstance(i, (int, np.integer)) and not isinstance(i, bool) for i in chosen)
-        if not chosen or not whole or len(set(chosen)) != len(chosen):
-            raise LinearSystemError(
-                f"跟隨命令的輸出 {value!r} 不合規定", fix="填入輸出的編號，例如 0 或 [0, 1]"
-            )
-        for index in chosen:
-            system.channel(int(index))  # 檢查編號
-        chosen = tuple(int(i) for i in chosen)
+    chosen = _outputs(system, value, "跟隨命令的輸出")
     reason = ""
     if len(chosen) > system.inputs:
         reason = f"要跟隨命令的輸出有 {len(chosen)} 個，輸入只有 {system.inputs} 個，不能各自控制"
@@ -308,6 +281,25 @@ def _tracked(
     if explicit:
         raise LinearSystemError(reason, fix=fix)
     return (), [f"沒有計算命令的倍率：{reason}"]
+
+
+def _outputs(system: LinearSystem, value: int | Sequence[int] | None, name: str) -> tuple[int, ...]:
+    """輸出的編號，不填時是全部。"""
+    if value is None:
+        return tuple(range(system.outputs))
+    items = [value] if isinstance(value, (int, np.integer)) else value
+    try:
+        chosen = tuple(items)
+    except TypeError:
+        chosen = ()
+    whole = all(isinstance(i, (int, np.integer)) and not isinstance(i, bool) for i in chosen)
+    if not chosen or not whole or len(set(chosen)) != len(chosen):
+        raise LinearSystemError(
+            f"{name} {value!r} 不合規定", fix="填入輸出的編號，例如 0 或 [0, 1]"
+        )
+    for index in chosen:
+        system.channel(int(index))  # 檢查編號
+    return tuple(int(i) for i in chosen)
 
 
 def _steady(system: LinearSystem, chosen: tuple[int, ...]) -> Any:
@@ -345,7 +337,36 @@ def _with_integrals(
 # --- 極點配置 ---
 
 
-def _placed(a: np.ndarray, b: np.ndarray, poles: np.ndarray, period: float | None) -> np.ndarray:
+def _wanted(
+    system: LinearSystem, poles: Iterable[complex], count: int, extra: str = ""
+) -> np.ndarray:
+    """檢查希望的極點：個數、共軛成對，而且穩定。"""
+    wanted = _roots_of("極點", poles)
+    if len(wanted) != count:
+        raise LinearSystemError(
+            f"填入 {len(wanted)} 個極點，系統有 {system.order} 個狀態{extra}",
+            fix=f"填入 {count} 個極點",
+        )
+    outside = wanted[wanted.real >= 0] if system.continuous else wanted[np.abs(wanted) >= 1]
+    if len(outside):
+        raise LinearSystemError(
+            f"極點 {_written(outside[0], pair=True)} 不穩定",
+            fix="連續系統的實部須小於 0"
+            if system.continuous
+            else "離散系統的大小須小於 1；由 s 平面的位置以 exp(s × 取樣週期) 換算",
+        )
+    return wanted
+
+
+def _placed(
+    a: np.ndarray,
+    b: np.ndarray,
+    poles: np.ndarray,
+    period: float | None,
+    channel: str = "輸入",
+    other: str = "lqr",
+) -> np.ndarray:
+    """``channel`` 與 ``other`` 只用於錯誤訊息；觀測器以轉置的矩陣呼叫，對應的是量測。"""
     n = len(a)
     scaled = scipy.linalg.matrix_balance(a, permute=False, separate=True)[1][0]
     az, bz, _, of_input, _ = _by_states(a, b, np.zeros((1, n)))
@@ -353,7 +374,7 @@ def _placed(a: np.ndarray, b: np.ndarray, poles: np.ndarray, period: float | Non
         if b.shape[1] == 1:
             k = _single_input(az, bz[:, 0], poles)
         else:
-            k = _several_inputs(az, bz, poles)
+            k = _several_inputs(az, bz, poles, channel)
         gain = k / of_input[:, None] / scaled
         # 重複的極點對誤差很敏感，因此比較特徵多項式的值，不直接比較極點。
         points = _checkpoints(np.zeros(0), poles, period)
@@ -365,7 +386,8 @@ def _placed(a: np.ndarray, b: np.ndarray, poles: np.ndarray, period: float | Non
     if not np.isfinite(gain).all() or not (np.abs(ratio - 1) <= _PLACED).all():
         raise LinearSystemError(
             "受捨入誤差影響，閉迴路的極點和指定的位置不符",
-            fix="使極點靠近原本的位置，或不要相差太多倍；離散系統可以延長取樣週期；也可以改用 lqr",
+            fix="使極點靠近原本的位置，或不要相差太多倍；離散系統可以延長取樣週期；"
+            f"也可以改用 {other}",
         )
     return gain
 
@@ -391,7 +413,7 @@ def _single_input(a: np.ndarray, b: np.ndarray, poles: np.ndarray) -> np.ndarray
     return (row @ basis.T)[None]
 
 
-def _several_inputs(a: np.ndarray, b: np.ndarray, poles: np.ndarray) -> np.ndarray:
+def _several_inputs(a: np.ndarray, b: np.ndarray, poles: np.ndarray, channel: str) -> np.ndarray:
     # 先把作用相同的輸入合併；SciPy 在輸入的個數多於獨立的作用時可能找不到解。
     u, s, vh = np.linalg.svd(b, full_matrices=False)
     rank = int(np.count_nonzero(s > _SINGULAR * s[0]))
@@ -403,7 +425,7 @@ def _several_inputs(a: np.ndarray, b: np.ndarray, poles: np.ndarray) -> np.ndarr
         worst = values[counts.argmax()]
         raise LinearSystemError(
             f"極點 {_written(worst, pair=True)} 重複 {counts.max()} 次，"
-            f"超過有獨立作用的輸入個數 {rank}",
+            f"超過有獨立作用的{channel}個數 {rank}",
             fix="使極點稍微分開，例如 -2、-2.1、-2.2",
         )
     with warnings.catch_warnings():  # 沒有完全收斂時只是不夠不敏感，極點另外檢查
@@ -417,7 +439,9 @@ def _several_inputs(a: np.ndarray, b: np.ndarray, poles: np.ndarray) -> np.ndarr
 # --- LQR ---
 
 
-def _weight(name: str, value: Any, size: int, positive: bool = False) -> np.ndarray:
+def _weight(
+    name: str, value: Any, size: int, positive: bool = False, reason: str = ""
+) -> np.ndarray:
     matrix = _numbers(name, value)
     if matrix.ndim == 0:
         matrix = matrix * np.eye(size)
@@ -432,7 +456,7 @@ def _weight(name: str, value: Any, size: int, positive: bool = False) -> np.ndar
     diagonal = np.diag(matrix)
     kind = "大於 0" if positive else "不小於 0"
     wrong = LinearSystemError(
-        f"{name} 不合規定，它使成本可能{'不增加' if positive else '是負值'}",
+        f"{name} 不合規定，" + (reason or f"它使成本可能{'不增加' if positive else '是負值'}"),
         fix=f"對角線的數字須{kind}；有其他元素時，矩陣的特徵值也須{kind}",
     )
     if (diagonal < 0).any():
@@ -457,7 +481,12 @@ def _square_root(q: np.ndarray) -> np.ndarray:
 
 
 def _riccati(
-    a: np.ndarray, b: np.ndarray, root: np.ndarray, r: np.ndarray, period: float | None
+    a: np.ndarray,
+    b: np.ndarray,
+    root: np.ndarray,
+    r: np.ndarray,
+    period: float | None,
+    weights: str = "權重",
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """調整狀態與輸入的大小後求解，再以牛頓法修正一次。"""
     n = len(a)
@@ -466,11 +495,37 @@ def _riccati(
     b = b * of_input
     scale = _balanced(a, b, root, np.zeros((len(root), b.shape[1])))[4][:n]
     a, b, root = a * scale / scale[:, None], b / scale[:, None], root * scale
-    q = root.T @ root
     failed = LinearSystemError(
         "求解黎卡提方程式時受捨入誤差影響，沒有可靠的結果",
-        fix="檢查係數、單位與權重是否相差太多倍；離散系統的取樣可能太快",
+        fix=f"檢查係數、單位與{weights}是否相差太多倍；離散系統的取樣可能太快",
     )
+    # 各狀態再一起乘上相同的倍率，使輸入與權重的大小相近；相差很多時 SciPy 無法求解。
+    sizes = float(np.linalg.norm(b)), float(np.linalg.norm(root))
+    even = 2.0 ** round(math.log2(sizes[0] / sizes[1]) / 2) if min(sizes) > 0 else 1.0
+    best: tuple[float, np.ndarray, np.ndarray] | None = None
+    for more in (even, even / 1024, even * 1024, 1.0):
+        found = _solved(a, b / more, root * more, r, period)
+        if found is not None and (best is None or found[0] < best[0]):
+            best = found[0], found[1], found[2] / more
+            overall = more
+        if best is not None and best[0] <= _RESIDUAL:
+            break
+    if best is None or best[0] > _RESIDUAL:
+        raise failed
+    error, p, k = best
+    with np.errstate(all="ignore"):
+        gain = k * of_input[:, None] / scale
+        cost = p / overall**2 / scale[:, None] / scale
+    if not (np.isfinite(gain).all() and np.isfinite(cost).all()):
+        raise failed
+    return gain, cost, error
+
+
+def _solved(
+    a: np.ndarray, b: np.ndarray, root: np.ndarray, r: np.ndarray, period: float | None
+) -> tuple[float, np.ndarray, np.ndarray] | None:
+    """相對殘差、黎卡提方程式的解與增益；求解失敗時是 None。"""
+    q = root.T @ root
 
     def gain_from(p: np.ndarray) -> np.ndarray:
         if period is None:
@@ -505,20 +560,13 @@ def _riccati(
                 p = (p + p.T) / 2
         except (np.linalg.LinAlgError, ValueError):
             pass
-        if best is None or best[0] > _RESIDUAL:
-            raise failed
-        error, p, k = best
-        gain = k * of_input[:, None] / scale
-        cost = p / scale[:, None] / scale
-    if not (np.isfinite(gain).all() and np.isfinite(cost).all()):
-        raise failed
-    return gain, cost, error
+    return best
 
 
-def _check(system: LinearSystem) -> None:
+def _check(system: LinearSystem, use: str = "狀態回授") -> None:
     if not isinstance(system, LinearSystem):
         raise LinearSystemError(
             f"{system!r} 不是線性系統", fix="以 transfer_function 或 state_space 建立"
         )
     if not system.order:
-        raise LinearSystemError("系統沒有狀態，不能使用狀態回授", fix="填入有動態的受控體")
+        raise LinearSystemError(f"系統沒有狀態，不能使用{use}", fix="填入有動態的受控體")

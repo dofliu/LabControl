@@ -2337,15 +2337,117 @@ K = [ -82.12  -44.24 -137.43  -19.01] ，Ki = -57.2
 | `cost_matrix`、`cost(初始狀態)`、`residual` | 只有 LQR：最小的成本，以及黎卡提方程式的相對殘差 |
 | `notes` | 需要注意的事 |
 
-- **須知道全部的狀態。** 沒有量測的狀態須另外估計；觀測器在後續的項目加入。
+- **須知道全部的狀態。** 沒有量測的狀態以[狀態估計](#狀態估計)求得。
 - **沒有考慮致動器飽和。** 用 `control` 檢查命令改變時需要多大的輸出，並以非線性模型模擬確認。有積分時，飽和期間須停止積分。
-- **極點愈遠離原本的位置，增益愈大**，也愈容易受雜訊、延遲與模型誤差影響。相位裕度低於 30 度時提醒。
+- **極點愈遠離原本的位置，增益愈大**，也愈容易受雜訊、延遲與模型誤差影響。相位裕度的大小低於 30 度時提醒；負值表示相位超前時會先到達界線。
 - **權重的起點**可以用 1 ÷ 可以接受的最大值²，再依模擬調整。連續系統的一個輸入 LQR 至少有 60 度的相位裕度；離散系統、加上觀測器或狀態有延遲時沒有這項保證。
 - 離散系統的成本是各次取樣的總和，不是積分。沿用連續系統的 Q 與 R 時，結果接近但不相同；積分的權重也是如此。
 - **做不到時說明原因**：輸入無法改變某個極點、權重看不到不會衰減的狀態，或受控體在頻率 0 有零點（例如輸出是速度，而受控體本身有積分），使輸出不能停在任意的命令。
 - 輸入無法改變、但會自行衰減的極點：`lqr` 保留並提醒，`place_poles` 拒絕。
 - 多個輸入時，符合指定極點的增益不只一組，選擇對模型誤差較不敏感的一組；同一個極點重複的次數不能超過有獨立作用的輸入個數。
 - 增益的單位是輸入的單位除以狀態的單位（SI）。
+
+## 狀態估計
+
+只有部分的狀態有感測器時，由輸入與量測的輸出估計全部的狀態，例如由位置估計速度；再以估計值取代[狀態回授](#狀態回授)需要的狀態。連續與離散系統、一個或多個量測都可以使用。目前只能以 Python 或在[主控台](#使用主控台)中使用，圖形介面與對應的模組在後續的項目加入。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.discretization import discretize
+from labcontrol.analysis.estimation import kalman, output_feedback, place_observer, sampled_noise
+from labcontrol.analysis.statefeedback import lqr
+from labcontrol.analysis.systems import state_space
+
+# 倒單擺在直立位置附近：狀態是位置、速度、角度、角速度，只量測位置與角度
+g, cart, ball, length = 9.81, 0.5, 0.2, 0.3
+a = [[0, 1, 0, 0], [0, 0, -ball * g / cart, 0],
+     [0, 0, 0, 1], [0, 0, (cart + ball) * g / (cart * length), 0]]
+b = [0, 1 / cart, 0, -1 / (cart * length)]
+plant = state_space(a, b, [[1, 0, 0, 0], [0, 0, 1, 0]])
+digital = discretize(plant, 0.01).system
+
+# 觀測器：指定估計誤差消失的快慢，由 s 平面的位置換算
+observer = place_observer(digital, np.exp(np.array([-20, -22, -24, -26]) * 0.01))
+
+# 卡爾曼濾波：推力的干擾 0.01 N²·s，量測的標準差是 1 mm 與 0.005 rad
+process = sampled_noise(plant, 0.01, 0.01, noise_input=plant.b)
+sensors = np.array([0.001, 0.005]) ** 2
+best = kalman(digital, process, sensors)
+print("估計誤差的標準差：", *(f"{v:.2g}" for v in best.deviation))
+other = np.sqrt(np.diag(observer.error_covariance(process, sensors)))
+print("觀測器在相同雜訊下：", *(f"{v:.2g}" for v in other))
+
+# 以估計的狀態取代實際的狀態，位置沒有誤差
+control = lqr(digital, [25, 0, 100, 0], 0.01, tracked=0, integral_weight=50)
+whole = output_feedback(control, best)
+print(f"相位裕度 {whole.margins.phase_margin:.3g} 度，"
+      f"直接使用狀態時是 {control.margins.phase_margin:.3g} 度")
+print(f"控制器有 {whole.controller.order} 個狀態、{whole.controller.inputs} 個輸入")
+```
+
+輸出：
+
+```text
+估計誤差的標準差： 0.00061 0.031 0.0024 0.1
+觀測器在相同雜訊下： 0.00075 0.042 0.0035 0.15
+相位裕度 29.8 度，直接使用狀態時是 51.8 度
+控制器有 5 個狀態、3 個輸入
+```
+
+- **`place_observer(受控體, 極點, measured, current)`**：觀測器，指定估計誤差消失的快慢。
+- **`kalman(受控體, process_noise, measurement_noise, measured, noise_input, current)`**：穩態的卡爾曼濾波，由干擾與量測雜訊的大小求出估計誤差最小的增益。
+- **`output_feedback(狀態回授, 估計器)`**：組成只需要量測輸出的控制器。兩者須使用相同的受控體。
+- **`sampled_noise(連續的受控體, 頻譜密度, 取樣週期, noise_input)`**：把連續的干擾換算成離散系統的 `process_noise`，換算後不必再填 `noise_input`。
+
+| 設定 | 說明 |
+|---|---|
+| 受控體 | 連續或離散的線性系統。由感測器取樣並以程式計算時，先以[離散化](#離散化)換成離散系統 |
+| 極點 | 個數等於狀態的個數；離散系統填 z 平面的位置，由 s 平面以 `exp(s × 取樣週期)` 換算 |
+| `measured` | 有感測器的輸出編號，由 0 開始，不填時是全部的輸出 |
+| `process_noise` | 干擾的變異數：一個數字、對角線的數字或共變異數矩陣，代表模型沒有包含的變化 |
+| `noise_input` | 干擾由哪裡進入，每個狀態一列、每個干擾一行，例如 `plant.b` 表示和輸入相同；不填時直接加在每個狀態的變化上 |
+| `measurement_noise` | 量測雜訊的變異數，須大於 0；可以在輸入固定時記錄一段讀值，計算標準差再平方 |
+| `current` | 只用於離散系統。不填時使用這一次的量測；`False` 時只使用之前的量測，適合讀取與計算需要的時間接近一個取樣週期時 |
+
+估計器的結果：
+
+| 內容 | 說明 |
+|---|---|
+| `gain`、`update_gain` | L 與 M，每個狀態一列、每個量測一行；`update_gain` 只有使用這一次的量測時才有 |
+| `covariance`、`deviation` | 估計誤差的共變異數與標準差，只有卡爾曼濾波才有 |
+| `predicted_covariance` | 離散系統在取得這一次的量測之前的誤差 |
+| `error_covariance(process_noise, measurement_noise, noise_input)` | 這個估計器在指定的雜訊下的誤差，用於比較觀測器與卡爾曼濾波，或雜訊和設計時不同的影響 |
+| `poles` | 估計誤差消失的快慢 |
+| `filter` | 由受控體的輸入與量測到估計值的線性系統 |
+
+`output_feedback` 的結果：
+
+| 內容 | 說明 |
+|---|---|
+| `controller` | 由命令與量測到控制器輸出的線性系統，輸入依序是全部的命令與全部的量測 |
+| `disturbance` | 由受控體輸入端的干擾到輸出 |
+| `open_loop`、`margins` | 在受控體輸入端切開的迴路與裕度；多個輸入時 `margins` 是 None |
+| `poles` | 閉迴路的全部極點，也就是狀態回授與估計器各自的極點 |
+
+公式如下，`D` 是輸入對量測的直接影響，通常是 0：
+
+- 連續：`x̂' = A x̂ + B u + L (y - C x̂ - D u)`。
+- 離散：先以量測修正 `x̂ = x̄ + M (y - C x̄ - D u)`，再預測下一次 `x̄ = A x̂ + B u`。`current=False` 時沒有修正。
+
+使用時注意：
+
+- **填入變異數，不是標準差。** 離散系統是每次取樣的變異數；連續系統是雙邊的功率頻譜密度，單位是原本的單位平方乘上秒。[頻譜分析](#頻譜分析)列出的密度是單邊的，須除以 2。
+- **增益只和兩種雜訊的比值有關**：`process_noise` 愈大，愈相信量測，估計較快但雜訊較多；愈小則愈相信模型。干擾的大小通常難以得知，可以由一個估計值開始，再依實際的反應調整。
+- **`deviation` 假設模型正確**，兩種雜訊互相獨立、平均是 0 且和過去無關，並已經執行一段時間。模型有誤差或有固定的偏移時，實際的誤差會更大。
+- **加上估計器後裕度會改變**，LQR 的裕度保證也不再成立。用 `output_feedback` 的 `margins` 檢查；低於 30 度時提醒。
+- 模型與一開始的估計值都正確時，命令的響應和直接使用狀態相同，因此看狀態回授的 `closed_loop`；干擾的影響則不同。
+- 估計器的極點愈快，愈容易放大量測雜訊。常見的起點是比狀態回授的極點快 2 到 6 倍，再以 `error_covariance` 比較，這是經驗值。
+- **做不到時說明原因**：由量測看不到某個不會自行衰減的狀態（例如只量測速度時的位置），或干擾不影響不會自行衰減的狀態，使增益逐漸變成 0。
+- 使用積分控制的輸出須有量測。輸入會立刻影響量測時（`D` 不是 0），離散的估計器須以 `current=False` 設計才能用於控制。
+- 控制器本身不穩定時提醒：量測中斷或輸出飽和時，它的輸出可能持續變大。
+- 各狀態或量測的單位相差約 10⁷ 倍以上時，可能誤判為看不到，須換成大小相近的單位。
+- 只處理固定的增益，不包含隨時間改變的卡爾曼濾波，也沒有考慮致動器飽和。
 
 ## 模型的線性化
 
