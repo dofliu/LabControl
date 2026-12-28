@@ -2256,7 +2256,7 @@ kp = 4.83，積分時間 86.8 秒
 - **延遲**：指定 `sample_time` 時準確計算，不必是取樣週期的整數倍。連續執行時，增益與響應指標仍以準確的延遲計算，但 `margins`、`bandwidth`、`open_loop` 與 `closed_loop` 使用近似的公式：交越頻率附近的誤差極小，但以 `closed_loop` 畫步階響應時，延遲期間會有不實的起伏，可達最終值的 10%。
 - 倍率是負值的受控體（例如冷卻），得到的增益都是負值，可以直接填入。
 
-`fit_step_model(輸出, 輸入)` 估計一階加延遲的模型：
+`fit_step_model(輸出, 輸入)` 估計一階加延遲的模型；較高階的系統或其他形式的輸入使用[系統識別](#系統識別)：
 
 - 記錄受控體**單獨**對步階的響應，控制器須切到手動。步階之前輸出須已經穩定，並記錄到接近新的穩定值。
 - 輸入改變多次時，以 `at` 指定其中一次的時刻，`stop` 可以提早結束。
@@ -2448,6 +2448,100 @@ print(f"控制器有 {whole.controller.order} 個狀態、{whole.controller.inpu
 - 控制器本身不穩定時提醒：量測中斷或輸出飽和時，它的輸出可能持續變大。
 - 各狀態或量測的單位相差約 10⁷ 倍以上時，可能誤判為看不到，須換成大小相近的單位。
 - 只處理固定的增益，不包含隨時間改變的卡爾曼濾波，也沒有考慮致動器飽和。
+
+## 系統識別
+
+由輸入與輸出的紀錄估計離散的線性系統，例如由馬達的電壓與轉速求轉移函數，再以另一組紀錄檢查。目前只能以 Python 或在[主控台](#使用主控台)中使用，圖形介面在後續的項目加入。
+
+```python
+import numpy as np
+
+from labcontrol.analysis.discretization import discretize
+from labcontrol.analysis.identification import identify_transfer_function, validate
+from labcontrol.analysis.systems import transfer_function
+from labcontrol.analysis.workspace import Variable
+
+# 以固定的亂數產生馬達的電壓與轉速（不是實測資料）：真實的系統是 20 / ((0.5 s + 1)(0.05 s + 1))
+true = discretize(transfer_function([20], [0.025, 0.55, 1]), 0.02).system
+random = np.random.default_rng(1)
+
+
+def record(count):
+    voltage = np.repeat(random.choice([3.0, 6.0], count // 15), 15)  # 每 0.3 秒改變一次
+    x, speed = np.zeros(2), []
+    for u in voltage:
+        speed.append(true.c[0] @ x + random.normal(0, 0.5))  # 量測雜訊的標準差是 0.5 rad/s
+        x = true.a @ x + true.b[:, 0] * u
+    time = np.arange(count) * 0.02
+    return Variable("轉速", speed, "rad/s", time), Variable("電壓", voltage, "V", time)
+
+
+speed, voltage = record(1500)
+for order in (1, 2, 3):
+    trial = identify_transfer_function(speed, voltage, order)
+    print(f"{order} 階：殘差 {trial.residual_std[0]:.3f} rad/s，BIC {trial.criterion:.0f}")
+
+model = identify_transfer_function(speed, voltage, 2)
+for pole in model.poles:
+    s, spread = pole.equivalent.real, pole.equivalent_real_deviation
+    print(f"極點 {s:.3g} ± {spread:.1g} rad/s，時間常數 {-1 / s:.3g} 秒")
+print(f"穩態增益 {model.steady_gain[0, 0]:.4g} ± {model.steady_gain_deviation[0, 0]:.1g}")
+
+check = validate(model, *record(900))
+print(f"另一組資料：符合 {check.fit[0]:.1f}%，殘差 {check.residual_std[0]:.3f} rad/s")
+print("連續系統的分母：", *(f"{v:.3g}" for v in model.continuous().as_transfer_function()[1]))
+```
+
+輸出：
+
+```text
+1 階：殘差 1.961 rad/s，BIC 2046
+2 階：殘差 0.506 rad/s，BIC -1997
+3 階：殘差 0.506 rad/s，BIC -1979
+極點 -19.7 ± 0.5 rad/s，時間常數 0.0507 秒
+極點 -2 ± 0.005 rad/s，時間常數 0.501 秒
+穩態增益 20.05 ± 0.03
+另一組資料：符合 97.2%，殘差 0.495 rad/s
+連續系統的分母： 1 21.7 39.4
+```
+
+- **`identify_transfer_function(輸出, 輸入, poles, zeros, delay, offset)`**：一個輸入與一個輸出的轉移函數。
+- **`identify_state_space(輸出, 輸入, order, feedthrough, offset)`**：狀態空間，可以填入一列輸出與一列輸入，全部共用相同的極點。狀態沒有物理意義。
+- **`validate(模型, 輸出, 輸入, delay)`**：以另一組資料檢查，也可以檢查由公式得到的線性系統。
+
+| 設定 | 說明 |
+|---|---|
+| `poles`、`order` | 極點的個數，1 到 10。由 1 開始增加，直到殘差不再明顯降低 |
+| `zeros` | 分子的次數，預設比極點少一個；和極點相同時表示輸入會立刻影響輸出 |
+| `delay` | 另外的延遲（秒），須是取樣間隔的整數倍。不確定時比較不同延遲的 `criterion` |
+| `feedthrough` | 輸入是否立刻影響輸出，預設是否 |
+| `offset` | 是否同時估計輸出固定的偏移，預設是 |
+
+| 結果 | 說明 |
+|---|---|
+| `system`、`delay` | 離散系統與延遲，兩者分開；`delayed_system` 包含延遲 |
+| `numerator_deviation`、`denominator_deviation` | 分子與分母各係數的標準差，只有轉移函數才有 |
+| `poles` | 各極點與標準差；`equivalent` 是換算成連續系統的位置（rad/s） |
+| `steady_gain`、`steady_gain_deviation` | 穩態增益與標準差 |
+| `frequency_response(頻率)` | 各頻率（rad/s）的響應與標準差，不含延遲 |
+| `continuous()` | 在取樣時刻相同的連續系統，可以用於[整定](#pid-整定)；延遲須另外填入 `delay` |
+| `simulated`、`residual`、`residual_std` | 只由輸入計算的輸出、量測減去模擬的差，以及它的標準差 |
+| `fit` | 符合的百分比：100 是完全相同，0 和固定不變的平均值一樣 |
+| `criterion` | 貝氏資訊準則（BIC），比較同一組資料的不同階數或延遲，較小的較適合 |
+| `notes` | 使用結果之前需要注意的事 |
+
+使用時注意：
+
+- **輸入要有足夠的變化。** 輸入固定不變或只有單一頻率時不能決定系統，會指出激發不足；輸入帶有雜訊而無法確定時，在 `notes` 提醒。隨機的方波、多次步階或掃頻較適合；變化的間隔大約是最快到最慢的時間常數之間。
+- **取樣間隔**大約是最快的時間常數的十分之一到一半。取樣快很多時，高階轉移函數的係數沒有足夠的有效位數，會拒絕；改用狀態空間，或加長間隔。
+- **一定要用另一組資料檢查。** 階數太高時，識別所用的資料仍然符合得很好；多出來的極點可能只是在擬合雜訊。
+- **階數高而紀錄短時不一定能找到最適合的結果。** 有 4 個以上相近的極點、紀錄只有幾個時間常數時，計算可能停在稍差的結果；延長紀錄，或降低階數。
+- **標準差的前提**：階數足夠、輸入沒有誤差，而且量測雜訊每次互相獨立。殘差前後相關或還有輸入的作用時，`notes` 會提醒，實際的誤差大於列出的值。
+- **輸入使用命令值**或準確的量測。輸入有雜訊時，結果會有偏差，程式無法分辨。
+- 雜訊會經由控制器影響輸入，因此閉迴路中的資料可能有偏差。不穩定的系統不適合用這個方法。
+- 係數使用變數原本的單位，和整定、狀態回授一起使用時須自行換成一致的單位。以識別的結果檢查另一組資料時會自動換算單位。
+- 間隔須固定，也不能有缺值，先以[時間整理](#內插與時間對齊)處理。飽和、死區與摩擦等非線性不在模型內，應避開這些範圍。
+- 只以程式產生的資料測試過，尚未以實際的量測確認。
 
 ## 把控制器加入模型
 

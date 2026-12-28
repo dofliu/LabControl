@@ -12,7 +12,7 @@
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
-| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
+| `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
@@ -815,6 +815,19 @@
 - **觀測器與卡爾曼濾波共用一個模組**，因為執行時只有增益不同。使用這一次的量測時填入的是 `M`，由模組計算 `L = A M`，兩者不會互相矛盾。
 - **狀態回授自己限制輸出並暫停積分**，和 PID 相同；估計器接收限制之後的輸出，飽和時的估計值才正確。多個輸出時，任何一個已到界限的輸出會被某項積分推得更遠，就暫停該項積分。
 - **黎卡提方程式的整體倍率**：干擾遠小於量測雜訊時，解的大小和其他各項相差很多，SciPy 可能無法求解。先使輸入與權重的大小相近，仍不可靠時再嘗試另外三種倍率。
+
+### 系統識別（已實作）
+
+程式在 `analysis/identification.py`。
+
+- **使用輸出誤差模型**：量測等於系統的響應加上雜訊。實驗室的雜訊大多來自感測器，不經過系統；常見的 ARX 模型假設雜訊也經過系統，在這種資料會有偏差。
+- **轉移函數與狀態空間共用計算**：兩者都換成 A、B、C、D、起始狀態與偏移，偏微分再以連鎖律換成各自的參數。A 先化成上三角，各狀態逐一以一階濾波計算，不需要逐筆的 Python 迴圈。
+- **轉移函數在內部使用 `(z - 1) / step` 的多項式**，結束後才換回 z 的係數。直接使用 z 時，取樣較快的三、四階系統會因條件數太差而無法收斂。
+- **起點由子空間法求得**，使用不同的長度與平均後的資料，再以 Levenberg–Marquardt 求最小的誤差平方和。得到比其他極點快很多的極點時，把它移到較慢的位置再試一次，避免以假的極點擬合雜訊而停在不好的結果。
+- **狀態的選擇沒有唯一解**，因此只列出不受它影響的極點、穩態增益與頻率響應的標準差。共變異數保留平方根，避免係數互相抵銷時失去有效位數。
+- **激發是否足夠由輸入本身判斷**，不看估計的標準差：單一頻率加上雜訊時，計算會收斂到錯誤的極點，標準差卻很小。
+- **延遲以錯開輸入與輸出處理**，不增加狀態；延遲期間的輸出受紀錄之前的輸入影響，因此不使用。
+- **殘差的檢定**：前後是否相關使用 Ljung–Box，和輸入是否相關使用 Bartlett 的變異數，誤判的機率各約千分之一。
 
 ### 模型的線性化與平衡點（已實作）
 
