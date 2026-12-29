@@ -291,7 +291,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             "PID 整定",
             "Ctrl+Shift+P",
             self.tune_controller,
-            "由受控體求 PID 的增益，指定速度與相位裕度，並可加入方塊圖",
+            "由受控體的系統或步階響應的紀錄求 PID 的增益，指定速度與相位裕度，並可加入方塊圖",
         )
         self.discretize_action = action(
             "離散化…",
@@ -786,23 +786,9 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
     def analyse_response(self) -> bool:
         """開啟時域分析，由選取的系統或時間序列開始；回傳是否加入了結果。"""
         # 會載入 scipy.optimize，因此使用時才載入。
-        from labcontrol.apps.time_response_tool import looks_like_command
         from labcontrol.gui.time_response_dialog import TimeResponseDialog
 
-        together = self.selected_variables()
-        variables = [v for v in self.workspace.variables if usable(v)]
-        every = [*self.workspace.systems, *variables]
-        if not every:
-            error = WorkspaceError(
-                "工作區沒有線性系統，也沒有可以分析的變數",
-                fix="先按「建立系統」輸入轉移函數，或取得模擬結果、匯入有時間的實數資料",
-            )
-            self._show_error("無法分析時域", error)
-            return False
-        chosen = [v for v in self.selected() if any(v is one for one in every)] or every
-        # 一起選取時，命令不是輸出。
-        first = min(chosen, key=lambda v: isinstance(v, Variable) and looks_like_command(v))
-        return self._add_from(TimeResponseDialog(every, first, self, together))
+        return self._analyse_any("無法分析時域", TimeResponseDialog)
 
     def draw_root_locus(self) -> bool:
         """開啟根軌跡，由選取的系統開始；回傳是否加入了結果。"""
@@ -811,10 +797,10 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         return self._analyse_system("無法計算根軌跡", RootLocusDialog)
 
     def tune_controller(self) -> bool:
-        """開啟 PID 整定，由選取的系統開始；回傳是否加入了結果。"""
+        """開啟 PID 整定，由選取的系統或時間序列開始；回傳是否加入了結果。"""
         from labcontrol.gui.tuning_dialog import TuningDialog  # 會載入 scipy.optimize
 
-        return self._analyse_system("無法整定 PID", partial(TuningDialog, place=self._place))
+        return self._analyse_any("無法整定 PID", partial(TuningDialog, place=self._place))
 
     def discretize_system(self) -> bool:
         """開啟離散化，由選取的系統開始；回傳是否加入了結果。"""
@@ -841,6 +827,24 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             told = [f"已在主視窗的方塊圖加入 {len(told)} 個模組，須自行連接"]
         self._tell("".join(told))
         return bool(told)
+
+    def _analyse_any(self, failed: str, build: Callable[..., AnalysisDialog]) -> bool:
+        """由選取的系統或時間序列開始；一起選取的變數可以當成命令。"""
+        from labcontrol.apps.time_response_tool import looks_like_command  # 會載入 scipy.optimize
+
+        variables = [v for v in self.workspace.variables if usable(v)]
+        every = [*self.workspace.systems, *variables]
+        if not every:
+            error = WorkspaceError(
+                "工作區沒有線性系統，也沒有可以分析的變數",
+                fix="先按「建立系統」輸入轉移函數，或取得模擬結果、匯入有時間的實數資料",
+            )
+            self._show_error(failed, error)
+            return False
+        chosen = [v for v in self.selected() if any(v is one for one in every)] or every
+        # 一起選取時，命令不是輸出。
+        first = min(chosen, key=lambda v: isinstance(v, Variable) and looks_like_command(v))
+        return self._add_from(build(every, first, self, together=self.selected_variables()))
 
     def _analyse_system(self, failed: str, build: Callable[..., AnalysisDialog]) -> bool:
         """由第一個選取的系統開始；沒有系統時說明如何建立。"""

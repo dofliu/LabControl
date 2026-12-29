@@ -78,6 +78,9 @@ class StepModel:
 
     ``gain`` 是輸出的變化量除以輸入的變化量，使用兩個變數原本的單位。
     ``residual`` 是資料和模型相差的均方根，除以輸出的變化量；0.05 是 5%。
+
+    其餘是紀錄的情形：輸入在 ``begin`` 秒由 ``before`` 改變 ``change``，輸出由 ``initial`` 開始，
+    分析到 ``end`` 秒為止。
     """
 
     gain: float
@@ -85,6 +88,16 @@ class StepModel:
     delay: float
     residual: float = 0.0
     notes: tuple[str, ...] = ()
+    initial: float = 0.0
+    begin: float = 0.0
+    end: float = math.inf
+    before: float = 0.0
+    change: float = 1.0
+
+    def response(self, time: np.ndarray) -> np.ndarray:
+        """紀錄中各個時刻的輸出，用來和資料比對。"""
+        since = np.maximum(np.asarray(time, float) - self.begin - self.delay, 0)
+        return self.initial - self.gain * self.change * np.expm1(-since / self.time_constant)
 
     @property
     def system(self) -> LinearSystem:
@@ -183,7 +196,7 @@ def fit_step_model(
     if after < 10:
         raise TimeResponseError(
             f"「{output.name}」在輸入改變之後只有 {after} 筆資料，不足以估計模型",
-            fix="縮短取樣間隔、延長紀錄，或檢查 at 與 stop",
+            fix="縮短取樣間隔、延長紀錄，或檢查步階的時刻（at）與結束的時間（stop）",
         )
 
     def solved(p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -212,7 +225,7 @@ def fit_step_model(
         ),
         key=lambda r: r.cost,
     )
-    (_, rise), rest = solved(best.x)
+    (initial, rise), rest = solved(best.x)
     tau, delay = math.exp(best.x[0]) * length, float(best.x[1]) * length
     spread = float(np.sqrt(np.mean(np.square(rest))))
     if length < delay + tau:
@@ -243,7 +256,18 @@ def fit_step_model(
         )
     if tau < interval:
         notes.append(f"時間常數比取樣間隔 {interval:.3g} 秒短，不能準確估計")
-    return StepModel(float(rise) / change, tau, delay, residual, tuple(notes))
+    return StepModel(
+        float(rise) / change,
+        tau,
+        delay,
+        residual,
+        tuple(notes),
+        float(initial),
+        begin,
+        begin + length,
+        float(level[i - 1]),
+        change,
+    )
 
 
 # --- 整定 ---
@@ -581,7 +605,7 @@ class _Design:
         raise failed or LinearSystemError(
             "不能由受控體決定交越頻率：它的相位沒有限制速度，例如一階系統可以任意加快；"
             "實際的限制是致動器、雜訊與延遲",
-            fix="指定交越頻率或閉迴路的頻寬，或填入受控體的延遲或取樣週期",
+            fix="指定交越頻率或閉迴路的頻寬，或填入取樣週期；受控體有延遲時須包含在內",
         )
 
     def with_bandwidth(self, wanted: float) -> _Gains:
