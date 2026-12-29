@@ -212,22 +212,27 @@ def _charts(system: LinearSystem) -> tuple[Chart, ...]:
         return ()
     traces = []
     if len(system.poles):
-        traces.append(_marks("極點", system.poles, cross=True))
+        traces.append(marks("極點", system.poles, cross=True))
     if len(system.zeros):
-        traces.append(_marks("零點", system.zeros))
-    if system.continuous:
-        tall = max(1.0, *(1.2 * np.abs(np.concatenate([system.poles, system.zeros]).imag)))
-        traces.append(Trace("穩定的界線（虛軸）", np.zeros(2), np.array([-tall, tall])))
+        traces.append(marks("零點", system.zeros))
+    points = np.concatenate([system.poles, system.zeros])
+    return (plane_chart(traces, points, system.continuous, "極零點圖"),)
+
+
+def plane_chart(traces: list[Trace], points: np.ndarray, continuous: bool, title: str) -> Chart:
+    """在 s 平面或 z 平面加上穩定的界線；``points`` 是圖中全部的點，決定虛軸的長度。"""
+    if continuous:
+        tall = max(1.0, *(1.2 * np.abs(points.imag)))
+        bounds = [Trace("穩定的界線（虛軸）", np.zeros(2), np.array([-tall, tall]))]
     else:
         x = np.cos(np.linspace(np.pi, 0, 201))
         y = np.sqrt(np.maximum(0.0, 1 - x**2))
-        traces.append(Trace("穩定的界線（單位圓）", x, y))
-        traces.append(Trace("", x, -y, joined=True))
-    unit = " (rad/s)" if system.continuous else ""
-    return (Chart(tuple(traces), f"實部{unit}", f"虛部{unit}", title="極零點圖"),)
+        bounds = [Trace("穩定的界線（單位圓）", x, y), Trace("", x, -y, joined=True)]
+    unit = " (rad/s)" if continuous else ""
+    return Chart((*traces, *bounds), f"實部{unit}", f"虛部{unit}", title=title)
 
 
-def _marks(name: str, points: np.ndarray, cross: bool = False) -> Trace:
+def marks(name: str, points: np.ndarray, cross: bool = False) -> Trace:
     """``poles`` 與 ``zeros`` 已經依實部排序，符合 ``Trace`` 的規定。"""
     return Trace(name, points.real, points.imag, marks=True, layer=1, cross=cross)
 

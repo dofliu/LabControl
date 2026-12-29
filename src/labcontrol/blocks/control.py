@@ -623,6 +623,16 @@ def _execution(sample_time: float | None) -> dict[str, Any]:
     return {"timing": "discrete", "period": sample_time}
 
 
+def feedback_params(design: StateFeedbackDesign) -> dict[str, Any]:
+    """「狀態回授」模組的參數，沒有上下限。"""
+    params: dict[str, Any] = {"gain": design.gain, **_execution(design.plant.sample_time)}
+    if design.integral_gain is not None:
+        params |= {"command": "integral", "integral_gain": design.integral_gain}
+    elif design.reference_gain is not None:
+        params["reference_gain"] = design.reference_gain
+    return params
+
+
 def add_state_feedback(
     model: Model,
     design: StateFeedbackDesign,
@@ -636,11 +646,7 @@ def add_state_feedback(
     ``lower`` 與 ``upper`` 是輸出的下限與上限（致動器的極限），不填時沒有限制。
     有積分控制時另有輸入 ``y``，依 ``design.tracked`` 的順序接上受控體的輸出。
     """
-    params: dict[str, Any] = {"gain": design.gain, **_execution(design.plant.sample_time)}
-    if design.integral_gain is not None:
-        params |= {"command": "integral", "integral_gain": design.integral_gain}
-    elif design.reference_gain is not None:
-        params["reference_gain"] = design.reference_gain
+    params = feedback_params(design)
     limits = {k: v for k, v in (("lower", lower), ("upper", upper)) if v is not None}
     if limits:
         params |= limits

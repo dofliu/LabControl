@@ -232,16 +232,21 @@ class Hand:
         in_dialog(self.qtbot, fill, lambda: double_click(self.view, block))
 
     def connect(self, text, *, back=False):
-        """``來源>目標.埠``，由輸出拖到輸入；``back`` 時由輸入拖回輸出。"""
+        """``來源>目標.埠``，由輸出拖到輸入；``back`` 時由輸入拖回輸出。
+
+        輸出埠不是 ``y`` 時寫成 ``來源.埠``。
+        """
         source, target = text.split(">")
+        source, _, start = source.partition(".")
+        start = start or "y"
         target, name = target.split(".")
         ends = (
-            port(self.view, self.id(source), "y", output=True),
+            port(self.view, self.id(source), start, output=True),
             port(self.view, self.id(target), name),
         )
         assert all(self.canvas.viewport().rect().contains(end) for end in ends)
         wire(self.view, *(reversed(ends) if back else ends))
-        wanted = (self.id(source), "y"), (self.id(target), name)
+        wanted = (self.id(source), start), (self.id(target), name)
         assert wanted in links(self.canvas.diagram.model), f"{text}：{self.canvas.notice.text()}"
 
     def build(self, blocks, connections):

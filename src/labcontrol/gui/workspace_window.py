@@ -293,6 +293,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.tune_controller,
             "由受控體的系統或步階響應的紀錄求 PID 的增益，指定速度與相位裕度，並可加入方塊圖",
         )
+        self.feedback_action = action(
+            "狀態回授…",
+            "狀態回授",
+            "Ctrl+Shift+K",
+            self.design_state_feedback,
+            "以極點的位置或權重（LQR）求狀態回授的增益，可以加上積分控制，並可加入方塊圖",
+        )
         self.discretize_action = action(
             "離散化…",
             "離散化",
@@ -355,6 +362,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.response_action,
             self.locus_action,
             self.tuning_action,
+            self.feedback_action,
             self.discretize_action,
             self.convert_action,
             self.place_action,
@@ -801,6 +809,15 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         from labcontrol.gui.tuning_dialog import TuningDialog  # 會載入 scipy.optimize
 
         return self._analyse_any("無法整定 PID", partial(TuningDialog, place=self._place))
+
+    def design_state_feedback(self) -> bool:
+        """開啟狀態回授的設計，由選取的系統開始；回傳是否加入了結果。"""
+        # 會載入 scipy.optimize，因此使用時才載入。
+        from labcontrol.gui.state_feedback_dialog import StateFeedbackDialog
+
+        return self._analyse_system(
+            "無法設計狀態回授", partial(StateFeedbackDialog, place=self._place)
+        )
 
     def discretize_system(self) -> bool:
         """開啟離散化，由選取的系統開始；回傳是否加入了結果。"""

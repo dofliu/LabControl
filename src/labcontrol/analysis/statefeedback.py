@@ -99,15 +99,27 @@ class StateFeedback:
         return margins(self.open_loop) if self.plant.inputs == 1 else None
 
     @cached_property
+    def plant_states(self) -> LinearSystem:
+        """輸出改成全部狀態的受控體，模擬時供給狀態回授需要的狀態。"""
+        a, b, n = self.plant.a, self.plant.b, self.plant.order
+        return self._system(a, b, np.eye(n), np.zeros((n, self.plant.inputs)))
+
+    @cached_property
     def notes(self) -> tuple[str, ...]:
         notes = list(self._notes)
         if not self._whole_gain.any():
             notes.append("增益全部是 0：不需要控制就已經符合，控制器沒有作用")
-        elif self.margins is not None and abs(self.margins.phase_margin) < _LOW_PHASE:
+            return tuple(notes)
+        try:
+            found = self.margins
+        except LinearSystemError as error:  # 階數較高且極點相差很多倍時
+            notes.append(f"不能計算裕度：{error.reason}")
+            return tuple(notes)
+        if found is not None and abs(found.phase_margin) < _LOW_PHASE:
             # 負值表示相位超前時先到達界線，同樣以大小判斷
             notes.append(
-                f"相位裕度只有 {abs(self.margins.phase_margin):.3g} 度，"
-                "延遲或模型的誤差容易使系統不穩定；把極點移近原本的位置，或改用 lqr"
+                f"相位裕度只有 {abs(found.phase_margin):.3g} 度，"
+                "延遲或模型的誤差容易使系統不穩定；把極點移近原本的位置，或改用 LQR"
             )
         return tuple(notes)
 
@@ -174,7 +186,7 @@ def place_poles(
         raise LinearSystemError(f"integral 是 {integral!r}", fix="填入 True 或 False")
     fixed = structure(system).uncontrollable
     if fixed:
-        fix = "先以 minimal 移除，或改用 lqr，它不改變這些極點"
+        fix = "先移除相消的部分，或改用 LQR，它不改變這些極點"
         if any(m.stability is not Stability.STABLE for m in fixed):
             fix = "改變輸入的位置，或增加輸入"
         raise LinearSystemError(f"輸入無法改變極點 {_listed(fixed)}，不能移到其他位置", fix=fix)
@@ -272,10 +284,10 @@ def _tracked(
     reason = ""
     if len(chosen) > system.inputs:
         reason = f"要跟隨命令的輸出有 {len(chosen)} 個，輸入只有 {system.inputs} 個，不能各自控制"
-        fix = "以 tracked 選擇不多於輸入個數的輸出"
+        fix = "選擇不多於輸入個數的輸出"
     elif _steady(system, chosen) is None:
         reason = "輸入固定時，輸出不能停在任意的命令：受控體在頻率 0 有零點，或這些輸出互相有關"
-        fix = "以 tracked 選擇其他的輸出，例如位置而不是速度"
+        fix = "選擇其他的輸出，例如位置而不是速度"
     if not reason:
         return chosen, []
     if explicit:
@@ -364,7 +376,7 @@ def _placed(
     poles: np.ndarray,
     period: float | None,
     channel: str = "輸入",
-    other: str = "lqr",
+    other: str = "LQR",
 ) -> np.ndarray:
     """``channel`` 與 ``other`` 只用於錯誤訊息；觀測器以轉置的矩陣呼叫，對應的是量測。"""
     n = len(a)

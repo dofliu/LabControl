@@ -384,7 +384,7 @@ DIAGONAL = np.diag([-1.0, 2.0])
     "call, message",
     [
         (lambda: place_poles(state_space(DIAGONAL, [1, 0], [1, 0]), [-1, -2]), "增加輸入"),
-        (lambda: place_poles(state_space(DIAGONAL, [0, 1], [0, 1]), [-1, -2]), "minimal"),
+        (lambda: place_poles(state_space(DIAGONAL, [0, 1], [0, 1]), [-1, -2]), "先移除相消的部分"),
         (lambda: lqr(state_space(DIAGONAL, [1, 0], [1, 0]), 1, 1), "任何控制器都不能"),
         (lambda: lqr(double_integrator(), [0, 1], 1), "權重卻看不到"),
         (lambda: lqr(discretize(double_integrator(), 1).system, [0, 1], 1), "權重卻看不到"),
