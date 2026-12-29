@@ -1,0 +1,256 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.005",
+    "stop_time": "2",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 17,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "gear力矩",
+      "position": null,
+      "params": {
+        "amplitude": 1.5,
+        "frequency": 0.6
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.mechanical.inertia",
+      "type_version": 1,
+      "name": "gear馬達",
+      "position": null,
+      "params": {
+        "inertia": 0.05,
+        "outside": true,
+        "signs": "+-",
+        "viscous": 0.01
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.mechanical.gear",
+      "type_version": 1,
+      "name": "gear",
+      "position": null,
+      "params": {
+        "efficiency": 0.9,
+        "load": 0.4,
+        "ratio": 3,
+        "reversed": true
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.mechanical.torsion_spring",
+      "type_version": 1,
+      "name": "扭轉彈簧",
+      "position": null,
+      "params": {
+        "stiffness": 12
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "belt力矩",
+      "position": null,
+      "params": {
+        "amplitude": 0.8,
+        "frequency": 0.5
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.mechanical.inertia",
+      "type_version": 1,
+      "name": "belt馬達",
+      "position": null,
+      "params": {
+        "inertia": 0.03,
+        "outside": true,
+        "signs": "+-",
+        "viscous": 0.01
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.mechanical.belt",
+      "type_version": 1,
+      "name": "belt",
+      "position": null,
+      "params": {
+        "driven": {"value": 5, "unit": "cm"},
+        "driver": {"value": 20, "unit": "mm"},
+        "efficiency": 0.95,
+        "load": 0.1
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.mechanical.rotary_damper",
+      "type_version": 1,
+      "name": "旋轉阻尼",
+      "position": null,
+      "params": {
+        "damping": 0.6
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "rack力矩",
+      "position": null,
+      "params": {
+        "amplitude": 0.6,
+        "frequency": 0.8
+      }
+    },
+    {
+      "id": "b10",
+      "type": "labcontrol.mechanical.inertia",
+      "type_version": 1,
+      "name": "rack馬達",
+      "position": null,
+      "params": {
+        "inertia": 0.002,
+        "outside": true,
+        "signs": "+-",
+        "viscous": 0.01
+      }
+    },
+    {
+      "id": "b11",
+      "type": "labcontrol.mechanical.rack",
+      "type_version": 1,
+      "name": "rack",
+      "position": null,
+      "params": {
+        "diameter": {"value": 40, "unit": "mm"},
+        "efficiency": 0.85,
+        "load": 5
+      }
+    },
+    {
+      "id": "b12",
+      "type": "labcontrol.mechanical.spring",
+      "type_version": 1,
+      "name": "彈簧",
+      "position": null,
+      "params": {
+        "stiffness": 300
+      }
+    },
+    {
+      "id": "b13",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "screw力矩",
+      "position": null,
+      "params": {
+        "amplitude": 0.4,
+        "frequency": 0.7
+      }
+    },
+    {
+      "id": "b14",
+      "type": "labcontrol.mechanical.inertia",
+      "type_version": 1,
+      "name": "screw馬達",
+      "position": null,
+      "params": {
+        "inertia": 0.0003,
+        "outside": true,
+        "signs": "+-",
+        "viscous": 0.01
+      }
+    },
+    {
+      "id": "b15",
+      "type": "labcontrol.mechanical.screw",
+      "type_version": 1,
+      "name": "screw",
+      "position": null,
+      "params": {
+        "efficiency": 0.4,
+        "lead": {"value": 5, "unit": "mm"},
+        "load": 12
+      }
+    },
+    {
+      "id": "b16",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "常數",
+      "position": null,
+      "params": {
+        "value": 118.0
+      }
+    },
+    {
+      "id": "b17",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "position": null,
+      "params": {
+        "inputs": 12
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b3", "added"], "to": ["b2", "added"]},
+    {"from": ["b3", "friction"], "to": ["b2", "friction"]},
+    {"from": ["b1", "y"], "to": ["b2", "t1"]},
+    {"from": ["b3", "t1"], "to": ["b2", "t2"]},
+    {"from": ["b2", "angle"], "to": ["b3", "angle1"]},
+    {"from": ["b4", "t"], "to": ["b3", "t2"]},
+    {"from": ["b2", "w"], "to": ["b3", "w1"]},
+    {"from": ["b3", "angle2"], "to": ["b4", "a"]},
+    {"from": ["b7", "added"], "to": ["b6", "added"]},
+    {"from": ["b7", "friction"], "to": ["b6", "friction"]},
+    {"from": ["b5", "y"], "to": ["b6", "t1"]},
+    {"from": ["b7", "t1"], "to": ["b6", "t2"]},
+    {"from": ["b6", "angle"], "to": ["b7", "angle1"]},
+    {"from": ["b8", "t"], "to": ["b7", "t2"]},
+    {"from": ["b6", "w"], "to": ["b7", "w1"]},
+    {"from": ["b7", "w2"], "to": ["b8", "a"]},
+    {"from": ["b11", "added"], "to": ["b10", "added"]},
+    {"from": ["b11", "friction"], "to": ["b10", "friction"]},
+    {"from": ["b9", "y"], "to": ["b10", "t1"]},
+    {"from": ["b11", "t1"], "to": ["b10", "t2"]},
+    {"from": ["b10", "angle"], "to": ["b11", "angle1"]},
+    {"from": ["b12", "f"], "to": ["b11", "f2"]},
+    {"from": ["b10", "w"], "to": ["b11", "w1"]},
+    {"from": ["b11", "x2"], "to": ["b12", "a"]},
+    {"from": ["b15", "added"], "to": ["b14", "added"]},
+    {"from": ["b15", "friction"], "to": ["b14", "friction"]},
+    {"from": ["b13", "y"], "to": ["b14", "t1"]},
+    {"from": ["b15", "t1"], "to": ["b14", "t2"]},
+    {"from": ["b14", "angle"], "to": ["b15", "angle1"]},
+    {"from": ["b16", "y"], "to": ["b15", "f2"]},
+    {"from": ["b14", "w"], "to": ["b15", "w1"]},
+    {"from": ["b3", "w2"], "to": ["b17", "u1"]},
+    {"from": ["b3", "angle2"], "to": ["b17", "u2"]},
+    {"from": ["b2", "w"], "to": ["b17", "u3"]},
+    {"from": ["b7", "w2"], "to": ["b17", "u4"]},
+    {"from": ["b7", "angle2"], "to": ["b17", "u5"]},
+    {"from": ["b6", "w"], "to": ["b17", "u6"]},
+    {"from": ["b11", "v2"], "to": ["b17", "u7"]},
+    {"from": ["b11", "x2"], "to": ["b17", "u8"]},
+    {"from": ["b10", "w"], "to": ["b17", "u9"]},
+    {"from": ["b15", "v2"], "to": ["b17", "u10"]},
+    {"from": ["b15", "x2"], "to": ["b17", "u11"]},
+    {"from": ["b14", "w"], "to": ["b17", "u12"]}
+  ]
+}

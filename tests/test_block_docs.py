@@ -21,6 +21,7 @@ from labcontrol.blocks import (
     output,
     signal_processing,
     sources,
+    transmission,
 )
 from labcontrol.blocks.library import BUILTIN_BLOCKS
 from labcontrol.core.hierarchy import STRUCTURE
@@ -38,6 +39,7 @@ DOCS = {
     "signal.md": signal_processing.BLOCKS,
     "actuators.md": actuators.BLOCKS,
     "mechanical.md": mechanical.BLOCKS,
+    "transmission.md": transmission.BLOCKS,
     "custom.md": custom.BLOCKS,
     "hardware.md": hardware.BLOCKS,
 }

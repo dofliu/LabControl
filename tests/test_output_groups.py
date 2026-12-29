@@ -233,9 +233,9 @@ def test_groups_follow_the_ports(library):
         define_dependencies=lambda self: {"x": ("b", "a"), "y": ("a", "b")},
     )
     assert [(g.outputs, g.inputs) for g in same("甲").output_groups] == [((0, 1), (0, 1))]
-    # 內建的模組都沒有分組，因此控制器程式的產生不必處理。
-    for kind in load_library():
-        assert len(kind(kind.spec.label).output_groups) == 1
+    # 以預設參數建立時，只有傳動元件分組；它們不能轉成控制器程式。
+    grouped = {k.spec.type_id for k in load_library() if len(k(k.spec.label).output_groups) > 1}
+    assert grouped == {f"labcontrol.mechanical.{x}" for x in ("gear", "belt", "rack", "screw")}
 
 
 # --- 編譯 ---

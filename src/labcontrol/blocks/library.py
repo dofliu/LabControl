@@ -16,6 +16,7 @@ from labcontrol.blocks import (
     output,
     signal_processing,
     sources,
+    transmission,
 )
 from labcontrol.core.block import Block
 from labcontrol.core.registry import BlockRegistry
@@ -33,6 +34,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *signal_processing.BLOCKS,
     *actuators.BLOCKS,
     *mechanical.BLOCKS,
+    *transmission.BLOCKS,
     *custom.BLOCKS,
     *hardware.BLOCKS,
 )

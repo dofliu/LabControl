@@ -224,6 +224,7 @@ CASES = [
             "static": 0.43,
             "kinetic": 0.29,
             "preload": Quantity(0.6, "N"),
+            "outside": True,
         },
     ),
     (
@@ -237,6 +238,7 @@ CASES = [
             "viscous": 0.07,
             "static": Quantity(60, "N*cm"),
             "kinetic": 0.45,
+            "outside": True,
         },
     ),
     ("mechanical.spring", {"stiffness": Quantity(1.7, "N/mm"), "rest": Quantity(-35, "mm")}),
@@ -266,6 +268,43 @@ CASES = [
             "stiffness": 340,
             "damping": Quantity(0.7, "N*m*s/rad"),
             "between": True,
+        },
+    ),
+    (
+        "mechanical.gear",
+        {
+            "ratio": 1 / 3,
+            "reversed": True,
+            "load": Quantity(900, "g*cm**2"),
+            "efficiency": Quantity(93, "%"),
+        },
+    ),
+    (
+        "mechanical.belt",
+        {
+            "driver": Quantity(16, "mm"),
+            "driven": Quantity(4.7, "cm"),
+            "reversed": True,
+            "load": 0.013,
+            "efficiency": 0.97,
+        },
+    ),
+    (
+        "mechanical.rack",
+        {
+            "diameter": Quantity(12.7, "mm"),
+            "reversed": True,
+            "load": Quantity(350, "g"),
+            "efficiency": 0.91,
+        },
+    ),
+    (
+        "mechanical.screw",
+        {
+            "lead": Quantity(8, "mm"),
+            "reversed": True,
+            "load": 2.3,
+            "efficiency": 1 / 3,
         },
     ),
     (
@@ -318,7 +357,7 @@ def attach(model, kind, params, prefix=""):
     for i, port in enumerate(block.input_ports):
         name = f"{prefix}{kind} {port.name}"
         wave = {"amplitude": 1.3, "frequency": 0.9 + 0.4 * i, "phase": 0.5 * i}
-        if port.name == "added":  # 折算慣量不可小於 0
+        if port.name in ("added", "friction"):  # 折算慣量與摩擦的大小不可小於 0
             wave["bias"] = 2.0
         source = model.add("labcontrol.sources.sine", f"{name} 來源", wave)
         if port.kind is SignalKind.BOOLEAN:

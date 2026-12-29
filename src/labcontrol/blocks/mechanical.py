@@ -27,6 +27,7 @@ from labcontrol.core.spec import (
 
 _CATEGORY = "機械"
 _ADDED = "added"
+_FRICTION = "friction"
 
 
 def _signs(what: str) -> ParamSpec:
@@ -68,6 +69,16 @@ def _dry(name: str, label: str, unit: str, description: str = "") -> ParamSpec:
     )
 
 
+def _outside(what: str) -> ParamSpec:
+    return ParamSpec(
+        "outside",
+        f"{what}的輸入",
+        False,
+        ParamKind.BOOLEAN,
+        description="多一個輸入，加上會改變的摩擦，例如傳動的損失與煞車；填大小，不分方向",
+    )
+
+
 _UNDECIDED = 2.0  # 還沒有判斷停住或滑動，例如剛開始
 
 
@@ -83,9 +94,10 @@ class _Moving(Block):
     outputs_are_readings = True
     effort: ClassVar[PortSpec]  # 力或力矩的埠，依正負號的個數編號
     added: ClassVar[PortSpec]
+    friction: ClassVar[PortSpec]  # 選用的外加摩擦
     rate: ClassVar[PortSpec]  # 加速度的埠
     amount: ClassVar[str]  # 質量或轉動慣量的參數名稱
-    symbol: ClassVar[str]  # 折算輸入在方塊圖上的符號
+    symbols: ClassVar[tuple[str, str]]  # 折算與外加摩擦的輸入在方塊圖上的符號
     start: ClassVar[tuple[str, str]]  # 初始位置與初始速度的參數名稱
 
     def prepare(self) -> None:
@@ -94,6 +106,10 @@ class _Moving(Block):
         self._weight = self.weight()
         self._viscous = self.params["viscous"]
         self._static, self._kinetic = self.dry_friction()
+        self._count = len(self._signs)
+        self._outside = self.params["outside"]
+        # 外加的摩擦可能隨時由 0 增加，因此有這個輸入時一律當成有乾摩擦。
+        self._dry = self._outside or self._static > 0
         if self.params["static"] < self.params["kinetic"]:
             static, kinetic = (
                 next(p.label for p in self.spec.params if p.name == name)
@@ -121,18 +137,19 @@ class _Moving(Block):
             PortSpec(f"{port.name}{i}", f"{port.label} {i}", unit=port.unit, feedthrough=direct)
             for i in range(1, len(self.params["signs"]) + 1)
         )
-        added = self.added
-        return (
-            *efforts,
-            PortSpec(
-                added.name,
-                added.label,
-                unit=added.unit,
-                feedthrough=direct,
-                required=False,
-                default=0.0,
-            ),
+        added, friction = self.added, self.friction
+        reflected = PortSpec(
+            added.name,
+            added.label,
+            unit=added.unit,
+            feedthrough=direct,
+            required=False,
+            default=0.0,
         )
+        if not self.params["outside"]:
+            return *efforts, reflected
+        outside = PortSpec(friction.name, friction.label, unit=friction.unit, feedthrough=direct)
+        return *efforts, reflected, outside
 
     def define_outputs(self) -> tuple[PortSpec, ...]:
         return (*self.spec.outputs, self.rate) if self.params["acceleration"] else self.spec.outputs
@@ -149,8 +166,10 @@ class _Moving(Block):
         }
 
     def port_mark(self, port: str) -> str:
-        if port == self.added.name:
-            return self.symbol  # 完整的名稱太長，會擠掉方塊中央的文字
+        # 完整的名稱太長，會擠掉方塊中央的文字。
+        for found, symbol in zip((self.added, self.friction), self.symbols, strict=True):
+            if port == found.name:
+                return symbol
         return mark(self.input_ports, self.params["signs"], port)
 
     def initialize(self, context: InitContext) -> BlockState:
@@ -169,7 +188,7 @@ class _Moving(Block):
         return np.array([xc[1], self._accelerate(u, xc[1], xd[0])])
 
     def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        motion = self._next_motion(u, xc, xd[0]) if self._static else _UNDECIDED
+        motion = self._next_motion(u, xc, xd[0]) if self._dry else _UNDECIDED
         return xd if motion == xd[0] else np.array([motion])
 
     def reset(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
@@ -178,7 +197,7 @@ class _Moving(Block):
         定步長最多晚一步才發現，因此扣除越過 0 之後多算的位移，反向時速度也依新的摩擦方向修正。
         """
         (position, speed), motion = xc, xd[0]
-        if not self._static or motion == _UNDECIDED or speed * motion >= 0:
+        if not self._dry or motion == _UNDECIDED or speed * motion >= 0:
             return xc
         after = self._next_motion(u, xc, motion)
         before = self._accelerate(u, speed, motion)
@@ -187,27 +206,43 @@ class _Moving(Block):
             # 兩個加速度的方向相同，摩擦由加速變成阻擋，因此比例在 0 與 1 之間。
             ratio = min(max(self._accelerate(u, speed, after) / before, 0.0), 1.0)
         # 力剛好在這時跳變時，現在的加速度可能很小，不能用來推算經過的時間；以摩擦的減速度為下限。
-        rate = max(abs(before), self._kinetic / self._total_amount(u))
+        rate = max(abs(before), self._friction(u)[1] / self._total_amount(u))
         excess = speed * abs(speed) / (2 * rate) * (1 - ratio) if rate else 0.0
         return np.array([position - excess, speed * ratio])
 
     def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        if not self._static:
+        if not self._dry:
             return np.zeros(0)
         motion = xd[0]
         # 正負號使停住時是正、滑動時是負，切換後就在正確的一側，不會多停一次。
-        value = -motion * xc[1] if motion else self._static - abs(self._push(u))
+        value = -motion * xc[1] if motion else self._friction(u)[0] - abs(self._push(u))
         return np.array([value], dtype=float)
 
     def _next_motion(self, u: Signals, xc: np.ndarray, motion: float) -> float:
         speed = xc[1]
         if speed and (motion == _UNDECIDED or speed * motion > 0):
             return math.copysign(1.0, speed)
-        push = self._push(u)
-        return math.copysign(1.0, push) if abs(push) >= self._static else 0.0
+        push, static = self._push(u), self._friction(u)[0]
+        if not push and not static:
+            return _UNDECIDED  # 沒有力也沒有摩擦：接著往哪個方向動，由之後的力決定
+        return math.copysign(1.0, push) if abs(push) >= static else 0.0
+
+    def _friction(self, u: Signals) -> tuple[float, float]:
+        """包含外加摩擦的靜摩擦上限與動摩擦。"""
+        if not self._outside:
+            return self._static, self._kinetic
+        outside = u[-1]
+        if outside < 0:
+            raise SignalError(
+                f"{self.friction.label}是 {outside:g} {self.friction.unit}，不可小於 0",
+                fix="填摩擦的大小，不分方向；接上傳動元件的摩擦輸出，或先取絕對值",
+                block=self.name,
+                port=self.friction.name,
+            )
+        return self._static + outside, self._kinetic + outside
 
     def _total_amount(self, u: Signals) -> float:
-        added = u[-1]
+        added = u[self._count]
         if added < 0:
             raise SignalError(
                 f"{self.added.label}是 {added:g} {self.added.unit}，不可小於 0",
@@ -220,18 +255,19 @@ class _Moving(Block):
     def _push(self, u: Signals) -> float:
         """摩擦以外的力，包含重力。"""
         total = self._weight
-        for sign, value in zip(self._signs, u[:-1], strict=True):
+        for sign, value in zip(self._signs, u[: self._count], strict=True):
             total = total + value if sign == "+" else total - value
         return total
 
     def _accelerate(self, u: Signals, speed: float, motion: float) -> np.float64:
         amount, total = self._total_amount(u), self._push(u)
-        if self._static:
+        if self._dry:
             if motion == _UNDECIDED:
                 motion = self._next_motion(u, (0.0, speed), motion)
             if not motion:
-                return np.float64(total - total)  # 0；力不是有限值時是 NaN，才會停止並說明
-            total = total - motion * self._kinetic
+                held = total + self._friction(u)[0]
+                return np.float64(held - held)  # 0；力不是有限值時是 NaN，才會停止並說明
+            total = total - motion * self._friction(u)[1]
         if self._viscous:
             total = total - self._viscous * speed
         return np.float64(total / amount)
@@ -242,9 +278,10 @@ class Mass(_Moving):
 
     effort = PortSpec("f", "力", unit="N")
     added = PortSpec(_ADDED, "折算質量", unit="kg")
+    friction = PortSpec(_FRICTION, "外加的摩擦力", unit="N")
     rate = PortSpec("acceleration", "加速度", unit="m/s**2")
     amount = "mass"
-    symbol = "m"
+    symbols = ("m", "Ff")
     start = ("initial_position", "initial_speed")
     spec = BlockSpec(
         "labcontrol.mechanical.mass",
@@ -287,6 +324,7 @@ class Mass(_Moving):
             _dry("static", "靜摩擦係數", "1", "開始滑動所需的力除以正向力；不可小於動摩擦係數"),
             _dry("kinetic", "動摩擦係數", "1", "滑動時的摩擦力除以正向力"),
             _dry("preload", "固定的摩擦力", "N", "和重量無關的摩擦，例如滑軌的預壓與油封"),
+            _outside("外加的摩擦力"),
         ),
         SampleTime.continuous(),
     )
@@ -307,9 +345,10 @@ class Inertia(_Moving):
 
     effort = PortSpec("t", "力矩", unit="N*m")
     added = PortSpec(_ADDED, "折算慣量", unit="kg*m**2")
+    friction = PortSpec(_FRICTION, "外加的摩擦力矩", unit="N*m")
     rate = PortSpec("acceleration", "角加速度", unit="rad/s**2")
     amount = "inertia"
-    symbol = "J"
+    symbols = ("J", "Tf")
     start = ("initial_angle", "initial_speed")
     spec = BlockSpec(
         "labcontrol.mechanical.inertia",
@@ -340,6 +379,7 @@ class Inertia(_Moving):
             _damping("N*m*s/rad"),
             _dry("static", "靜摩擦力矩", "N*m", "開始轉動所需的力矩；不可小於動摩擦力矩"),
             _dry("kinetic", "動摩擦力矩", "N*m", "轉動時和轉速無關的摩擦力矩"),
+            _outside("外加的摩擦力矩"),
         ),
         SampleTime.continuous(),
     )
