@@ -13,6 +13,7 @@ from pathlib import Path
 import control
 import numpy as np
 import pytest
+from scipy.integrate import solve_ivp
 from scipy.linalg import expm
 
 from labcontrol import cli
@@ -34,6 +35,7 @@ NAMES = {
     "motor_on_board",
     "sg90_position",
     "sg90_steps",
+    "two_tank_level",
 }
 
 
@@ -302,3 +304,68 @@ def test_sg90_steps_wait_for_the_next_update(settings):
     # 檔案中的初始角度取到小數第 4 位。
     expected = np.interp(t, times, np.radians(angles))
     np.testing.assert_allclose(found["SG90"], expected, rtol=0, atol=2e-6)
+
+
+# --- 雙水槽液位控制 ---
+
+# 兩個水槽的截面積、連通管與出口的流量係數、泵的最大流量、控制器的週期；另外的用水由 3000 s 開始。
+AREA, PIPE, OUTLET, PUMP, PERIOD = 0.02, 2.5e-4, 2e-4, 2e-4, 1.0
+DEMAND = 2e-5
+
+
+def tank_levels(kp, ki, target, count=4001):
+    """非線性的雙水槽由空的開始，每個取樣週期另以 SciPy 積分；傳回進水量、上游與下游水位。"""
+
+    def root(value):
+        return math.copysign(math.sqrt(abs(value)), value)
+
+    def rates(_, h, inflow, demand):
+        between = PIPE * root(h[0] - h[1])
+        return (inflow - between) / AREA, (between - OUTLET * root(h[1]) - demand) / AREA
+
+    x, integral, found = np.zeros(2), 0.0, []
+    for k in range(count):
+        error = (target if k >= 1500 else 0.25) - x[1]
+        raw = kp * error + integral
+        inflow = min(max(raw, 0), PUMP)
+        found.append((inflow, *x))
+        if not ((raw >= PUMP and error > 0) or (raw <= 0 and error < 0)):
+            integral += PERIOD * ki * error
+        inputs = (inflow, DEMAND if k >= 3000 else 0)
+        options = {"method": "DOP853", "rtol": 1e-9, "atol": 1e-12, "args": inputs}
+        x = solve_ivp(rates, (0, PERIOD), x, **options).y[:, -1]
+    return np.array(found).T
+
+
+@pytest.mark.parametrize(
+    ("kp", "ki", "target", "saturated"), [(5e-4, 5e-6, 0.3, False), (1.1e-3, 5e-6, 0.4, True)]
+)
+def test_two_tanks_match_an_independent_integration(kp, ki, target, saturated):
+    """檔案的內容，以及進水量到達上限的情形；步長減半後和 SciPy 的差距跟著變小。
+
+    空水槽的流量對水位差的斜率是無限大，誤差集中在開始時，因此比一般的 RK4 大。
+    """
+    changes = {"水位控制器": {"kp": kp, "ki": ki}, "目標水位": {"final_value": target}}
+    expected = tank_levels(kp, ki, target)
+    assert (expected[0].max() == PUMP) == saturated
+    worst = []
+    for step, every, tolerance in (("0.5", 2, 2e-5), ("0.25", 4, 8e-6)):
+        _, found = simulate("two_tank_level", changes if saturated else None, step=step)
+        errors = [
+            abs(found[name][::every] - values).max()
+            for name, values in zip(("上游水位", "下游水位"), expected[1:], strict=True)
+        ]
+        worst.append(max(errors))
+        assert worst[-1] < tolerance
+    assert worst[1] < worst[0] / 2
+
+
+def test_two_tanks_settle_at_the_hand_calculated_levels():
+    """穩態時進水量等於出口流量加另外的用水，連通管的流量等於進水量。"""
+    _, found = simulate("two_tank_level", stop_time="8000")
+    inflow = OUTLET * math.sqrt(0.3) + DEMAND
+    assert found["下游水位"][-1] == pytest.approx(0.3, abs=1e-6)
+    text = (FOLDER / "README.md").read_text(encoding="utf-8")
+    assert f"注水時水位最高到 {found['下游水位'][:3000].max():.2f} m" in text
+    assert f"上游的水位最高到 {found['上游水位'].max():.2f} m" in text
+    assert found["上游水位"][-1] == pytest.approx(0.3 + (inflow / PIPE) ** 2, abs=1e-5)

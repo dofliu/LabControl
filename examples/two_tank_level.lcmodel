@@ -1,0 +1,227 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.4.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.5",
+    "stop_time": "4000",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 18,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "目標水位",
+      "position": [0, 0],
+      "params": {
+        "final_value": {"value": 0.3, "unit": "m"},
+        "initial_value": {"value": 0.25, "unit": "m"},
+        "step_time": {"value": 1500, "unit": "s"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.control.pid",
+      "type_version": 1,
+      "name": "水位控制器",
+      "position": [180, 0],
+      "params": {
+        "ki": 5e-06,
+        "kp": 0.0005,
+        "limit": "both",
+        "lower": 0,
+        "period": {"value": 1, "unit": "s"},
+        "timing": "discrete",
+        "upper": 0.0002
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "上游淨流量",
+      "position": [360, 20],
+      "params": {
+        "signs": "+-"
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "上游截面積",
+      "position": [360, 130],
+      "params": {
+        "value": {"value": 0.02, "unit": "m^2"}
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.math.product",
+      "type_version": 1,
+      "name": "上游水位變化率",
+      "position": [540, 60],
+      "params": {
+        "operations": "*/"
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.continuous.integrator",
+      "type_version": 1,
+      "name": "上游水位",
+      "position": [720, 60],
+      "params": {}
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "水位差",
+      "position": [900, 60],
+      "params": {
+        "signs": "+-"
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.math.function",
+      "type_version": 1,
+      "name": "水位差的平方根",
+      "position": [1080, 60],
+      "params": {
+        "function": "signed_sqrt"
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "連通管流量",
+      "position": [1260, 60],
+      "params": {
+        "gain": {"value": 0.00025, "unit": "m^2.5/s"}
+      }
+    },
+    {
+      "id": "b10",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "另外的用水",
+      "position": [180, 390],
+      "params": {
+        "final_value": {"value": 2e-05, "unit": "m^3/s"},
+        "step_time": {"value": 3000, "unit": "s"}
+      }
+    },
+    {
+      "id": "b11",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "下游淨流量",
+      "position": [360, 360],
+      "params": {
+        "signs": "+--"
+      }
+    },
+    {
+      "id": "b12",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "下游截面積",
+      "position": [360, 480],
+      "params": {
+        "value": {"value": 0.02, "unit": "m^2"}
+      }
+    },
+    {
+      "id": "b13",
+      "type": "labcontrol.math.product",
+      "type_version": 1,
+      "name": "下游水位變化率",
+      "position": [540, 400],
+      "params": {
+        "operations": "*/"
+      }
+    },
+    {
+      "id": "b14",
+      "type": "labcontrol.continuous.integrator",
+      "type_version": 1,
+      "name": "下游水位",
+      "position": [720, 400],
+      "params": {}
+    },
+    {
+      "id": "b15",
+      "type": "labcontrol.math.function",
+      "type_version": 1,
+      "name": "下游水位的平方根",
+      "position": [900, 400],
+      "params": {
+        "function": "signed_sqrt"
+      }
+    },
+    {
+      "id": "b16",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "出口流量",
+      "position": [1080, 400],
+      "params": {
+        "gain": {"value": 0.0002, "unit": "m^2.5/s"}
+      }
+    },
+    {
+      "id": "b17",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "position": [1260, 250],
+      "params": {
+        "inputs": 3
+      }
+    },
+    {
+      "id": "b18",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "流量波形",
+      "position": [1440, 60],
+      "params": {
+        "inputs": 3
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b14", "y"], "to": ["b2", "measurement"]},
+    {"from": ["b1", "y"], "to": ["b2", "setpoint"]},
+    {"from": ["b2", "y"], "to": ["b3", "u1"]},
+    {"from": ["b9", "y"], "to": ["b3", "u2"]},
+    {"from": ["b3", "y"], "to": ["b5", "u1"]},
+    {"from": ["b4", "y"], "to": ["b5", "u2"]},
+    {"from": ["b5", "y"], "to": ["b6", "u"]},
+    {"from": ["b6", "y"], "to": ["b7", "u1"]},
+    {"from": ["b14", "y"], "to": ["b7", "u2"]},
+    {"from": ["b7", "y"], "to": ["b8", "u"]},
+    {"from": ["b8", "y"], "to": ["b9", "u"]},
+    {"from": ["b9", "y"], "to": ["b11", "u1"]},
+    {"from": ["b16", "y"], "to": ["b11", "u2"]},
+    {"from": ["b10", "y"], "to": ["b11", "u3"]},
+    {"from": ["b11", "y"], "to": ["b13", "u1"]},
+    {"from": ["b12", "y"], "to": ["b13", "u2"]},
+    {"from": ["b13", "y"], "to": ["b14", "u"]},
+    {"from": ["b14", "y"], "to": ["b15", "u"]},
+    {"from": ["b15", "y"], "to": ["b16", "u"]},
+    {"from": ["b1", "y"], "to": ["b17", "u1"]},
+    {"from": ["b14", "y"], "to": ["b17", "u2"]},
+    {"from": ["b6", "y"], "to": ["b17", "u3"]},
+    {"from": ["b2", "y"], "to": ["b18", "u1"]},
+    {"from": ["b9", "y"], "to": ["b18", "u2"]},
+    {"from": ["b10", "y"], "to": ["b18", "u3"]}
+  ]
+}
