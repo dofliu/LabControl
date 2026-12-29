@@ -73,11 +73,20 @@ class Recording:
             )
 
 
+@dataclass(frozen=True)
+class OutputGroup:
+    """在同一時刻受相同輸入影響的輸出，一起計算。內容是埠的位置。"""
+
+    outputs: tuple[int, ...]
+    inputs: tuple[int, ...]
+
+
 class Block:
     """所有模組的基底。子類別提供 ``spec``，並覆寫需要的方法。
 
     執行方法的 ``u`` 與回傳的輸出都依埠的順序排列。``outputs`` 收到的 ``u`` 中，
-    非直接饋通的輸入是 None，因為當下還沒有算出它的值。
+    非直接饋通的輸入是 None，因為當下還沒有算出它的值；覆寫 ``define_dependencies`` 時，
+    還沒有算出的其他輸入也是 None。
 
     ``outputs``、``derivatives``、``zero_crossings`` 會被求解器重複呼叫，不可改變狀態、
     不可修改傳入的陣列，也不可有其他副作用。
@@ -100,7 +109,9 @@ class Block:
         values.update(self._check_params(params or {}))
         self.params: Mapping[str, Any] = MappingProxyType(values)
         self.prepare()
-        self.input_ports, self.output_ports, self.sample_time = self._structure()
+        self.input_ports, self.output_ports, self.sample_time, self.output_groups = (
+            self._structure()
+        )
 
     # --- 由參數決定的結構，預設與 spec 相同 ---
 
@@ -116,6 +127,17 @@ class Block:
 
     def define_sample_time(self) -> SampleTime:
         return self.spec.sample_time
+
+    def define_dependencies(self) -> Mapping[str, Sequence[str]] | None:
+        """每個輸出在同一時刻受哪些輸入影響（輸出埠 → 輸入埠），沒有時填空的 tuple。
+
+        None 表示全部的輸出都受每個直接饋通的輸入影響。各輸出使用不同的輸入時才需要覆寫，例如
+        齒輪的轉速往前傳、力矩往回傳；否則把兩個方向都接上時，會被當成代數迴路。
+
+        覆寫後，``outputs`` 在同一時刻會分幾次呼叫，每次只提供其中一組輸出需要的輸入，其他是
+        None。回傳的個數不變，不能計算的輸出填 None；引擎只取用當次那一組的輸出。
+        """
+        return None
 
     def define_recording(self) -> Recording | None:
         """需要引擎記錄輸入時回傳設定；所有輸入都必須是必接。預設不記錄。"""
@@ -238,7 +260,12 @@ class Block:
         self.params = MappingProxyType({**previous, **checked})
         try:
             self.prepare()
-            if self._structure() != (self.input_ports, self.output_ports, self.sample_time):
+            if self._structure() != (
+                self.input_ports,
+                self.output_ports,
+                self.sample_time,
+                self.output_groups,
+            ):
                 raise ParameterError(
                     "這次調整會改變埠、直接饋通或取樣時間",
                     fix="停止模擬後再修改",
@@ -251,7 +278,9 @@ class Block:
 
     # --- 內部 ---
 
-    def _structure(self) -> tuple[tuple[PortSpec, ...], tuple[PortSpec, ...], SampleTime]:
+    def _structure(
+        self,
+    ) -> tuple[tuple[PortSpec, ...], tuple[PortSpec, ...], SampleTime, tuple[OutputGroup, ...]]:
         inputs, outputs = tuple(self.define_inputs()), tuple(self.define_outputs())
         check_ports(inputs, outputs, self.name)
         sample_time = self.define_sample_time()
@@ -261,7 +290,43 @@ class Block:
                 fix="改用繼承，常值只給沒有輸入的模組使用",
                 block=self.name,
             )
-        return inputs, outputs, sample_time
+        return inputs, outputs, sample_time, self._group_outputs(inputs, outputs)
+
+    def _group_outputs(
+        self, inputs: tuple[PortSpec, ...], outputs: tuple[PortSpec, ...]
+    ) -> tuple[OutputGroup, ...]:
+        """依 ``define_dependencies`` 分組，順序依各組的第一個輸出。"""
+        direct = tuple(i for i, port in enumerate(inputs) if port.feedthrough)
+        declared = self.define_dependencies()
+        if declared is None or not (outputs or declared):  # 沒有輸出的模組也要排入順序
+            return (OutputGroup(tuple(range(len(outputs))), direct),)
+
+        def wrong(reason: str, fix: str) -> SpecError:
+            return SpecError(f"define_dependencies {reason}", fix=fix, block=self.name)
+
+        names = [port.name for port in outputs]
+        if set(declared) != set(names):
+            raise wrong(
+                f"列出的輸出是「{'、'.join(declared)}」，和輸出埠「{'、'.join(names)}」不同",
+                "每個輸出埠列出一次",
+            )
+        position = {inputs[i].name: i for i in direct}
+        groups: dict[tuple[int, ...], list[int]] = {}
+        for k, name in enumerate(names):
+            if isinstance(declared[name], str):
+                raise wrong(f"的「{name}」是文字", "改用 tuple 列出輸入埠，例如 ('u',)")
+            if unknown := [x for x in declared[name] if x not in position]:
+                raise wrong(
+                    f"的「{name}」列出「{'、'.join(unknown)}」，不是直接饋通的輸入埠",
+                    "只列出這個模組中 feedthrough 為 True 的輸入埠",
+                )
+            groups.setdefault(tuple(sorted({position[x] for x in declared[name]})), []).append(k)
+        if unused := set(direct).difference(*groups):
+            listed = "、".join(inputs[i].name for i in sorted(unused))
+            raise wrong(
+                f"沒有任何輸出使用輸入「{listed}」", "把這個輸入埠的 feedthrough 改成 False"
+            )
+        return tuple(OutputGroup(tuple(found), used) for used, found in groups.items())
 
     def _check_params(self, params: Mapping[str, Any]) -> dict[str, Any]:
         specs = {p.name: p for p in self.spec.params}

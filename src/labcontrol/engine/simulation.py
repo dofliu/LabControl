@@ -12,7 +12,7 @@ from typing import Any, Self
 
 import numpy as np
 
-from labcontrol.core.block import Block, BlockState
+from labcontrol.core.block import Block, BlockState, OutputGroup, Signals
 from labcontrol.core.errors import LabControlError, SpecError
 from labcontrol.core.spec import exact_seconds
 from labcontrol.engine.compiler import Plan, Signal, Step, common_divisor
@@ -101,6 +101,10 @@ class _Runner:
         self.rate = None if time.period is None else (int(time.period / h), int(time.offset / h))
         self.connect(feed, inputs)
         self.outputs = step.outputs
+        self.compute = step.block.outputs
+        # 計算輸出的單位；各輸出使用不同的輸入時分成幾次計算，否則就是自己。
+        groups = step.block.output_groups
+        self.parts = [_Part(self, group) for group in groups] if len(groups) > 1 else [self]
         self.part = slice(0, 0)  # 在整體連續狀態中的範圍
         self.xc = self.xd = np.zeros(0)
         self.has_update = type(step.block).update is not Block.update
@@ -114,6 +118,47 @@ class _Runner:
         # 執行時每次試算都要用到的資料先整理好，減少迴圈內的查詢。
         self.take_feed = _taker(feed)
         self.take_inputs = _taker(inputs)
+
+    def replace_input(self, i: int, new: int) -> None:
+        """第 ``i`` 個輸入改由訊號表的 ``new`` 取得；不是直接饋通的輸入，計算輸出時仍然沒有值。"""
+        old = self.inputs[i]
+        for part in self.parts:
+            if part is not self and part.feed[i] == old:
+                part.connect((*part.feed[:i], new, *part.feed[i + 1 :]))
+        feed = tuple(new if n == i and x == old else x for n, x in enumerate(self.feed))
+        self.connect(feed, (*self.inputs[:i], new, *self.inputs[i + 1 :]))
+
+
+class _Part:
+    """``runner`` 的一組輸出，和 ``_Runner`` 一樣用來計算輸出；狀態仍屬於 ``runner``。
+
+    ``feed`` 中不屬於這一組的輸入固定取得 None，模組誤用時會立即出錯。
+    """
+
+    def __init__(self, runner: _Runner, group: OutputGroup) -> None:
+        self.runner = runner
+        self.block = runner.block
+        self.group = group
+        self.outputs = tuple(runner.outputs[k] for k in group.outputs)
+        self.mode, self.rate = runner.mode, runner.rate
+
+    def connect(self, feed: tuple[int, ...]) -> None:
+        self.feed = feed
+        self.take_feed = _taker(feed)
+
+    @property
+    def xc(self) -> np.ndarray:
+        return self.runner.xc
+
+    @property
+    def xd(self) -> np.ndarray:
+        return self.runner.xd
+
+    def compute(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        values = self.block.outputs(t, u, xc, xd)
+        if len(values) != len(self.block.output_ports):
+            raise _wrong_count(self.block, len(values))
+        return [values[k] for k in self.group.outputs]
 
 
 class Simulation:
@@ -173,29 +218,39 @@ class Simulation:
             )
             for item, inputs in layout
         ]
+        for runner in self._runners:
+            for part in runner.parts:
+                if part is not runner:
+                    used = part.group.inputs
+                    part.connect(
+                        tuple(i if n in used else nothing for n, i in enumerate(runner.inputs))
+                    )
+        # 計算輸出的順序。沒有分組的模組，_parts 中的就是 _runners 中的同一個物件。
+        self._parts = [self._runners[i].parts[k] for i, k in plan.order]
         self._recorders = [
             Recorder(item, plan, runner.rate)
             for item, runner in zip(plan.steps, self._runners, strict=True)
             if item.block.define_recording() is not None
         ]
         self._record_lock = threading.Lock()  # 寫入與讀取紀錄時持有，計算時不持有
-        self._producers = {i: r for r in self._runners for i in r.outputs}
-        self._constant = [r for r in self._runners if r.mode == "constant"]
+        self._producers = {i: r for r in self._parts for i in r.outputs}
+        self._constant = [r for r in self._parts if r.mode == "constant"]
+        self._continuous_parts = [r for r in self._parts if r.mode == "continuous"]
         self._continuous = [r for r in self._runners if r.mode == "continuous"]
         # 離散模組只在取樣時刻改變，不需要尋找它們的零交越。
         self._watched = [r for r in self._continuous if r.has_crossings]
         self._jumping = [r for r in self._continuous if r.has_jumps]
         self._rates = list(dict.fromkeys(r.rate for r in self._runners if r.rate is not None))
-        self._due_cache: dict[tuple[bool, ...], list[_Runner]] = {}
+        self._due_cache: dict[tuple[bool, ...], tuple[list[_Runner], list[_Runner | _Part]]] = {}
         self._checks = [
             (_plain_type(s), s.port, s.shape, s.port.kind.dtype, s.port.enum is not None)
             for s in plan.signals
         ]
         self._x = np.zeros(0)
         self._dynamic: list[_Runner] = []
-        self._inner: list[_Runner] = []  # 步長中間的試算要計算的模組
+        self._inner: list[_Runner | _Part] = []  # 步長中間的試算要計算的模組
         self._opened: list[_Runner] = []
-        self._current: _Runner | None = None
+        self._current: _Runner | _Part | None = None
         self._count = 0
         self._restart()
         self.running = False
@@ -315,12 +370,9 @@ class Simulation:
         block = self._step(block_id).block
         runner = next(r for r in self._runners if r.block is block)
         i = next(i for i, p in enumerate(block.input_ports) if p.name == port)
-        old, new = runner.inputs[i], len(self._table)
+        new = len(self._table)
         self._table.append(None)
-        runner.connect(
-            tuple(new if n == i and x == old else x for n, x in enumerate(runner.feed)),
-            tuple(new if n == i else x for n, x in enumerate(runner.inputs)),
-        )
+        runner.replace_input(i, new)
 
         def supply(value: Any) -> None:
             self._table[new] = value
@@ -410,17 +462,26 @@ class Simulation:
         self._sides = np.zeros(0)
         self._crossing_sizes: list[int] = []
 
-    def _due_now(self) -> list[_Runner]:
+    def _due_now(self) -> tuple[list[_Runner], list[_Runner | _Part]]:
         # 零交越的時刻不是取樣時刻，離散模組保持原本的輸出。
-        return self._due(self._count) if self._event is None else self._continuous
+        if self._event is None:
+            return self._due(self._count)
+        return self._continuous, self._continuous_parts
 
-    def _due(self, count: int) -> list[_Runner]:
-        """這個主要時間步要計算的模組，依執行順序：所有連續模組與到達取樣時刻的離散模組。"""
+    def _due(self, count: int) -> tuple[list[_Runner], list[_Runner | _Part]]:
+        """這個主要時間步要計算的模組：所有連續模組與到達取樣時刻的離散模組。
+
+        前者用於更新狀態，每個模組一次；後者用於計算輸出，依執行順序。
+        """
         hits = tuple([count % period == offset for period, offset in self._rates])
         due = self._due_cache.get(hits)
         if due is None:  # 同樣的組合會反覆出現，只在第一次篩選
             rates = {rate for rate, hit in zip(self._rates, hits, strict=True) if hit}
-            due = [r for r in self._runners if r.mode == "continuous" or r.rate in rates]
+            runners, parts = (
+                [r for r in found if r.mode == "continuous" or r.rate in rates]
+                for found in (self._runners, self._parts)
+            )
+            due = runners, parts
             self._due_cache[hits] = due
         return due
 
@@ -475,18 +536,18 @@ class Simulation:
         self._inner = self._needed_inside_step()
         self._set_state(np.concatenate([np.zeros(0), *parts]))
         # 所有模組都計算一次：偏移不為 0 的離散模組，以此作為第一個取樣時刻之前的輸出。
-        self._outputs(self._runners, self._time(0))
+        self._outputs(self._parts, self._time(0))
 
     def _advance(self) -> None:
         t = self.time
-        if self._apply_updates(self._due_now(), t):
-            self._outputs(self._continuous, t)
+        if self._apply_updates(self._due_now()[0], t):
+            self._outputs(self._continuous_parts, t)
         following = self._time(self._count + 1)
         if self._adaptive is not None:
             reached = self._integrate(t, min(following, self._next_jump(t)))
             if reached < following:
                 self._event = reached
-                self._outputs(self._continuous, reached)
+                self._outputs(self._continuous_parts, reached)
                 return
         elif self._dynamic:
             # 終點的試算屬於這一步，須使用終點跳變之前的輸入，因此取終點前一個浮點數。
@@ -502,20 +563,20 @@ class Simulation:
         self._event = None
         self._events = 0
         self._count += 1
-        self._outputs(self._due(self._count), following)
+        self._outputs(self._due(self._count)[1], following)
 
     def _retune(self) -> None:
         """重算目前時刻的輸出，包含平常不重算的常值模組；常值模組沒有輸入，可以先算。"""
         self._fresh, self._substep, self._jump = True, None, -inf
         self._outputs(self._constant, self.time)
-        self._outputs(self._due_now(), self.time)
+        self._outputs(self._due_now()[1], self.time)
 
-    def _needed_inside_step(self) -> list[_Runner]:
+    def _needed_inside_step(self) -> list[_Runner | _Part]:
         """算出微分與零交越函數所需的連續模組，依執行順序；其餘的到主要時間步才計算。"""
         watched = self._watched if self._adaptive is not None else []
         needed = {i for r in (*self._dynamic, *watched) for i in r.inputs}
         found = []
-        for runner in reversed(self._continuous):  # 由下游往上游，一次就能找齊
+        for runner in reversed(self._continuous_parts):  # 由下游往上游，一次就能找齊
             if needed.intersection(runner.outputs):
                 needed.update(runner.feed)
                 found.append(runner)
@@ -776,17 +837,13 @@ class Simulation:
         for runner in self._dynamic:
             runner.xc = x[runner.part]
 
-    def _outputs(self, runners: list[_Runner], t: float) -> None:
+    def _outputs(self, runners: list[_Runner | _Part], t: float) -> None:
         table, checks = self._table, self._checks
         for runner in runners:
             self._current = runner
-            values = runner.block.outputs(t, runner.take_feed(table), runner.xc, runner.xd)
+            values = runner.compute(t, runner.take_feed(table), runner.xc, runner.xd)
             if len(values) != len(runner.outputs):
-                raise SpecError(
-                    f"有 {len(runner.outputs)} 個輸出埠，但 outputs 回傳 {len(values)} 個值",
-                    fix="每個輸出埠回傳一個值；只有一個輸出時也要用 tuple",
-                    block=runner.block.name,
-                )
+                raise _wrong_count(runner.block, len(values))
             for i, value in zip(runner.outputs, values, strict=True):
                 plain, port, shape, dtype, enum = checks[i]
                 # 大多數訊號是純量，只比較型別就能確認。
@@ -854,6 +911,14 @@ class Simulation:
             fix="先縮小步長；仍然發散時，檢查參數、回授的正負號，以及輸入是否除以零",
             block=runner.block.name,
         )
+
+
+def _wrong_count(block: Block, count: int) -> SpecError:
+    return SpecError(
+        f"有 {len(block.output_ports)} 個輸出埠，但 outputs 回傳 {count} 個值",
+        fix="每個輸出埠回傳一個值；只有一個輸出時也要用 tuple",
+        block=block.name,
+    )
 
 
 def _taker(positions: tuple[int, ...]) -> Callable[[list[Any]], tuple[Any, ...]]:

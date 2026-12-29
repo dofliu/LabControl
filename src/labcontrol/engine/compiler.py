@@ -84,7 +84,11 @@ class Step:
 
 @dataclass(frozen=True)
 class Plan:
-    """依 ``steps`` 的順序計算輸出，每個直接饋通的輸入都已先算好。
+    """依 ``order`` 計算輸出，每個直接饋通的輸入都已先算好。
+
+    ``steps`` 的每一項是一個模組。``order`` 的每一項是（``steps`` 的位置，``output_groups`` 的位置）：
+    各輸出使用不同輸入的模組（``Block.define_dependencies``）會分幾次計算，其他模組只有一次。
+    ``steps`` 依第一次計算的先後排列。
 
     ``external`` 是由外部（例如控制板）計算的子系統的路徑，沒有時是 None。它內層的模組不在
     ``steps`` 中，因此沒有參數可以調整；內層的訊號只有接到子系統外的才在 ``signals`` 中。
@@ -92,6 +96,7 @@ class Plan:
 
     steps: tuple[Step, ...]
     signals: tuple[Signal, ...]
+    order: tuple[tuple[int, int], ...]
     external: str | None = None
 
     def is_external(self, block_id: str) -> bool:
@@ -154,7 +159,12 @@ def compile_model(model: Model) -> Plan:
             tuple(position[PortRef(block_id, port.name)] for port in block.output_ports),
         )
 
-    return Plan(tuple(step(block_id) for block_id in order), signals)
+    index = {block_id: i for i, block_id in enumerate(dict.fromkeys(x for x, _ in order))}
+    return Plan(
+        tuple(step(block_id) for block_id in index),
+        signals,
+        tuple((index[block_id], group) for block_id, group in order),
+    )
 
 
 def structure_problems(model: Model) -> list[Problem]:
@@ -257,49 +267,70 @@ def common_divisor(*values: Fraction) -> Fraction:
 
 # --- 執行順序與代數迴路 ---
 
+# 一次計算：（模組的識別碼，``Block.output_groups`` 的位置）。
+_Part = tuple[str, int]
 
-def _sort(blocks: Mapping[str, Block], links: Mapping[PortRef, PortRef]) -> list[str]:
+
+@dataclass(frozen=True)
+class _Edge:
+    """``connection`` 的來源須先算好，才能計算 ``target``。"""
+
+    connection: Connection
+    source: _Part
+    target: _Part
+
+
+def _sort(blocks: Mapping[str, Block], links: Mapping[PortRef, PortRef]) -> list[_Part]:
     """依直接饋通排序；可以任意先後的模組依加入模型的順序，因此結果固定。"""
-    index = {block_id: i for i, block_id in enumerate(blocks)}
-    edges: dict[str, list[Connection]] = {x: [] for x in blocks}  # 來源模組 → 直接饋通的連線
-    waiting = dict.fromkeys(blocks, 0)
-    for block_id, block in blocks.items():
-        for port in block.input_ports:
-            target = PortRef(block_id, port.name)
-            if port.feedthrough and target in links:
+    parts = [(x, k) for x, block in blocks.items() for k in range(len(block.output_groups))]
+    index = {part: i for i, part in enumerate(parts)}
+    producer = {
+        PortRef(x, block.output_ports[i].name): (x, k)
+        for x, block in blocks.items()
+        for k, group in enumerate(block.output_groups)
+        for i in group.outputs
+    }
+    edges: dict[_Part, list[_Edge]] = {part: [] for part in parts}  # 來源 → 直接饋通的連線
+    waiting = dict.fromkeys(parts, 0)
+    for part in parts:
+        block_id, k = part
+        block = blocks[block_id]
+        for i in block.output_groups[k].inputs:
+            target = PortRef(block_id, block.input_ports[i].name)
+            if target in links:
                 source = links[target]
-                edges[source.block_id].append(Connection(source, target))
-                waiting[block_id] += 1
+                # 模型有錯誤時也會檢查迴路，來源的埠可能已經不存在；連線的問題另外回報。
+                first = producer.get(source, (source.block_id, 0))
+                edges[first].append(_Edge(Connection(source, target), first, part))
+                waiting[part] += 1
 
-    ready = [(index[x], x) for x in blocks if not waiting[x]]
+    ready = [(index[x], x) for x in parts if not waiting[x]]
     order = []
     while ready:
-        _, block_id = heapq.heappop(ready)
-        order.append(block_id)
-        for edge in edges[block_id]:
-            target_id = edge.target.block_id
-            waiting[target_id] -= 1
-            if not waiting[target_id]:
-                heapq.heappush(ready, (index[target_id], target_id))
-    if len(order) < len(blocks):
-        stuck = {x for x in blocks if waiting[x]}
-        raise CompileError(_loop_problems(blocks, edges, stuck))
+        _, part = heapq.heappop(ready)
+        order.append(part)
+        for edge in edges[part]:
+            waiting[edge.target] -= 1
+            if not waiting[edge.target]:
+                heapq.heappush(ready, (index[edge.target], edge.target))
+    if len(order) < len(parts):
+        raise CompileError(_loop_problems(blocks, edges, [x for x in parts if waiting[x]]))
     return order
 
 
 def _loop_problems(
-    blocks: Mapping[str, Block], edges: Mapping[str, list[Connection]], stuck: set[str]
+    blocks: Mapping[str, Block], edges: Mapping[_Part, list[_Edge]], stuck: list[_Part]
 ) -> list[Problem]:
     """每一組互相依賴的模組回報一條最短的迴路。"""
     problems = []
-    for group in _loop_groups(edges, [x for x in blocks if x in stuck]):
+    for group in _loop_groups(edges, stuck):
         path = _shortest_loop(edges, group)
         steps = "；".join(
             f"「{blocks[a.block_id].name}」的 {a.port} → 「{blocks[b.block_id].name}」的 {b.port}"
             for a, b in path
         )
         reason = f"代數迴路：這些連線繞成一圈，同一時刻互相需要對方的輸出，無法決定先後。{steps}"
-        if sum(edge.target.block_id in group for x in group for edge in edges[x]) > len(path):
+        if sum(edge.target in group for x in group for edge in edges[x]) > len(path):
             reason += "。這些模組之間還有其他代數迴路，修正後請再檢查一次"
         last = path[-1].target
         error = AlgebraicLoopError(path, reason, block=blocks[last.block_id].name, port=last.port)
@@ -307,17 +338,17 @@ def _loop_problems(
     return problems
 
 
-def _loop_groups(edges: Mapping[str, list[Connection]], nodes: list[str]) -> list[list[str]]:
+def _loop_groups(edges: Mapping[_Part, list[_Edge]], nodes: list[_Part]) -> list[list[_Part]]:
     """找出含迴路的強連通分量（Kosaraju 演算法，不用遞迴以免大模型超過深度上限）。"""
     inside = set(nodes)
-    after = {x: [e.target.block_id for e in edges[x] if e.target.block_id in inside] for x in nodes}
-    before: dict[str, list[str]] = {x: [] for x in nodes}
+    after = {x: [e.target for e in edges[x] if e.target in inside] for x in nodes}
+    before: dict[_Part, list[_Part]] = {x: [] for x in nodes}
     for x in nodes:
         for y in after[x]:
             before[y].append(x)
 
-    finished: list[str] = []
-    seen: set[str] = set()
+    finished: list[_Part] = []
+    seen: set[_Part] = set()
     for root in nodes:
         if root in seen:
             continue
@@ -352,19 +383,18 @@ def _loop_groups(edges: Mapping[str, list[Connection]], nodes: list[str]) -> lis
 
 
 def _shortest_loop(
-    edges: Mapping[str, list[Connection]], group: list[str]
+    edges: Mapping[_Part, list[_Edge]], group: list[_Part]
 ) -> tuple[Connection, ...]:
-    """經過 ``group`` 第一個模組的最短迴路。"""
+    """經過 ``group`` 第一項的最短迴路。"""
     start, inside = group[0], set(group)
-    came: dict[str, Connection] = {}
+    came: dict[_Part, _Edge] = {}
     queue = deque([start])
     while start not in came:
         for edge in edges[queue.popleft()]:
-            target_id = edge.target.block_id
-            if target_id in inside and target_id not in came:
-                came[target_id] = edge
-                queue.append(target_id)
+            if edge.target in inside and edge.target not in came:
+                came[edge.target] = edge
+                queue.append(edge.target)
     path = [came[start]]
-    while path[-1].source.block_id != start:
-        path.append(came[path[-1].source.block_id])
-    return tuple(reversed(path))
+    while path[-1].source != start:
+        path.append(came[path[-1].source])
+    return tuple(edge.connection for edge in reversed(path))

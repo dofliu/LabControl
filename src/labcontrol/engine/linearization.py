@@ -15,7 +15,7 @@ import numpy as np
 
 from labcontrol.analysis.systems import MAX_ORDER, LinearSystem
 from labcontrol.blocks.linear import LinearBlock
-from labcontrol.core.block import BlockState
+from labcontrol.core.block import BlockState, OutputGroup
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Model, PortRef
 from labcontrol.core.modelfile import SimulationSettings
@@ -285,6 +285,15 @@ class _Entry:
             and any(not port.feedthrough for port in ports)
         )
 
+    def sources_of(self, i: int) -> tuple[int | None, ...]:
+        """會影響輸出訊號 ``i`` 的輸入訊號；有狀態時，每個輸入都可能經由狀態影響輸出。"""
+        groups = self.block.output_groups
+        if len(groups) == 1 or self.xc.size or self.xd.size:
+            return self.step.sources
+        k = self.step.outputs.index(i)
+        used = next(group.inputs for group in groups if k in group.outputs)
+        return tuple(self.step.sources[n] for n in used)
+
     def names(self) -> list[str]:
         name = self.block.name
         return [name] if self.size == 1 else [f"{name}[{i}]" for i in range(self.size)]
@@ -348,6 +357,11 @@ class _Evaluator:
             self.close()
             raise
         self.owner = {i: e for e in self.entries for i in e.step.outputs}
+        # 計算輸出的順序；各輸出使用不同輸入的模組會出現不只一次。
+        self.order = [
+            (entry, entry.block.output_groups[k])
+            for entry, k in ((self.entries[i], k) for i, k in plan.order)
+        ]
 
     def close(self) -> None:
         opened, self._opened = self._opened, []
@@ -397,30 +411,43 @@ class _Evaluator:
     def value(self, i: int) -> Any:
         return self.fixed.get(i, self.raw[i])
 
-    def inputs(self, entry: _Entry, feed: bool = False) -> list[Any]:
-        """``feed`` 為 True 時，不是直接饋通的輸入是 None，和模擬時相同。"""
+    def inputs(self, entry: _Entry, group: OutputGroup | None = None) -> list[Any]:
+        """有指定 ``group`` 時，計算這組輸出不使用的輸入是 None，和模擬時相同。"""
         step = entry.step
         return [
-            None if feed and not port.feedthrough else default if i is None else self.value(i)
-            for i, default, port in zip(
-                step.sources, step.defaults, entry.block.input_ports, strict=True
-            )
+            None
+            if group is not None and n not in group.inputs
+            else default
+            if i is None
+            else self.value(i)
+            for n, (i, default) in enumerate(zip(step.sources, step.defaults, strict=True))
         ]
+
+    def ordered(self, entries: Iterable[_Entry]) -> list[tuple[_Entry, OutputGroup]]:
+        """依執行順序，列出這些模組計算輸出的每一次。"""
+        chosen = set(entries)
+        return [item for item in self.order if item[0] in chosen]
 
     def compute(self, entries: Iterable[_Entry]) -> None:
         """依執行順序計算輸出。"""
-        for entry in entries:
-            values = self._outputs(entry, self.inputs(entry, feed=True), entry.xc, entry.xd)
-            for i, value in zip(entry.step.outputs, values, strict=True):
-                self.raw[i] = value
+        for entry, group in self.ordered(entries):
+            u = self.inputs(entry, group)
+            values = self._outputs(entry, u, entry.xc, entry.xd, group)
+            for k, value in zip(group.outputs, values, strict=True):
+                self.raw[entry.step.outputs[k]] = value
 
-    def _outputs(self, entry: _Entry, u: list[Any], xc: np.ndarray, xd: np.ndarray) -> list[Any]:
+    def _outputs(
+        self, entry: _Entry, u: list[Any], xc: np.ndarray, xd: np.ndarray, group: OutputGroup
+    ) -> list[Any]:
+        """``group`` 中各個輸出的值。"""
         with np.errstate(all="ignore"):
             values = entry.block.outputs(self.time, tuple(u), xc, xd)
-        ports = entry.block.output_ports
+        ports, outputs = entry.block.output_ports, entry.step.outputs
+        if len(values) != len(ports):
+            raise ValueError(f"{len(values)} outputs, expected {len(ports)}")
         return [
-            port.check(value, self.plan.signals[i].shape, entry.block.name)
-            for i, port, value in zip(entry.step.outputs, ports, values, strict=True)
+            ports[k].check(values[k], self.plan.signals[outputs[k]].shape, entry.block.name)
+            for k in group.outputs
         ]
 
     def next(self, entry: _Entry, u: list[Any], x: np.ndarray) -> np.ndarray:
@@ -483,8 +510,8 @@ class _Evaluator:
         found.append(slice(start, start + entry.size))
         return found
 
-    def local(self, entry: _Entry, dynamic: bool) -> _Local:
-        """輸出（``dynamic`` 時是狀態的變化）對各個輸入與狀態的斜率。
+    def local(self, entry: _Entry, group: OutputGroup | None) -> _Local:
+        """``group`` 中的輸出（None 時是狀態的變化）對各個輸入與狀態的斜率。
 
         不會改變的輸入也計算，才能知道差值是否只是捨入誤差。
         """
@@ -493,16 +520,17 @@ class _Evaluator:
         assert last is not None
         rows = (
             entry.size
-            if dynamic
+            if group is None
             else sum(
-                int(np.prod(self.plan.signals[i].shape, dtype=int)) for i in entry.step.outputs
+                int(np.prod(self.plan.signals[entry.step.outputs[k]].shape, dtype=int))
+                for k in group.outputs
             )
         )
         result = _Local(entry, rows, last.stop)
-        u, x = self.inputs(entry, feed=not dynamic), entry.x
+        u, x = self.inputs(entry, group), entry.x
         if isinstance(entry.block, LinearBlock) and not entry.fixed.any():
             a, b, c, d = entry.block.matrices  # 已經是線性的，不需要數值方法
-            result.values = np.hstack((b, a) if dynamic else (d, c))
+            result.values = np.hstack((b, a) if group is None else (d, c))
             return result
 
         def moved(column: int, value: float) -> tuple[list[Any], np.ndarray]:
@@ -515,7 +543,7 @@ class _Evaluator:
             changed.reshape(-1)[column - columns[k].start] = value  # type: ignore[union-attr]
             return [*u[:k], changed[()], *u[k + 1 :]], x
 
-        # 斜率在這些函數變號處改變；輸入不是直接饋通時，計算輸出不會用到它。
+        # 斜率在這些函數變號處改變；它們使用全部的輸入，包含計算這些輸出不會用到的。
         everything = self.inputs(entry)
 
         for column in range(last.stop):
@@ -529,9 +557,9 @@ class _Evaluator:
 
             def function(value: float, column: int = column) -> np.ndarray:
                 other, state = moved(column, value)
-                if dynamic:
+                if group is None:
                     return self.next(entry, other, state)
-                outputs = self._outputs(entry, other, *entry.split(state))
+                outputs = self._outputs(entry, other, *entry.split(state), group)
                 return np.concatenate([np.zeros(0), *(np.ravel(y).astype(float) for y in outputs)])
 
             def sides(value: float, column: int = column) -> np.ndarray:
@@ -576,7 +604,7 @@ def _chain(
     for k, entry in enumerate(entries):
         entry.part = slice(0, 0)
         if entry.size:
-            local = work.local(entry, True)
+            local = work.local(entry, None)
             dynamic[k] = local
             entry.live = ~local.frozen() if entry.continuous else np.ones(entry.size, bool)
             if entry.live.any():
@@ -605,21 +633,21 @@ def _chain(
             change[:, starts[i] : starts[i] + count] += np.eye(count)
         return change, magnitude
 
-    def gathered(entry: _Entry, feed: bool) -> tuple[np.ndarray, np.ndarray]:
-        """模組的全部輸入與狀態的變化與大小，依 ``columns`` 排列。"""
+    def gathered(entry: _Entry, group: OutputGroup | None) -> tuple[np.ndarray, np.ndarray]:
+        """模組的全部輸入與狀態的變化與大小，依 ``columns`` 排列；``group`` 不使用的輸入是 0。"""
         changes, magnitudes = [np.zeros((0, width))], [np.zeros(0)]
         step = entry.step
-        for port, i, shape, value, column in zip(
-            entry.block.input_ports,
+        items = zip(
             step.sources,
             step.input_shapes,
             work.inputs(entry),
             work.columns(entry)[:-1],
             strict=True,
-        ):
+        )
+        for n, (i, shape, value, column) in enumerate(items):
             if column is None:
                 continue
-            if feed and not port.feedthrough:
+            if group is not None and n not in group.inputs:
                 count = column.stop - column.start
                 changes.append(np.zeros((count, width)))
                 magnitudes.append(np.zeros(count))
@@ -634,22 +662,22 @@ def _chain(
             )
         return np.vstack([*changes, own]), np.concatenate([*magnitudes, np.abs(entry.x)])
 
-    for entry in entries:
-        if not entry.step.outputs:
+    for entry, group in work.ordered(entries):
+        if not group.outputs:
             continue
-        change, magnitude = gathered(entry, True)
-        local = work.local(entry, False)
+        change, magnitude = gathered(entry, group)
+        local = work.local(entry, group)
         found = local.apply(change, strict)
         weight = np.abs(local.values) @ magnitude
         start = 0
-        for i in entry.step.outputs:
+        for i in (entry.step.outputs[k] for k in group.outputs):
             stop = start + int(np.prod(work.plan.signals[i].shape, dtype=int))
             own = np.abs(np.ravel(work.raw[i]).astype(float))
             chain.signals[i], chain.sizes[i] = found[start:stop], weight[start:stop] + own
             start = stop
     for k, local in dynamic.items():
         entry = entries[k]
-        change, magnitude = gathered(entry, False)
+        change, magnitude = gathered(entry, None)
         chain.rates[k] = local.apply(change, strict)
         chain.rate_sizes[k] = np.abs(local.values) @ magnitude + np.abs(entry.x) * (
             not entry.continuous
@@ -657,17 +685,23 @@ def _chain(
     return chain, moving
 
 
-def _upstream(work: _Evaluator, targets: Iterable[int], cut: set[int]) -> set[_Entry]:
-    """會影響 ``targets`` 的模組，不越過 ``cut`` 中被取代的訊號。"""
+def _upstream(
+    work: _Evaluator, targets: Iterable[int], cut: set[int]
+) -> tuple[set[_Entry], set[int]]:
+    """會影響 ``targets`` 的模組與它們使用的訊號，不越過 ``cut`` 中被取代的訊號。"""
     found: set[_Entry] = set()
-    waiting = [work.owner[i] for i in targets]
+    used: set[int] = set()
+    waiting = list(targets)
+    expanded = set(waiting)
     while waiting:
-        entry = waiting.pop()
-        if entry in found:
-            continue
+        i = waiting.pop()
+        entry = work.owner[i]
         found.add(entry)
-        waiting += [work.owner[i] for i in entry.step.sources if i is not None and i not in cut]
-    return found
+        sources = {x for x in entry.sources_of(i) if x is not None}
+        used |= sources
+        waiting += sources - cut - expanded
+        expanded |= sources - cut
+    return found, used
 
 
 def _names(entries: Iterable[_Entry]) -> str:
@@ -709,7 +743,7 @@ class _Linearizer:
     def run(self) -> Linearization:
         work = self.work
         cut = set(work.fixed) if self.closed else {*work.fixed, *self.inputs}
-        relevant = _upstream(work, self.outputs, cut)
+        relevant, self.used = _upstream(work, self.outputs, cut)
         entries = [e for e in work.entries if e in relevant]
         reached = self._reached(entries, cut)
         entries, period = self._choose(entries, reached)
@@ -768,23 +802,21 @@ class _Linearizer:
         return found
 
     def _reached(self, entries: list[_Entry], cut: set[int]) -> set[_Entry]:
-        """會受到輸入影響的模組。"""
-        chosen = set(self.inputs)
-        found: set[_Entry] = set()
+        """會受到輸入影響的模組。會改變的訊號記在 ``varied``，包含選擇的輸入。"""
+        self.varied = varied = set(self.inputs)
         changed = True
         while changed:
             changed = False
             for entry in entries:
-                if entry in found:
-                    continue
-                for i in entry.step.sources:
-                    if i is None:
-                        continue
-                    if i in chosen or (i not in cut and self.work.owner[i] in found):
-                        found.add(entry)
+                for i in entry.step.outputs:
+                    if (
+                        i not in varied
+                        and i not in cut
+                        and varied.intersection(entry.sources_of(i))
+                    ):
+                        varied.add(i)
                         changed = True
-                        break
-        return found
+        return {e for e in entries if varied.intersection(e.step.sources) & self.used}
 
     def _choose(
         self, entries: list[_Entry], reached: set[_Entry]
@@ -856,11 +888,7 @@ class _Linearizer:
                 continue
             if entry.block.sample_time.mode != "inherited":
                 continue
-            varied = [
-                i
-                for i in entry.step.sources
-                if i is not None and (i in chosen or self.work.owner[i] in reached)
-            ]
+            varied = [i for i in entry.step.sources if i in self.varied]
             if all(
                 self.work.owner[i].step.sample_time.mode != "discrete"
                 or (i not in chosen and self.work.owner[i] in found)
@@ -923,7 +951,7 @@ class _Linearizer:
         still = [e for e in entries if e.size and e not in moving]
         if still:
             self.notes.append(f"{_names(still)}的狀態在工作點不會改變，視為常數")
-        used = {i for e in entries for i in e.step.sources}
+        used = self.used.intersection(i for e in entries for i in e.step.sources)
         blocked = [i for i in work.fixed if i in used and i not in self.inputs]
         if blocked:
             listed = _joined([f"「{work.plan.signals[i].label}」" for i in blocked])
@@ -954,15 +982,17 @@ class _Linearizer:
         """輸入會改變，輸出卻完全不變的模組。"""
         if entry.size or not entry.step.outputs:
             return False
-        varied = any(
-            i is not None
-            and (
-                (i in self.inputs)
-                or (i not in self.work.fixed and i in chain.signals and chain.signals[i].any())
-            )
+        varied = {
+            i
             for i in entry.step.sources
+            if i in self.inputs
+            or (i not in self.work.fixed and i in chain.signals and chain.signals[i].any())
+        }
+        return any(
+            varied.intersection(entry.sources_of(entry.step.outputs[group.outputs[0]]))
+            and not any(chain.signals[entry.step.outputs[k]].any() for k in group.outputs)
+            for group in entry.block.output_groups
         )
-        return varied and not any(chain.signals[i].any() for i in entry.step.outputs)
 
     def _signal_names(self, chosen: list[int]) -> tuple[str, ...]:
         names = []
@@ -1017,7 +1047,7 @@ class _Search:
                 fix="「希望達到」的訊號不能同時固定或由程式決定；要固定它時，只使用「固定為」",
             )
         if self.targets:
-            chosen = _upstream(work, self.targets, set(work.fixed))
+            chosen, _ = _upstream(work, self.targets, set(work.fixed))
         else:  # 輸出已被取代的模組不再有作用
             chosen = {
                 e

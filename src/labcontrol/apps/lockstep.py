@@ -198,9 +198,13 @@ def _replaced(plan: Plan, remote: Step) -> Plan:
     prefix = remote.block_id + SEPARATOR
     outside = [step for step in plan.steps if not step.block_id.startswith(prefix)]
     needed = _needed_first(outside, remote)
+    parts = [(plan.steps[i], k) for i, k in plan.order]
+    parts = [(step, k) for step, k in parts if not step.block_id.startswith(prefix)]
     # 必要的來源在前，因此其他模組都可以排在控制器之後，不必分辨是否使用它的輸出。
-    steps = [step for step in outside if step.block_id in needed]
-    steps += [remote, *(step for step in outside if step.block_id not in needed)]
+    order = [(step, k) for step, k in parts if (step.block_id, k) in needed]
+    order += [(remote, 0), *((step, k) for step, k in parts if (step.block_id, k) not in needed)]
+    index = {name: i for i, name in enumerate(dict.fromkeys(step.block_id for step, _ in order))}
+    steps = list({step.block_id: step for step, _ in order}.values())
 
     # 子系統內部的訊號不再計算，由訊號表移除，避免被當成有數值。
     kept = sorted(i for step in steps for i in step.outputs)
@@ -215,30 +219,33 @@ def _replaced(plan: Plan, remote: Step) -> Plan:
             for step in steps
         ),
         tuple(plan.signals[i] for i in kept),
+        tuple((index[step.block_id], k) for step, k in order),
         remote.block_id,
     )
 
 
-def _needed_first(outside: Sequence[Step], remote: Step) -> set[str]:
-    """送出控制器的輸入之前要先算好的模組；其中有的需要控制器的輸出時，說明是哪一個。"""
-    producer = {i: step for step in outside for i in step.outputs}
-    needed: set[str] = set()
+def _needed_first(outside: Sequence[Step], remote: Step) -> set[tuple[str, int]]:
+    """送出控制器的輸入之前要先算好的模組與它的第幾組輸出；其中有的需要控制器的輸出時，說明是哪一個。"""
+    producer = {
+        step.outputs[n]: (step, k)
+        for step in outside
+        for k, group in enumerate(step.block.output_groups)
+        for n in group.outputs
+    }
+    needed: set[tuple[str, int]] = set()
     for port, start in zip(remote.block.input_ports, remote.sources, strict=True):
         assert start is not None  # 子系統的輸入都已接上
         waiting: list[tuple[int, Step | None]] = [(start, None)]  # 訊號與使用它的模組
         while waiting:
             signal, user = waiting.pop()
-            step = producer.get(signal)
-            if step is None:  # 只可能來自子系統內
+            if signal not in producer:  # 只可能來自子系統內
                 raise _circular(remote, port, user)
-            if step.block_id in needed:
+            step, k = producer[signal]
+            if (step.block_id, k) in needed:
                 continue
-            needed.add(step.block_id)
-            waiting += [
-                (i, step)
-                for i, p in zip(step.sources, step.block.input_ports, strict=True)
-                if i is not None and p.feedthrough
-            ]
+            needed.add((step.block_id, k))
+            sources = (step.sources[n] for n in step.block.output_groups[k].inputs)
+            waiting += [(i, step) for i in sources if i is not None]
     return needed
 
 
