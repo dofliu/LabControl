@@ -1282,6 +1282,22 @@ class DiagramCanvas(QGraphicsView):
         self.ensureVisible(item, _MARGIN, _MARGIN)
         return self.diagram.model.node(item.block_id).name
 
+    def update_block(self, path: str, params: Mapping[str, Any]) -> None:
+        """修改任何一層中一個模組的參數並顯示它；不能修改時丟出錯誤，仍停在原本的一層。"""
+        if not self.editable:
+            raise ModelError("執行中不能修改模組", fix="在主視窗停止執行後再更新")
+        diagram, old = self.diagram, self.diagram.path
+        *level, block_id = path.split(SEPARATOR)
+        self._cancel_wire()
+        diagram.open_level(tuple(level))
+        try:
+            diagram.configure(block_id, diagram.model.node(block_id).name, params)
+        except LabControlError:
+            diagram.open_level(old)
+            raise
+        self._fitted = False
+        self.ensureVisible(diagram.blocks[block_id], _MARGIN, _MARGIN)
+
     def _dragged(self, event: QDropEvent) -> str | None:
         """拖曳的內容是可以加入的模組時，回傳它的代號，和 ``add_block`` 的 ``key`` 相同。"""
         model = self.diagram.model

@@ -52,9 +52,9 @@ from test_spectrum_gui import rows, settled
 from test_subsystem_view import double_click
 from test_system_gui import pick
 from test_table_gui import during
-from test_wiring import click, middle
 
 from labcontrol.apps.linearize_tool import Role
+from labcontrol.core.units import Quantity
 
 CROSSOVER, MARGIN = 100.0, 80.0
 
@@ -125,27 +125,14 @@ def metrics_by_hand(t, y, final):
     return crossing(0.9 * final) - crossing(0.1 * final), settled, (y.max() / final - 1) * 100
 
 
-def replace_controller(qtbot, window, hand):  # noqa: F811
-    """刪除原本的控制器，把加入的 PID 設定上下限後接上。"""
-    window.activateWindow()
-    qtbot.waitUntil(window.isActiveWindow)
-    hand.key(Key.Key_Home)
-    click(hand.view, middle(hand.view, hand.id("速度控制器")))
-    hand.key(Key.Key_Delete)
-    assert "速度控制器" not in nodes(window)
-
-    def limits(dialog):
-        for name, content in (("limit", "both"), ("lower", "-24"), ("upper", "24")):
-            enter(qtbot, dialog.form.fields[name], content)
-
-    in_dialog(qtbot, limits, lambda: double_click(hand.view, hand.id("PID")))
-    for link in (
-        "目標轉速>PID.setpoint",
-        "轉速>PID.measurement",
-        "PID>電感電壓.u1",
-        "PID>示波器.u3",
-    ):
-        hand.connect(link)
+def update(qtbot, window, dialog, name):  # noqa: F811
+    """把設計的結果填入已有的模組，連線不變；傳回顯示的說明。"""
+    before = window._opened.model.connections
+    assert dialog.target.currentText() == name  # 只有一個，已經選取
+    push(qtbot, dialog.update_button)
+    assert f"已更新主視窗方塊圖中的「{name}」" in dialog.message.text()
+    assert window._opened.model.connections == before
+    return dialog.message.text()
 
 
 def set_target(qtbot, hand, text):  # noqa: F811
@@ -164,6 +151,7 @@ def test_motor_controller_is_designed_from_the_diagram(
     monkeypatch,
 ):
     assert window.open_file(FOLDER / "dc_motor_speed.lcmodel")
+    original = window._model_text()
     window.show_workspace()
     space = window._workspace
     space.shown = errors
@@ -195,13 +183,15 @@ def test_motor_controller_is_designed_from_the_diagram(
         fill(qtbot, dialog, dialog.margin, "80")
         fill(qtbot, dialog, dialog.period, "0.001")
         told["整定"] = shown(dialog)
-        push(qtbot, dialog.place_button)
+        assert "上下限沒有改變" in update(qtbot, window, dialog, "速度控制器")
         push(qtbot, dialog.add_button)
 
     during(qtbot, space.tuning_action, tune)
     kp, ki = pi_by_hand()
-    placed = nodes(window)["PID"].params
+    placed = nodes(window)["速度控制器"].params
     assert (placed["kp"], placed["ki"]) == pytest.approx((kp, ki), rel=1e-9)
+    assert (placed["limit"], placed["lower"], placed["upper"]) == ("both", -VOLTS, VOLTS)
+    assert str(placed["period"]) == str(Quantity(1, "ms"))  # 數值相同時保留原本的寫法
 
     # python-control 由同一組增益求得的裕度
     sampled = control.c2d(control.ss(A, INPUT[:, :1], [[0, 1]], 0), H, "zoh")
@@ -211,9 +201,20 @@ def test_motor_controller_is_designed_from_the_diagram(
     assert (margin, crossover) == pytest.approx((MARGIN, CROSSOVER), rel=1e-5)
     assert number(told["整定"]["增益裕度"]) == pytest.approx(gain_margin, rel=1e-4)
 
-    # 3. 接回方塊圖
-    replace_controller(qtbot, window, hand)
+    # 3. 操作面板的旋鈕仍對應同一個模組並顯示新的增益；復原與重做
     assert window.messages.text == "檢查完成，沒有發現問題"
+    for param, value in (("kp", kp), ("ki", ki)):
+        (knob,) = [
+            i for i in window.panel.panel.items if getattr(i.binding, "param", None) == param
+        ]
+        assert knob.linked and knob.item.value == pytest.approx(value, rel=1e-9)
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+    designed = window._model_text()
+    hand.key(Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert window._model_text() == original
+    hand.key(Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    assert window._model_text() == designed
 
     # 4. 模擬並量測，再提高目標轉速
     monkeypatch.setattr(space, "_ask_to_overwrite", lambda _: QMessageBox.StandardButton.Yes)
@@ -222,7 +223,7 @@ def test_motor_controller_is_designed_from_the_diagram(
         t, y = hand.run()
         times, volts, current, speed = motor_by_hand(kp, ki, target)
         np.testing.assert_allclose(t, times, rtol=0, atol=1e-12)
-        np.testing.assert_allclose(y["PID"], volts, rtol=0, atol=24e-5)
+        np.testing.assert_allclose(y["速度控制器"], volts, rtol=0, atol=24e-5)
         np.testing.assert_allclose(y["電流"], current, rtol=0, atol=12e-5)
         np.testing.assert_allclose(y["轉速"], speed, rtol=0, atol=target * 1e-5)
         told[target] = measure(qtbot, window, space)
@@ -404,11 +405,15 @@ def test_tank_controller_is_designed_at_the_equilibrium(
         fill(qtbot, dialog, dialog.margin, "60")
         fill(qtbot, dialog, dialog.period, "1")
         told["整定"] = shown(dialog)
+        update(qtbot, window, dialog, "水位控制器")
         push(qtbot, dialog.add_button)
 
     during(qtbot, space.tuning_action, tune)
-    texts = [told["整定"][name][0] for name in ("比例增益 kp", "積分增益 ki")]
-    kp, ki = (float(text) for text in texts)
+    placed = nodes(window)["水位控制器"].params
+    kp, ki = placed["kp"], placed["ki"]
+    assert [number(told["整定"][name]) for name in ("比例增益 kp", "積分增益 ki")] == pytest.approx(
+        (kp, ki), rel=1e-5
+    )
     assert (kp, ki) == pytest.approx(pi_from(a, b, LEVEL_CROSSOVER, LEVEL_MARGIN, PERIOD), rel=1e-5)
     sampled = control.c2d(control.ss(a, b, [[0, 1]], 0), PERIOD, "zoh")
     gain_margin, margin, _, crossover = control.margin(
@@ -417,10 +422,10 @@ def test_tank_controller_is_designed_at_the_equilibrium(
     assert (margin, crossover) == pytest.approx((LEVEL_MARGIN, LEVEL_CROSSOVER), rel=1e-4)
     assert number(told["整定"]["增益裕度"]) == pytest.approx(gain_margin, rel=1e-4)
 
-    # 4. 把增益填入原本的控制器，連線與上下限不變
-    change("水位控制器", kp=texts[0], ki=texts[1])
-    placed = nodes(window)["水位控制器"].params
-    assert (placed["kp"], placed["ki"], placed["lower"], placed["upper"]) == (kp, ki, 0, PUMP)
+    # 4. 增益已經填入原本的控制器，上下限不變
+    assert (placed["lower"], placed["upper"]) == (0, PUMP)
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
     simulate("小", kp, ki, 0.3)
 
     # 5. 較大的改變
@@ -600,7 +605,10 @@ def test_pendulum_is_balanced_from_two_measurements(
         pick(qtbot, dialog, dialog.command, "誤差的積分")
         fill(qtbot, dialog, dialog.integral_weight, "50")
         told["回授"] = rows(dialog)
-        push(qtbot, dialog.place_button)
+        text = update(qtbot, window, dialog, "狀態回授")
+        assert "跟隨命令的方式：命令的倍率 → 誤差的積分" in text
+        # 多了一個輸入，還沒有連接
+        assert "更新後模型有錯誤" in text and "「狀態回授」的埠「y」" in text
         push(qtbot, dialog.add_button)
 
     during(qtbot, space.feedback_action, regulate)
@@ -612,51 +620,30 @@ def test_pendulum_is_balanced_from_two_measurements(
         fill(qtbot, dialog, dialog.process_noise, "1")
         fill(qtbot, dialog, dialog.measurement_noise, "1e-6, 2.5e-5")
         told["估計"] = shown(dialog)
-        push(qtbot, dialog.place_button)
+        assert "更新後模型有錯誤" not in update(qtbot, window, dialog, "狀態估計")
         push(qtbot, dialog.add_button)
 
     space.select({"擺_離散"})
     during(qtbot, space.estimation_action, estimate)
     gain, integral, correction = pendulum_design()
     placed = nodes(window)
-    control_block, filter_block = placed["狀態回授 2"].params, placed["狀態估計 2"].params
+    control_block, filter_block = placed["狀態回授"].params, placed["狀態估計"].params
     np.testing.assert_allclose(control_block["gain"], [gain], rtol=1e-6)
     np.testing.assert_allclose(control_block["integral_gain"], [[integral]], rtol=1e-6)
     np.testing.assert_allclose(filter_block["gain"], correction, rtol=1e-6)
     found = [number(told["估計"][name]) for name in ("增益裕度", "相位裕度")]
     assert found == pytest.approx(loop_margins(gain, integral, correction), rel=1e-4)
 
-    # 5. 換掉原本的兩個模組
+    # 5. 只需要連接積分使用的量測值
     window.activateWindow()
     qtbot.waitUntil(window.isActiveWindow)
     window.views.setCurrentWidget(window.diagram)
     hand.key(Key.Key_Home)
-    for name in ("狀態回授", "狀態估計"):
-        click(hand.view, middle(hand.view, hand.id(name)))
-        hand.key(Key.Key_Delete)
-        assert name not in nodes(window)
-
-    def finish(name, **values):
-        def act(dialog):
-            write(dialog.name_edit, name)
-            for param, content in values.items():
-                enter(qtbot, dialog.form.fields[param], content)
-
-        in_dialog(qtbot, act, lambda: double_click(hand.view, hand.id(f"{name} 2")))
-
-    finish("狀態回授", limit="both", lower="-10", upper="10")
-    finish("狀態估計")
     inner = {n.name: n.id for n in window._opened.model.inner(hand.id("倒單擺")).nodes}
-    for link in (
-        "目標位置>狀態回授.r",
-        "狀態估計.x>狀態回授.x",
-        f"倒單擺.{inner['推車位置']}>狀態回授.y",
-        "狀態回授.u>合力.u1",
-        "狀態回授.u>推力波形.u1",
-        "狀態回授.u>狀態估計.u",
-        "量測>狀態估計.y",
-    ):
-        hand.connect(link)
+    hand.connect(f"倒單擺.{inner['推車位置']}>狀態回授.y")
+    assert (control_block["limit"], control_block["lower"], control_block["upper"]) == (
+        "both", -PUSH, PUSH,
+    )  # fmt: skip
     simulate("新", pendulum_motion(gain, correction, 0.05, integral=integral))
     measured("新")
 

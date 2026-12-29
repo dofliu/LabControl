@@ -58,6 +58,7 @@ from labcontrol.apps.panelfile import (
 )
 from labcontrol.apps.paramtext import describe_param
 from labcontrol.apps.recovery import Leftover, Origin, RecoveryStore, Snapshot
+from labcontrol.apps.redesign import Target, targets, updated
 from labcontrol.apps.userlibrary import UserLibrary, default_folder, notices, uses
 from labcontrol.apps.workbench import SettingsError
 from labcontrol.blocks.library import load_library
@@ -85,6 +86,7 @@ from labcontrol.gui.diagram_view import EXTERNAL, DiagramView
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.message_panel import MessagePanel
 from labcontrol.gui.panel_view import PanelView
+from labcontrol.gui.placing_dialog import ExistingBlocks
 from labcontrol.gui.signal_table import SignalTable
 from labcontrol.gui.waveform import Waveform
 from labcontrol.gui.workspace_window import WorkspaceWindow
@@ -140,6 +142,8 @@ class MainWindow(FilePrompts, QMainWindow):
         self._file_notices: tuple[Notice, ...] = ()  # 開啟檔案時的說明，編輯模型後仍保留
         # 編輯模型前調整的參數，準備好模擬時套用
         self._adjusted: dict[str, dict[str, Adjustment]] = {}
+        # 正在以設計的結果更新的模組與參數；這些參數不再使用操作面板的調整，即使模型的值沒有改變
+        self._designed: tuple[str, frozenset[str]] = ("", frozenset())
         self._panel_path: Path | None = None  # 面板存檔的位置；還沒存檔時是 None
         self._panel_digest: str | None = None
         self._panel_notices: tuple[Notice, ...] = ()
@@ -493,9 +497,11 @@ class MainWindow(FilePrompts, QMainWindow):
         self.device_bar.disable("模型已修改")  # 確認修改後，須由操作者重新啟用
         model = self._opened.model
         dropped = []
+        path, designed = self._designed
         for block_id in {path for path, _, _ in model.walk()} & self._adjusted.keys():
             for item in list(self._adjusted[block_id].values()):
-                if not unchanged(model, item):
+                by_design = block_id == path and item.spec.name in designed
+                if by_design or not unchanged(model, item):
                     dropped.append(self._adjusted[block_id].pop(item.spec.name))
         self._notices = (*examine(model, self._opened.settings), *map(_dropped, dropped))
         self._library_notices, self._update_notices = self._compared(), ()
@@ -1439,6 +1445,7 @@ class MainWindow(FilePrompts, QMainWindow):
                 self.device_bar.emergency_stop,
                 self._place_block,
                 self._model_to_linearize,
+                ExistingBlocks(self._blocks_to_update, self._update_block),
             )
         self._workspace.set_result_available(self._has_result)
         self._workspace.show()
@@ -1452,6 +1459,36 @@ class MainWindow(FilePrompts, QMainWindow):
         name = self.diagram.canvas.place_block(type_id, params, name)
         self.views.setCurrentWidget(self.diagram)
         return f"已在主視窗的方塊圖加入「{name}」，須自行連接"
+
+    def _blocks_to_update(self, type_id: str) -> tuple[Target, ...]:
+        return () if self._opened is None else targets(self._opened.model, type_id)
+
+    def _update_block(self, path: str, type_id: str, design: Mapping[str, Any]) -> str:
+        """把設計的結果填入方塊圖中已有的模組，回傳改變的內容與需要注意的事。"""
+        node = self._opened.model.find(path)
+        update = updated(node, design)
+        (name,) = [t.name for t in targets(self._opened.model, type_id) if t.path == path]
+        items = [*self._adjusted.get(path, {}).values()]
+        items += [item for item in self.panel.adjusted if item.block_id == path]
+        replaced = {i.spec.label for i in items if i.spec.name in update.designed}
+        before = {n.text for n in self._notices if n.severity is Severity.ERROR}
+        text = self._model_text()
+        self._designed = path, update.designed
+        try:
+            self.diagram.canvas.update_block(path, update.params)
+            if replaced and text == self._model_text():  # 只有操作面板的調整須放棄
+                self._model_edited()
+        finally:
+            self._designed = "", frozenset()
+        self.views.setCurrentWidget(self.diagram)
+        lines = [f"已更新主視窗方塊圖中的「{visible(name)}」", *update.notes]
+        if replaced:
+            lines.append(f"不再使用操作面板對「{'、'.join(sorted(replaced))}」的調整")
+        errors = [n for n in self._notices if n.severity is Severity.ERROR and n.text not in before]
+        if errors:
+            lines.append("更新後模型有錯誤，須在方塊圖修正：")
+            lines += [n.text for n in errors]
+        return "\n".join(lines)
 
     def _model_to_linearize(self, parent: QWidget) -> ModelSource | None:
         """目前的模型的副本；不同意執行自訂程式碼時是 None。執行中也可以使用，不影響執行。"""

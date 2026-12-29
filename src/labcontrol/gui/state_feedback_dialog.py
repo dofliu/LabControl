@@ -23,14 +23,16 @@ from labcontrol.apps.state_feedback_tool import (
     read_weight,
 )
 from labcontrol.apps.workbench import Outcome
+from labcontrol.blocks.control import StateFeedback
 from labcontrol.gui.analysis_dialog import options
-from labcontrol.gui.placing_dialog import PlacingDialog
+from labcontrol.gui.placing_dialog import ExistingBlocks, PlacingDialog
 
 _DEFAULT = FeedbackSettings()
 _WEIGHT_TIP = "一個數字表示全部相同；不同時依序填入，以逗號分開，矩陣的各列以分號分開"
 
 
 class StateFeedbackDialog(PlacingDialog):
+    updates = StateFeedback.spec.type_id, StateFeedback.spec.label
     source_title = "受控體"
     element_title = "跟隨命令的輸出"
     element_tip = "個數不能多於受控體的輸入"
@@ -41,8 +43,9 @@ class StateFeedbackDialog(PlacingDialog):
         chosen: NamedSystem | None = None,
         parent: QWidget | None = None,
         place: Callable[[str, dict[str, Any]], str] | None = None,
+        existing: ExistingBlocks | None = None,
     ) -> None:
-        super().__init__("狀態回授", every, chosen, parent, place)
+        super().__init__("狀態回授", every, chosen, parent, place, existing)
         header = self.table.horizontalHeader()  # 說明比較長，平均分配時顯示不完
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)

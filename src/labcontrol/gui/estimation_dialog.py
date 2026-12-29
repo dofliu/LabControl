@@ -26,9 +26,10 @@ from labcontrol.apps.estimation_tool import (
 )
 from labcontrol.apps.state_feedback_tool import Plane, output_label, read_poles, read_weight
 from labcontrol.apps.workbench import Outcome
+from labcontrol.blocks.control import StateEstimator
 from labcontrol.core.errors import visible
 from labcontrol.gui.analysis_dialog import options
-from labcontrol.gui.placing_dialog import PlacingDialog
+from labcontrol.gui.placing_dialog import ExistingBlocks, PlacingDialog
 
 _DEFAULT = EstimationSettings()
 _SIZE_TIP = "一個數字表示全部相同；不同時依序填入，以逗號分開，矩陣的各列以分號分開"
@@ -37,6 +38,7 @@ _SIZE_TIP = "一個數字表示全部相同；不同時依序填入，以逗號�
 class EstimationDialog(PlacingDialog):
     """``variables`` 是工作區的變數，從中選擇狀態回授的增益。"""
 
+    updates = StateEstimator.spec.type_id, StateEstimator.spec.label
     source_title = "受控體"
     element_title = "量測的輸出"
     element_tip = "有感測器的輸出"
@@ -47,10 +49,11 @@ class EstimationDialog(PlacingDialog):
         chosen: NamedSystem | None = None,
         parent: QWidget | None = None,
         place: Callable[[str, dict[str, Any]], str] | None = None,
+        existing: ExistingBlocks | None = None,
         variables: Sequence[Variable] = (),
     ) -> None:
         self._gains = tuple(variables)
-        super().__init__("狀態估計", every, chosen, parent, place)
+        super().__init__("狀態估計", every, chosen, parent, place, existing)
         header = self.table.horizontalHeader()  # 說明比較長，平均分配時顯示不完
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)

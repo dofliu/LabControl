@@ -25,9 +25,10 @@ from labcontrol.apps.tuning_tool import (
     uses_margin,
 )
 from labcontrol.apps.workbench import Outcome, element_label, elements
+from labcontrol.blocks.control import PID
 from labcontrol.gui.analysis_dialog import number, options
 from labcontrol.gui.command_box import CommandBox
-from labcontrol.gui.placing_dialog import PlacingDialog
+from labcontrol.gui.placing_dialog import ExistingBlocks, PlacingDialog
 
 _DEFAULT = TuningSettings()
 
@@ -35,6 +36,7 @@ _DEFAULT = TuningSettings()
 class TuningDialog(PlacingDialog):
     """``every`` 包含系統與時間序列，欄位依選取的種類改變。``together`` 是在工作區選取的變數。"""
 
+    updates = PID.spec.type_id, PID.spec.label
     source_title = "受控體或紀錄"
     element_title = "控制的路徑"
     element_tip = "有多個輸入或輸出時，PID 只使用其中一組"
@@ -45,10 +47,11 @@ class TuningDialog(PlacingDialog):
         chosen: Variable | NamedSystem | None = None,
         parent: QWidget | None = None,
         place: Callable[[str, dict[str, Any]], str] | None = None,
+        existing: ExistingBlocks | None = None,
         together: Sequence[Variable] = (),
     ) -> None:
         self.command = CommandBox(every, together, "輸入", "還沒有選擇")
-        super().__init__("PID 整定", every, chosen, parent, place)
+        super().__init__("PID 整定", every, chosen, parent, place, existing)
         header = self.table.horizontalHeader()  # 說明比較長，平均分配時顯示不完
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)

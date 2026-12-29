@@ -50,6 +50,7 @@ from labcontrol.gui.entry_dialog import EntryDialog
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.import_dialog import ImportDialog
 from labcontrol.gui.linear_dialog import LinearDialog
+from labcontrol.gui.placing_dialog import ExistingBlocks
 from labcontrol.gui.spectrum_dialog import SpectrumDialog
 from labcontrol.gui.system_dialog import SystemDialog
 from labcontrol.gui.system_view import SystemView
@@ -88,7 +89,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
     快速鍵在這裡沒有作用，因此也有緊急停止，按下時呼叫 ``emergency_stop``。
     ``place`` 把模組（類型代號、參數與可省略的名稱）加入方塊圖並回傳說明，不能加入時丟出錯誤。
     ``model`` 取得主視窗目前的模型，使用者不同意執行其中的程式碼時回傳 None，沒有模型或模型有錯誤
-    時丟出錯誤；引數是詢問時所在的視窗。
+    時丟出錯誤；引數是詢問時所在的視窗。``existing`` 是方塊圖中已有、可以更新參數的模組。
     """
 
     def __init__(
@@ -97,12 +98,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         emergency_stop: Callable[[], None],
         place: Callable[..., str] | None = None,
         model: Callable[[QWidget], ModelSource | None] | None = None,
+        existing: ExistingBlocks | None = None,
     ) -> None:
         super().__init__()
         self.resize(1300, 680)  # 工具列的按鈕都看得到
         self.workspace = Workspace()
         self._result = result
-        self._place = place
+        self._place, self._existing = place, existing
         self._model = model
         self._path: Path | None = None
         self._digest: str | None = None  # 檔案在開啟或存檔時的指紋
@@ -838,22 +840,20 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         """開啟 PID 整定，由選取的系統或時間序列開始；回傳是否加入了結果。"""
         from labcontrol.gui.tuning_dialog import TuningDialog  # 會載入 scipy.optimize
 
-        return self._analyse_any("無法整定 PID", partial(TuningDialog, place=self._place))
+        return self._analyse_any("無法整定 PID", self._design(TuningDialog))
 
     def design_state_feedback(self) -> bool:
         """開啟狀態回授的設計，由選取的系統開始；回傳是否加入了結果。"""
         # 會載入 scipy.optimize，因此使用時才載入。
         from labcontrol.gui.state_feedback_dialog import StateFeedbackDialog
 
-        return self._analyse_system(
-            "無法設計狀態回授", partial(StateFeedbackDialog, place=self._place)
-        )
+        return self._analyse_system("無法設計狀態回授", self._design(StateFeedbackDialog))
 
     def design_estimator(self) -> bool:
         """開啟狀態估計的設計，由選取的系統開始；回傳是否加入了結果。"""
         from labcontrol.gui.estimation_dialog import EstimationDialog  # 會載入 scipy.optimize
 
-        build = partial(EstimationDialog, place=self._place, variables=self.workspace.variables)
+        build = self._design(EstimationDialog, variables=self.workspace.variables)
         return self._analyse_system("無法設計狀態估計", build)
 
     def discretize_system(self) -> bool:
@@ -865,6 +865,10 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
     def convert_system(self) -> bool:
         """開啟轉換寫法，由選取的系統開始；回傳是否加入了結果。"""
         return self._analyse_system("無法轉換寫法", ConvertDialog)
+
+    def _design(self, dialog: Callable[..., AnalysisDialog], **given: Any) -> Callable[..., Any]:
+        """可以加入方塊圖，也可以更新已有模組的設計對話框。"""
+        return partial(dialog, place=self._place, existing=self._existing, **given)
 
     def place_systems(self) -> bool:
         """把選取的系統加入主視窗的方塊圖；有一個沒有對應的模組時全部不加入。"""
