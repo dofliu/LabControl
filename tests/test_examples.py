@@ -14,7 +14,7 @@ import control
 import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
-from scipy.linalg import expm
+from scipy.linalg import expm, solve_discrete_are
 
 from labcontrol import cli
 from labcontrol.blocks.library import load_library
@@ -36,16 +36,26 @@ NAMES = {
     "sg90_position",
     "sg90_steps",
     "two_tank_level",
+    "inverted_pendulum",
 }
 
 
 def simulate(name, changes=None, **settings):
-    """執行範例，回傳時間與「訊號名稱 → 數值」。``changes`` 是「模組名稱 → 要改的參數」。"""
+    """執行範例，回傳時間與「訊號名稱 → 數值」。
+
+    ``changes`` 是「模組名稱 → 要改的參數」，子系統內的寫成「外層 › 內層」。
+    """
     opened = load_model(FOLDER / f"{name}.lcmodel", LIBRARY)
     model, s = opened.model, opened.settings
     ids = {node.name: node.id for node in model.nodes}
     for block, params in (changes or {}).items():
-        model.set_params(ids[block], params)
+        outer, _, name = block.partition(" › ")
+        if name:
+            inner = model.inner(ids[outer])
+            inner.set_params(next(n.id for n in inner.nodes if n.name == name), params)
+            model.set_inner(ids[outer], inner)
+        else:
+            model.set_params(ids[outer], params)
     options = {"solver": s.solver, "step": s.step, "rtol": s.rtol, "atol": s.atol, **settings}
     stop = options.pop("stop_time", s.stop_time)
     with Simulation(compile_model(model), **options) as simulation:
@@ -64,10 +74,11 @@ def test_every_example_is_covered():
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
 def test_file_uses_only_builtin_blocks_and_has_no_problems(path):
     opened = load_model(path, LIBRARY)
-    # 脈寬有單位，但訊號源不能指定單位；其他範例沒有任何提示。
+    # 脈寬與三角函數的角度有單位，但訊號源與積分不能指定單位；其他範例沒有任何提示。
     hints = [str(p.error) for p in opened.model.check().problems]
-    assert len(hints) == path.stem.startswith("sg90_")
-    assert all("輸入的單位是「s」，但來源沒有指定單位" in hint for hint in hints)
+    expected = {"sg90_position": 1, "sg90_steps": 1, "inverted_pendulum": 2}
+    assert len(hints) == expected.get(path.stem, 0)
+    assert all(re.search("輸入的單位是「(s|rad)」，但來源沒有指定單位", h) for h in hints)
     assert opened.upgraded_from is None
     types = {node.type_id for _, _, node in opened.model.walk() if not is_structure(node.block)}
     assert {LIBRARY.source(type_id) for type_id in types} == {BUILTIN}
@@ -369,3 +380,120 @@ def test_two_tanks_settle_at_the_hand_calculated_levels():
     assert f"注水時水位最高到 {found['下游水位'][:3000].max():.2f} m" in text
     assert f"上游的水位最高到 {found['上游水位'].max():.2f} m" in text
     assert found["上游水位"][-1] == pytest.approx(0.3 + (inflow / PIPE) ** 2, abs=1e-5)
+
+
+# --- 倒單擺 ---
+
+# 推車與球的質量、擺長、推車的摩擦、推力上限與控制器的週期；外力由 5 s 開始。
+CART, BALL, ROD, RUB, PUSH, SAMPLE = 0.5, 0.2, 0.3, 0.1, 10.0, 0.01
+GRAVITY, WIND = 9.81, 0.5
+MEASURED = np.array([[1.0, 0, 0, 0], [0, 0, 1, 0]])  # 只量測位置與角度
+
+
+def pendulum_matrices():
+    """直立附近的線性模型，以零階保持離散化；狀態是位置、速度、角度、角速度。"""
+    a = np.array(
+        [
+            [0, 1, 0, 0],
+            [0, -RUB / CART, -BALL * GRAVITY / CART, 0],
+            [0, 0, 0, 1],
+            [0, RUB / (CART * ROD), (CART + BALL) * GRAVITY / (CART * ROD), 0],
+        ]
+    )
+    b = np.array([[0], [1 / CART], [0], [-1 / (CART * ROD)]])
+    both = expm(SAMPLE * np.block([[a, b], [np.zeros((1, 5))]]))
+    return a, b, both[:4, :4], both[:4, 4:]
+
+
+def least_cost(a, b, q, r):
+    """離散 LQR 的增益，由黎卡提方程式計算。"""
+    p = solve_discrete_are(a, b, q, r)
+    return np.linalg.solve(r + b.T @ p @ b, b.T @ p @ a)
+
+
+def pendulum_motion(gain, estimate, start, *, reference=0.0, integral=0.0, count=1001):
+    """非線性的倒單擺，每個取樣週期另以 SciPy 積分；傳回推力與四個狀態，倒下後停止。"""
+
+    def rates(_, x, force):
+        _, v, q, w = x
+        s, c = math.sin(q), math.cos(q)
+        # 水平方向與擺的運動方程式，直接解聯立方程式，不使用模型檔中整理過的算式
+        mass = [[CART + BALL, BALL * ROD * c], [c, ROD]]
+        a, spin = np.linalg.solve(mass, [force - RUB * v + BALL * ROD * w * w * s, GRAVITY * s])
+        return v, a, w, spin
+
+    _, _, a, b = pendulum_matrices()
+    gain, estimate = np.asarray(gain), np.asarray(estimate)
+    x, guess, total, found = np.array([0, 0, start, 0.0]), np.zeros(4), 0.0, []
+    for k in range(count):
+        if abs(x[2]) > 1.5:
+            break
+        target, wind = 0.1 if k >= 100 else 0, WIND if k >= 500 else 0
+        now = guess + estimate @ (MEASURED @ (x - guess))
+        raw = float(-gain @ now + reference * target + integral * total)
+        force = min(max(raw, -PUSH), PUSH)
+        found.append((force, *x))
+        error = target - x[0]
+        if not (raw != force and raw * integral * error > 0):
+            total += SAMPLE * error
+        guess = a @ now + b[:, 0] * force
+        options = {"method": "DOP853", "rtol": 1e-10, "atol": 1e-12, "args": (force + wind,)}
+        x = solve_ivp(rates, (0, SAMPLE), x, **options).y[:, -1]
+    return np.array(found).T
+
+
+def test_pendulum_file_holds_the_described_design():
+    """檔案中的增益：權重 25、0、100、0 與 0.01 的 LQR，估計誤差的極點 -10 到 -13 rad/s。"""
+    model = load_model(FOLDER / "inverted_pendulum.lcmodel", LIBRARY).model
+    params = {node.name: node.params for node in model.nodes}
+    control, observer = params["狀態回授"], params["狀態估計"]
+    _, _, a, b = pendulum_matrices()
+    gain = least_cost(a, b, np.diag([25.0, 0, 100, 0]), np.array([[0.01]]))
+    np.testing.assert_allclose(control["gain"], gain, rtol=1e-7)
+    np.testing.assert_allclose(
+        control["reference_gain"], gain[:, :1], rtol=1e-7
+    )  # 推車停下時推力是 0
+    assert (control["lower"], control["upper"]) == (-PUSH, PUSH)
+    np.testing.assert_allclose(observer["a"], a, rtol=1e-8, atol=1e-12)
+    np.testing.assert_allclose(observer["b"], b, rtol=1e-8)
+    left = np.eye(4) - np.array(observer["gain"]) @ MEASURED
+    poles = np.log(np.sort(np.linalg.eigvals(a @ left).real)) / SAMPLE
+    np.testing.assert_allclose(poles, [-13, -12, -11, -10], rtol=1e-4)
+
+
+@pytest.mark.parametrize("start", [0.05, 0.3])
+def test_pendulum_matches_an_independent_integration(start):
+    """小角度，以及推力到達上限的情形；縮小步長後和 SciPy 的差距跟著變小。"""
+    model = load_model(FOLDER / "inverted_pendulum.lcmodel", LIBRARY).model
+    params = {node.name: node.params for node in model.nodes}
+    gain = params["狀態回授"]["gain"][0]
+    expected = pendulum_motion(gain, params["狀態估計"]["gain"], start, reference=gain[0])
+    assert (abs(expected[0]).max() == PUSH) == (start == 0.3)
+    worst = []
+    for step, every in (("0.01", 1), ("0.002", 5)):
+        changes = {"倒單擺 › 角度": {"initial_value": start}}
+        _, found = simulate("inverted_pendulum", changes, step=step)
+        gaps = (
+            found["倒單擺 › 位置"][::every] - expected[1],
+            found["倒單擺 › 角度"][::every] - expected[3],
+        )
+        worst.append(max(abs(gap).max() for gap in gaps))
+    assert worst[1] < 1e-8 and worst[1] < worst[0] / 10
+
+
+def test_falling_pendulum_keeps_its_momentum_and_energy():
+    """沒有控制、外力與摩擦時：總動量維持 0，因此質心的水平位置不變；總能量也不變。"""
+    changes = {
+        "狀態回授": {"gain": [[0, 0, 0, 0]], "reference_gain": 0},
+        "外力": {"final_value": 0},
+        "倒單擺 › 摩擦力": {"gain": 0},
+    }
+    t, found = simulate("inverted_pendulum", changes, step="0.001", stop_time="3")
+    place, angle = found["倒單擺 › 位置"], found["倒單擺 › 角度"]
+    assert angle.max() > 6  # 確實倒下並擺到另一側
+    center = (CART + BALL) * place + BALL * ROD * np.sin(angle)
+    np.testing.assert_allclose(center, center[0], rtol=0, atol=1e-9)
+    v, w = np.gradient(place, t, edge_order=2), np.gradient(angle, t, edge_order=2)
+    kinetic = (CART + BALL) * v**2 / 2 + BALL * ROD * v * w * np.cos(angle)
+    energy = kinetic + BALL * (ROD * w) ** 2 / 2 + BALL * GRAVITY * ROD * np.cos(angle)
+    np.testing.assert_allclose(energy, energy[0], rtol=0, atol=2e-4)

@@ -29,6 +29,8 @@ SignalKey = str | tuple[str, str]
 
 MAX_UNKNOWNS = 500
 _BALANCED = 1e-9  # 變化率相對於各項大小的比例，低於此值視為 0
+_VANISHED = 1e-20  # 差距相對於求解過程中各項最大的大小，低於此值就不必再縮小
+_ROUNDING = 1e-14  # 同上，低於此值是捨入誤差；平衡點剛好在 0 時，目前的大小沒有意義
 _DRIFTING = 1e-6  # 線性化時，超過此值就提醒工作點不是平衡點
 _ITERATIONS = 100
 _ROUNDS = 20  # 記號（例如是否停在上限）最多重新決定的次數
@@ -1030,6 +1032,7 @@ class _Search:
                 block=timed[0].block.name,
             )
         self._start(states)
+        self.largest: Any = 0.0  # 求解過程中，計算各列差距時各項最大的大小
         count = sum(e.size for e in self.entries)
         if count > MAX_UNKNOWNS:
             raise LinearizationError(
@@ -1161,10 +1164,13 @@ class _Search:
                 "由起始值算出的變化率是無限大或 NaN",
                 fix="指定合理的狀態起始值（states），並檢查輸入是否除以零或超出定義域",
             )
+        seen = np.zeros(0)  # 求解過程中，各個未知數最大的大小
         for _ in range(_ITERATIONS):
             matrix, sizes, moving = self._slopes()
+            self.largest = np.maximum(self.largest, sizes)
             z = self._unknowns(moving)
-            if not r.any() or not z.size:
+            seen = np.maximum(seen, np.abs(z)) if seen.size == z.size else np.abs(z)
+            if not z.size or (np.abs(r) <= _VANISHED * self.largest).all():
                 break
             damping = 0.0
             for _ in range(40):
@@ -1180,7 +1186,20 @@ class _Search:
             r = found
         else:
             matrix, sizes, moving = self._slopes()
+        self._clear(moving, r, seen)
         return self._undetermined(matrix, sizes, moving)
+
+    def _clear(self, moving: list[_Entry], r: np.ndarray, seen: np.ndarray) -> None:
+        """把只剩下捨入誤差的未知數改成 0；差距因此變大時保留原本的數值。"""
+        z = self._unknowns(moving)
+        if seen.size != z.size:
+            return
+        small = (z != 0) & (np.abs(z) <= _BALANCED * seen)
+        if not small.any():
+            return
+        self._place(moving, np.where(small, 0.0, z))
+        if not (np.abs(self._residual()) <= np.abs(r)).all():
+            self._place(moving, z)
 
     def _undetermined(
         self, matrix: np.ndarray, sizes: np.ndarray, moving: list[_Entry]
@@ -1199,7 +1218,8 @@ class _Search:
     def _confirm(self) -> None:
         r = self._residual()
         _, sizes, _ = self._slopes()
-        wrong = ~(np.abs(r) <= _BALANCED * sizes)
+        # 例如 sin(π) 的捨入誤差是 1e-16，正弦本身也只有 1e-16，須和求解過程中的大小相比
+        wrong = ~(np.abs(r) <= np.maximum(_BALANCED * sizes, _ROUNDING * self.largest))
         if not wrong.any():
             return
         names = [
@@ -1271,6 +1291,10 @@ def _step(
     if damping:
         scaled = np.vstack([scaled, np.sqrt(damping) * np.eye(z.size)])
         target = np.concatenate([target, np.zeros(z.size)])
-    step = np.linalg.lstsq(scaled, target, rcond=1e-12)[0] / columns
-    weight = sizes + np.abs(matrix) @ np.abs(step) + EPSILON * np.abs(r)
+    found = np.linalg.lstsq(scaled, target, rcond=1e-12)[0]
+    step = found / columns
+    # 最後一項是這一步在各列能造成的改變。少了它，原本剛好是 0 的列（例如位置的變化率，也就是速度）
+    # 沒有可以比較的大小，只要略微離開 0 就會被當成變差，因此一步都不能前進
+    reach = _length(found) * rows
+    weight = sizes + np.abs(matrix) @ np.abs(step) + EPSILON * np.abs(r) + reach
     return step, 1 / np.where(weight > 0, weight, 1.0)

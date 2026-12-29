@@ -1,0 +1,415 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.4.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.002",
+    "stop_time": "10",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 9,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "目標位置",
+      "position": [0, 0],
+      "params": {
+        "final_value": {"value": 0.1, "unit": "m"},
+        "step_time": {"value": 1, "unit": "s"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.control.state_feedback",
+      "type_version": 1,
+      "name": "狀態回授",
+      "position": [180, 0],
+      "params": {
+        "gain": [[-40.72261226, -30.64427559, -119.2440784, -14.76416725]],
+        "limit": "both",
+        "lower": -10,
+        "period": {"value": 10, "unit": "ms"},
+        "reference_gain": [[-40.72261226]],
+        "timing": "discrete",
+        "upper": 10
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "外力",
+      "position": [180, -130],
+      "params": {
+        "final_value": {"value": 0.5, "unit": "N"},
+        "step_time": {"value": 5, "unit": "s"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.math.sum",
+      "type_version": 1,
+      "name": "合力",
+      "position": [360, 0],
+      "params": {
+        "signs": "++"
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.subsystem.system",
+      "type_version": 1,
+      "name": "倒單擺",
+      "position": [540, 0],
+      "params": {},
+      "model": {
+        "last_id": 25,
+        "blocks": [
+          {
+            "id": "b1",
+            "type": "labcontrol.subsystem.input",
+            "type_version": 1,
+            "name": "推力",
+            "position": [0, 0],
+            "params": {
+              "order": 1
+            }
+          },
+          {
+            "id": "b2",
+            "type": "labcontrol.math.sum",
+            "type_version": 1,
+            "name": "水平合力",
+            "position": [360, 0],
+            "params": {
+              "signs": "+-+-"
+            }
+          },
+          {
+            "id": "b3",
+            "type": "labcontrol.math.product",
+            "type_version": 1,
+            "name": "加速度",
+            "position": [540, 20],
+            "params": {
+              "operations": "*/"
+            }
+          },
+          {
+            "id": "b4",
+            "type": "labcontrol.continuous.integrator",
+            "type_version": 1,
+            "name": "位置",
+            "position": [900, 20],
+            "params": {}
+          },
+          {
+            "id": "b5",
+            "type": "labcontrol.continuous.integrator",
+            "type_version": 1,
+            "name": "速度",
+            "position": [720, 20],
+            "params": {}
+          },
+          {
+            "id": "b6",
+            "type": "labcontrol.subsystem.output",
+            "type_version": 1,
+            "name": "推車位置",
+            "position": [1080, 20],
+            "params": {
+              "order": 1
+            }
+          },
+          {
+            "id": "b7",
+            "type": "labcontrol.math.gain",
+            "type_version": 1,
+            "name": "摩擦力",
+            "position": [180, 60],
+            "params": {
+              "gain": {"value": 0.1, "unit": "N*s/m"}
+            }
+          },
+          {
+            "id": "b8",
+            "type": "labcontrol.math.product",
+            "type_version": 1,
+            "name": "離心力項",
+            "position": [0, 220],
+            "params": {
+              "operations": "***"
+            }
+          },
+          {
+            "id": "b9",
+            "type": "labcontrol.math.gain",
+            "type_version": 1,
+            "name": "離心力",
+            "position": [180, 220],
+            "params": {
+              "gain": {"value": 0.06, "unit": "kg*m"}
+            }
+          },
+          {
+            "id": "b10",
+            "type": "labcontrol.math.product",
+            "type_version": 1,
+            "name": "重力項",
+            "position": [0, 360],
+            "params": {
+              "operations": "**"
+            }
+          },
+          {
+            "id": "b11",
+            "type": "labcontrol.math.gain",
+            "type_version": 1,
+            "name": "重力的反作用",
+            "position": [180, 360],
+            "params": {
+              "gain": {"value": 1.962, "unit": "N"}
+            }
+          },
+          {
+            "id": "b12",
+            "type": "labcontrol.sources.constant",
+            "type_version": 1,
+            "name": "推車的質量",
+            "position": [180, 460],
+            "params": {
+              "value": {"value": 0.5, "unit": "kg"}
+            }
+          },
+          {
+            "id": "b13",
+            "type": "labcontrol.math.function",
+            "type_version": 1,
+            "name": "正弦平方",
+            "position": [0, 590],
+            "params": {
+              "function": "square"
+            }
+          },
+          {
+            "id": "b14",
+            "type": "labcontrol.math.gain",
+            "type_version": 1,
+            "name": "球的等效質量",
+            "position": [180, 590],
+            "params": {
+              "gain": {"value": 0.2, "unit": "kg"}
+            }
+          },
+          {
+            "id": "b15",
+            "type": "labcontrol.math.sum",
+            "type_version": 1,
+            "name": "等效的質量",
+            "position": [360, 520],
+            "params": {
+              "signs": "++"
+            }
+          },
+          {
+            "id": "b16",
+            "type": "labcontrol.math.product",
+            "type_version": 1,
+            "name": "加速度乘餘弦",
+            "position": [540, 240],
+            "params": {
+              "operations": "**"
+            }
+          },
+          {
+            "id": "b17",
+            "type": "labcontrol.math.gain",
+            "type_version": 1,
+            "name": "重力加速度",
+            "position": [540, 360],
+            "params": {
+              "gain": {"value": 9.81, "unit": "m/s^2"}
+            }
+          },
+          {
+            "id": "b18",
+            "type": "labcontrol.math.sum",
+            "type_version": 1,
+            "name": "切線加速度",
+            "position": [720, 280],
+            "params": {
+              "signs": "+-"
+            }
+          },
+          {
+            "id": "b19",
+            "type": "labcontrol.sources.constant",
+            "type_version": 1,
+            "name": "擺長",
+            "position": [720, 400],
+            "params": {
+              "value": {"value": 0.3, "unit": "m"}
+            }
+          },
+          {
+            "id": "b20",
+            "type": "labcontrol.math.product",
+            "type_version": 1,
+            "name": "角加速度",
+            "position": [900, 300],
+            "params": {
+              "operations": "*/"
+            }
+          },
+          {
+            "id": "b21",
+            "type": "labcontrol.continuous.integrator",
+            "type_version": 1,
+            "name": "角度",
+            "position": [1260, 300],
+            "params": {
+              "initial_value": 0.05
+            }
+          },
+          {
+            "id": "b22",
+            "type": "labcontrol.continuous.integrator",
+            "type_version": 1,
+            "name": "角速度",
+            "position": [1080, 300],
+            "params": {}
+          },
+          {
+            "id": "b23",
+            "type": "labcontrol.subsystem.output",
+            "type_version": 1,
+            "name": "擺角",
+            "position": [1440, 300],
+            "params": {
+              "order": 2
+            }
+          },
+          {
+            "id": "b24",
+            "type": "labcontrol.math.function",
+            "type_version": 1,
+            "name": "正弦",
+            "position": [1440, 440],
+            "params": {
+              "function": "sin"
+            }
+          },
+          {
+            "id": "b25",
+            "type": "labcontrol.math.function",
+            "type_version": 1,
+            "name": "餘弦",
+            "position": [1440, 540],
+            "params": {
+              "function": "cos"
+            }
+          }
+        ],
+        "connections": [
+          {"from": ["b1", "y"], "to": ["b2", "u1"]},
+          {"from": ["b7", "y"], "to": ["b2", "u2"]},
+          {"from": ["b9", "y"], "to": ["b2", "u3"]},
+          {"from": ["b11", "y"], "to": ["b2", "u4"]},
+          {"from": ["b2", "y"], "to": ["b3", "u1"]},
+          {"from": ["b15", "y"], "to": ["b3", "u2"]},
+          {"from": ["b5", "y"], "to": ["b4", "u"]},
+          {"from": ["b3", "y"], "to": ["b5", "u"]},
+          {"from": ["b4", "y"], "to": ["b6", "u"]},
+          {"from": ["b5", "y"], "to": ["b7", "u"]},
+          {"from": ["b22", "y"], "to": ["b8", "u1"]},
+          {"from": ["b22", "y"], "to": ["b8", "u2"]},
+          {"from": ["b24", "y"], "to": ["b8", "u3"]},
+          {"from": ["b8", "y"], "to": ["b9", "u"]},
+          {"from": ["b24", "y"], "to": ["b10", "u1"]},
+          {"from": ["b25", "y"], "to": ["b10", "u2"]},
+          {"from": ["b10", "y"], "to": ["b11", "u"]},
+          {"from": ["b24", "y"], "to": ["b13", "u"]},
+          {"from": ["b13", "y"], "to": ["b14", "u"]},
+          {"from": ["b12", "y"], "to": ["b15", "u1"]},
+          {"from": ["b14", "y"], "to": ["b15", "u2"]},
+          {"from": ["b3", "y"], "to": ["b16", "u1"]},
+          {"from": ["b25", "y"], "to": ["b16", "u2"]},
+          {"from": ["b24", "y"], "to": ["b17", "u"]},
+          {"from": ["b17", "y"], "to": ["b18", "u1"]},
+          {"from": ["b16", "y"], "to": ["b18", "u2"]},
+          {"from": ["b18", "y"], "to": ["b20", "u1"]},
+          {"from": ["b19", "y"], "to": ["b20", "u2"]},
+          {"from": ["b22", "y"], "to": ["b21", "u"]},
+          {"from": ["b20", "y"], "to": ["b22", "u"]},
+          {"from": ["b21", "y"], "to": ["b23", "u"]},
+          {"from": ["b21", "y"], "to": ["b24", "u"]},
+          {"from": ["b21", "y"], "to": ["b25", "u"]}
+        ]
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.logic.merge",
+      "type_version": 1,
+      "name": "量測",
+      "position": [720, 120],
+      "params": {}
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.control.state_estimator",
+      "type_version": 1,
+      "name": "狀態估計",
+      "position": [360, 160],
+      "params": {
+        "a": [[1.0, 0.009990005574, -0.0001961440886, -6.538227835e-07], [0.0, 0.998001563, -0.03923071388, -0.0001961440886], [0.0, 3.332383429e-05, 1.002289437, 0.01000763066], [0.0, 0.006665089004, 0.4580185687, 1.002289437]],
+        "b": [[9.99442596e-05], [0.01998436997], [-0.0003332383429], [-0.06665089004]],
+        "c": [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+        "d": 0,
+        "gain": [[0.2059362263, -0.00781384292], [1.158494151, -0.1287731137], [-0.002241546631, 0.2033826345], [0.04201169933, 1.552719177]],
+        "period": {"value": 10, "unit": "ms"},
+        "timing": "discrete"
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "position": [900, -20],
+      "params": {
+        "inputs": 3
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "推力波形",
+      "position": [900, 150],
+      "params": {
+        "inputs": 2
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b2", "r"]},
+    {"from": ["b7", "x"], "to": ["b2", "x"]},
+    {"from": ["b2", "u"], "to": ["b4", "u1"]},
+    {"from": ["b3", "y"], "to": ["b4", "u2"]},
+    {"from": ["b4", "y"], "to": ["b5", "b1"]},
+    {"from": ["b5", "b6"], "to": ["b6", "u1"]},
+    {"from": ["b5", "b23"], "to": ["b6", "u2"]},
+    {"from": ["b2", "u"], "to": ["b7", "u"]},
+    {"from": ["b6", "y"], "to": ["b7", "y"]},
+    {"from": ["b1", "y"], "to": ["b8", "u1"]},
+    {"from": ["b5", "b6"], "to": ["b8", "u2"]},
+    {"from": ["b5", "b23"], "to": ["b8", "u3"]},
+    {"from": ["b2", "u"], "to": ["b9", "u1"]},
+    {"from": ["b3", "y"], "to": ["b9", "u2"]}
+  ]
+}

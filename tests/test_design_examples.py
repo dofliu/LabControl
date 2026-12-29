@@ -12,16 +12,20 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
-from scipy.linalg import expm
+from scipy.linalg import expm, solve_discrete_are
 from test_examples import (
     AREA,
+    MEASURED,
     FOLDER,
     INPUT,
     OUTLET,
     PERIOD,
     PIPE,
     PUMP,
+    PUSH,
+    SAMPLE,
     VOLTS,
     A,
     B,
@@ -30,6 +34,9 @@ from test_examples import (
     K,
     L,
     R,
+    least_cost,
+    pendulum_matrices,
+    pendulum_motion,
     tank_levels,
 )
 from test_from_blank import Key, enter, hand, in_dialog, window, write  # noqa: F401
@@ -481,3 +488,251 @@ def measure_level(qtbot, window, space, target):  # noqa: F811
     window.activateWindow()
     qtbot.waitUntil(window.isActiveWindow)
     return told
+
+
+# --- 倒單擺 ---
+
+
+def pendulum_design():
+    """權重與雜訊和說明相同的狀態回授（含積分）與卡爾曼濾波，直接由黎卡提方程式計算。"""
+    _, _, a, b = pendulum_matrices()
+    whole = np.block([[a, np.zeros((4, 1))], [-SAMPLE * MEASURED[:1], np.eye(1)]])
+    weights = np.diag([25.0, 0, 100, 0, 50])
+    gain = least_cost(whole, np.vstack([b, [[0]]]), weights, np.array([[0.01]]))[0]
+    noise = np.diag([1e-6, 2.5e-5])
+    p = solve_discrete_are(a.T, MEASURED.T, b @ b.T, noise)
+    return gain[:4], -gain[4], p @ MEASURED.T @ np.linalg.inv(MEASURED @ p @ MEASURED.T + noise)
+
+
+def loop_margins(gain, integral, estimate):
+    """在推力切開的迴路，由 python-control 計算增益裕度與相位裕度。"""
+    _, _, a, b = pendulum_matrices()
+    plant = control.ss(a, b, MEASURED, 0, SAMPLE)
+    # 控制器的狀態：估計的預測值與誤差的積分；輸入是量測，輸出是推力
+    left = np.eye(4) - estimate @ MEASURED
+    k = gain[None, :]
+    ac = np.block([[(a - b @ k) @ left, integral * b], [np.zeros((1, 4)), np.eye(1)]])
+    bc = np.vstack([(a - b @ k) @ estimate, [[-SAMPLE, 0]]])
+    controller = control.ss(ac, bc, np.hstack([-k @ left, [[integral]]]), -k @ estimate, SAMPLE)
+    gain_margin, phase, *_ = control.margin(-controller * plant)
+    return gain_margin, phase
+
+
+@pytest.mark.filterwarnings("ignore:stability_margins")
+def test_pendulum_is_balanced_from_two_measurements(
+    qtbot,
+    window,  # noqa: F811
+    hand,  # noqa: F811
+    errors,  # noqa: F811
+    monkeypatch,
+):
+    assert window.open_file(FOLDER / "inverted_pendulum.lcmodel")
+    window.show_workspace()
+    space = window._workspace
+    space.shown = errors
+    monkeypatch.setattr(space, "_ask_to_overwrite", lambda _: QMessageBox.StandardButton.Yes)
+    told = {}
+
+    def simulate(label, expected):
+        t, y = hand.run()
+        count = expected.shape[1]
+        np.testing.assert_allclose(t[::5], np.arange(1001) * SAMPLE, rtol=0, atol=1e-9)
+        for name, values in (("位置", expected[1]), ("角度", expected[3])):
+            found = y[f"倒單擺 › {name}"][::5][:count]
+            np.testing.assert_allclose(found, values, rtol=0, atol=1e-5, err_msg=name)
+        forces = window._execution.simulation.result["推力波形"]
+        push_force = next(s.values for s in forces.series if s.name == "狀態回授")
+        np.testing.assert_allclose(push_force[::5][:count], expected[0], rtol=0, atol=1e-3)
+        told[label] = {"y": y, "最大推力": abs(push_force).max(), "倒下": count < 1001}
+
+    def measured(label):
+        cells = measure_position(qtbot, window, space)
+        y = told[label]["y"]["倒單擺 › 位置"]
+        by_hand = metrics_by_hand(np.arange(2001) * 0.002, y[500:2501] / 0.1, 1.0)
+        by_hand = (*by_hand[:2], max(by_hand[2], 0))  # 沒有超過目標時顯示 0
+        assert [number(cells[name]) for name in METRICS] == pytest.approx(by_hand, abs=0.003)
+        told[label].update(cells)
+
+    # 1. 檔案中的控制器
+    before = nodes(window)["狀態回授"].params["gain"][0]
+    observer = nodes(window)["狀態估計"].params["gain"]
+    simulate("原本", pendulum_motion(before, observer, 0.05, reference=before[0]))
+    measured("原本")
+
+    # 2. 在直立的位置線性化，再離散化
+    def linearize(dialog):
+        mark(qtbot, dialog, "狀態回授", AS_INPUT)
+        mark(qtbot, dialog, "倒單擺 › 位置", AS_OUTPUT)
+        mark(qtbot, dialog, "倒單擺 › 角度", AS_OUTPUT)
+        write(dialog.name, "擺")
+        qtbot.keyClick(dialog.name, Key.Key_Return)
+        settled(qtbot, dialog)
+        assert "不是平衡點" not in dialog.message.text()
+        table = rows(dialog)
+        states = [r for r in table if r[0].startswith("狀態 ")]
+        assert [r[-1] for r in states] == [
+            f"倒單擺 › {name}" for name in ("位置", "速度", "角度", "角速度")
+        ]
+        assert [float(r[1]) for r in table if r[0][:2] in ("狀態", "輸入", "輸出")] == [0] * 7
+        told["極點"] = [r[1] for r in table if r[0] == "極點"]
+        push(qtbot, dialog.add_button)
+
+    during(qtbot, space.linearize_action, linearize)
+    (plant,) = space.selected()
+    a, b, ad, bd = pendulum_matrices()
+    np.testing.assert_allclose(plant.system.a, a, rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(plant.system.b, b, rtol=1e-8, atol=1e-10)
+
+    def sample(dialog):
+        fill(qtbot, dialog, dialog.period, "0.01")
+        push(qtbot, dialog.add_button)
+
+    during(qtbot, space.discretize_action, sample)
+    (plant,) = space.selected()
+    np.testing.assert_allclose(plant.system.a, ad, rtol=1e-8, atol=1e-10)
+
+    # 3. 狀態回授與誤差的積分
+    def regulate(dialog):
+        assert dialog.source.currentText() == "擺_離散"
+        assert dialog.element.currentText() == "輸出 1"
+        fill(qtbot, dialog, dialog.state_weight, "25, 0, 100, 0")
+        fill(qtbot, dialog, dialog.input_weight, "0.01")
+        pick(qtbot, dialog, dialog.command, "誤差的積分")
+        fill(qtbot, dialog, dialog.integral_weight, "50")
+        told["回授"] = rows(dialog)
+        push(qtbot, dialog.place_button)
+        push(qtbot, dialog.add_button)
+
+    during(qtbot, space.feedback_action, regulate)
+
+    # 4. 由位置與角度的量測估計全部的狀態，並檢查合在一起的裕度
+    def estimate(dialog):
+        assert dialog.feedback.currentText() == "擺_離散_狀態的增益"
+        assert dialog.integral.currentText() == "擺_離散_積分的增益"
+        fill(qtbot, dialog, dialog.process_noise, "1")
+        fill(qtbot, dialog, dialog.measurement_noise, "1e-6, 2.5e-5")
+        told["估計"] = shown(dialog)
+        push(qtbot, dialog.place_button)
+        push(qtbot, dialog.add_button)
+
+    space.select({"擺_離散"})
+    during(qtbot, space.estimation_action, estimate)
+    gain, integral, correction = pendulum_design()
+    placed = nodes(window)
+    control_block, filter_block = placed["狀態回授 2"].params, placed["狀態估計 2"].params
+    np.testing.assert_allclose(control_block["gain"], [gain], rtol=1e-6)
+    np.testing.assert_allclose(control_block["integral_gain"], [[integral]], rtol=1e-6)
+    np.testing.assert_allclose(filter_block["gain"], correction, rtol=1e-6)
+    found = [number(told["估計"][name]) for name in ("增益裕度", "相位裕度")]
+    assert found == pytest.approx(loop_margins(gain, integral, correction), rel=1e-4)
+
+    # 5. 換掉原本的兩個模組
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+    window.views.setCurrentWidget(window.diagram)
+    hand.key(Key.Key_Home)
+    for name in ("狀態回授", "狀態估計"):
+        click(hand.view, middle(hand.view, hand.id(name)))
+        hand.key(Key.Key_Delete)
+        assert name not in nodes(window)
+
+    def finish(name, **values):
+        def act(dialog):
+            write(dialog.name_edit, name)
+            for param, content in values.items():
+                enter(qtbot, dialog.form.fields[param], content)
+
+        in_dialog(qtbot, act, lambda: double_click(hand.view, hand.id(f"{name} 2")))
+
+    finish("狀態回授", limit="both", lower="-10", upper="10")
+    finish("狀態估計")
+    inner = {n.name: n.id for n in window._opened.model.inner(hand.id("倒單擺")).nodes}
+    for link in (
+        "目標位置>狀態回授.r",
+        "狀態估計.x>狀態回授.x",
+        f"倒單擺.{inner['推車位置']}>狀態回授.y",
+        "狀態回授.u>合力.u1",
+        "狀態回授.u>推力波形.u1",
+        "狀態回授.u>狀態估計.u",
+        "量測>狀態估計.y",
+    ):
+        hand.connect(link)
+    simulate("新", pendulum_motion(gain, correction, 0.05, integral=integral))
+    measured("新")
+
+    # 6. 起始的角度變大
+    def tilt(value):
+        window.activateWindow()
+        qtbot.waitUntil(window.isActiveWindow)
+        window.views.setCurrentWidget(window.diagram)
+        hand.key(Key.Key_Home)
+        double_click(hand.view, hand.id("倒單擺"))
+        in_dialog(
+            qtbot,
+            lambda d: enter(qtbot, d.form.fields["initial_value"], value),
+            lambda: double_click(hand.view, hand.id("角度")),
+        )
+        hand.key(Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+
+    for start in ("0.4", "0.5"):
+        tilt(start)
+        simulate(start, pendulum_motion(gain, correction, float(start), integral=integral))
+    assert (told["0.4"]["倒下"], told["0.5"]["倒下"]) == (False, True)
+    assert abs(PUSH - told["0.4"]["最大推力"]) < 1e-9
+    assert errors == []
+    check_pendulum_guide(told)
+
+
+def measure_position(qtbot, window, space):  # noqa: F811
+    """取得模擬結果，以時域分析量測外力出現之前的響應。"""
+    window.show_workspace()
+    space.activateWindow()
+    space.result_action.trigger()
+    name = next(v.name for v in space.workspace if v.name.endswith("位置") and "倒單擺" in v.name)
+    space.select({name})
+    told = {}
+
+    def act(dialog):
+        assert dialog.command.currentText().startswith("示波器_目標位置")
+        for field, text in ((dialog.stop, "5"), (dialog.initial, "0"), (dialog.final, "0.1")):
+            fill(qtbot, dialog, field, text)
+        told.update(shown(dialog))
+        dialog.reject()
+
+    during(qtbot, space.response_action, act)
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+    return told
+
+
+def check_pendulum_guide(told):
+    """範例說明中的數字和畫面上的相同。"""
+    text = (FOLDER / "README.md").read_text(encoding="utf-8")
+    section = text.split("### 倒單擺的狀態回授與狀態估計")[1].split("\n### ")[0].split("\n## ")[0]
+    table = {
+        cells[0]: cells[1:]
+        for row in section.splitlines()
+        if row.startswith("|")
+        for cells in [[c.strip() for c in row.strip("|").split("|")]]
+    }
+    gains = [r[1] for r in told["回授"] if r[0] == "狀態的增益"]
+    integral = next(r[1] for r in told["回授"] if r[0] == "積分的增益")
+    whole = told["估計"]
+    unstable = max(told["極點"], key=float)
+    for words in (
+        f"極點 {unstable} rad/s 不穩定",
+        f"K = [{', '.join(gains)}]、Ki = {integral}".replace("-", "−"),
+        f"相位裕度 {number(whole['相位裕度']):.1f} 度",
+        f"直接使用狀態時是 {number(whole['相位裕度（直接使用狀態）']):.1f} 度",
+        f"增益裕度 {number(whole['增益裕度']):.2f} 倍",
+        f"起始角度 0.4 rad 時推車最遠到 {told['0.4']['y']['倒單擺 › 位置'].max():.2f} m",
+    ):
+        assert words in section, words
+    old, new = told["原本"], told["新"]
+    for name, digits in zip(METRICS, (2, 2, 1), strict=True):
+        assert table[name] == [f"{number(c[name]):.{digits}f}" for c in (old, new)], name
+    assert table["最大推力"] == [f"{c['最大推力']:.1f}" for c in (old, new)]
+    ends = [f"{c['y']['倒單擺 › 位置'][-1]:.3f}".replace("-", "−") for c in (old, new)]
+    assert table["外力作用 5 秒後的位置"] == ends
+    chapter = text.split("## 倒單擺 `inverted_pendulum.lcmodel`")[1].split("\n## ")[0]
+    assert f"停在 {ends[0]} m" in chapter

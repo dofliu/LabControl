@@ -148,6 +148,49 @@ def test_upright_pendulum_matches_the_hand_derivation():
     assert not [n for n in result.notes if "平衡點" in n]
 
 
+@pytest.mark.parametrize("position", [0.0, 0.4])
+@pytest.mark.parametrize("start", [-0.3, 0.05, 0.5])
+def test_upright_balance_is_found_from_a_tilted_start(start, position):
+    """平衡時角度、速度與推力都剛好是 0，沒有可以比較的大小，仍要能前進並確認。"""
+    model = pendulum_model((position, 0, start, 0))
+    still = equilibrium(model)  # 推力固定為 0，位置不能由條件決定
+    assert still.value("角度") == 0 and still.value("位置") == position
+    assert any("「位置」不能由條件決定" in n for n in still.notes)
+    # 推力由程式決定，位置與角度都有希望的數值
+    wanted = {"位置": position + 0.1, "角度": 0}
+    point = equilibrium(model, free={"推力": 1.0}, outputs=wanted)
+    assert point.value("位置") == pytest.approx(position + 0.1, rel=1e-12)
+    assert [point.value(n) for n in ("推力", "速度", "角度", "角速度")] == [0, 0, 0, 0]
+    assert not point.notes
+    result = linearize(model, "推力", "角度", point)
+    assert not [n for n in result.notes if "不是平衡點" in n]
+
+
+@pytest.mark.parametrize("start", [3.0, 2.5, -3.3])
+def test_hanging_balance_is_found_from_nearby(start):
+    """下垂時 sin(π) 的捨入誤差和正弦本身一樣大，不能因此當成不平衡。"""
+    model = pendulum_model((0, 0, start, 0))
+    for point in (
+        equilibrium(model),
+        equilibrium(model, free={"推力": 0}, outputs={"位置": 0, "角度": None}),
+    ):
+        assert point.value("角度") == pytest.approx(math.copysign(math.pi, start), rel=1e-14)
+
+
+def test_small_balance_is_not_rounded_to_zero():
+    """x' = 1e-12 - x 的平衡點是 1e-12，雖然比起始值 1 小得多，但不是捨入誤差。"""
+    net = Net()
+    x = net.integral("x", 1.0)
+    net.feed(net.sum("+-", net.const(1e-12, "輸入"), x), x)
+    assert equilibrium(net.model).value("x") == pytest.approx(1e-12, rel=1e-9)
+
+
+def test_impossible_balance_near_zero_is_still_refused():
+    """數值很小不代表平衡：固定的推力只有 1e-12 N 時，直立的推車仍會一直加速。"""
+    with pytest.raises(LabControlError, match="找不到平衡點"):
+        equilibrium(pendulum_model(force=1e-12), outputs={"角度": 0, "位置": None})
+
+
 def test_pendulum_away_from_the_top_matches_complex_step_derivatives():
     rng = np.random.default_rng(1)
     for _ in range(10):
