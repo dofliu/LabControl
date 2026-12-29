@@ -105,7 +105,9 @@
       "type_version": 1,
       "name": "電流",
       "position": [720, 100],
-      "params": {}
+      "params": {
+        "initial_value": {"value": 0, "unit": "A"}
+      }
     },
     {
       "id": "b10",
@@ -163,7 +165,9 @@
       "type_version": 1,
       "name": "轉速",
       "position": [1440, 150],
-      "params": {}
+      "params": {
+        "initial_value": {"value": 0, "unit": "rad/s"}
+      }
     },
     {
       "id": "b16",

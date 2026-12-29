@@ -11,10 +11,11 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from labcontrol.blocks.discrete import TIMING, Sampled
-from labcontrol.core.block import Block, BlockState, InitContext, Signals
+from labcontrol.core.block import Block, BlockState, InitContext, Signals, Units
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Model
 from labcontrol.core.signals import Shape
+from labcontrol.core.signalunits import difference, multiply
 from labcontrol.core.spec import BlockSpec, ParameterError, ParamKind, ParamSpec, PortSpec, SampleTime
 
 if TYPE_CHECKING:
@@ -200,6 +201,11 @@ class DesignedFilter(_Cascade):
         sections[-1, :3] *= gains.prod()
         self._set_sections(sections)
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        # 高通與帶通去除了固定的部分，溫度因此變成溫差。
+        keeps = self.params["band"] in ("lowpass", "bandstop")
+        return {"y": u["u"] if keeps else difference(u["u"])}
+
 
 class SectionFilter(_Cascade):
     """直接填入二階區段的係數。"""
@@ -317,6 +323,9 @@ class FirFilter(_Window):
             y = y + self._before[known] * first
         return self._shaped(y)
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": multiply((p["coefficients"], 1), (u["u"], 1))}
+
 
 # --- 最近幾筆的統計 ---
 
@@ -324,6 +333,9 @@ class FirFilter(_Window):
 class _Statistic(_Window):
     def prepare(self) -> None:
         self._length = self.params["count"] - 1
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": u["u"]}
 
 
 class MovingAverage(_Statistic):
@@ -351,6 +363,9 @@ class Rms(_Statistic):
             description="只計算變動的部分，也就是標準差",
         ),
     )
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": difference(u["u"]) if self.params["remove_mean"] else u["u"]}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         window = self._window(u[0], xd)
@@ -382,6 +397,10 @@ class Peak(_Statistic):
             },
         ),
     )
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        spread = self.params["kind"] == "peak_to_peak"
+        return {"y": difference(u["u"]) if spread else u["u"]}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         window, kind = self._window(u[0], xd), self.params["kind"]

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from labcontrol.core.block import Block, BlockState, InitContext, Signals
+from labcontrol.core.block import Block, BlockState, InitContext, Signals, Units
+from labcontrol.core.signalunits import agree, total
 from labcontrol.core.spec import BlockSpec, ParameterError, ParamKind, ParamSpec, PortSpec
 
 _CATEGORY = "非線性與查表"
@@ -55,6 +56,11 @@ class Saturation(Block):
                 block=self.name,
             )
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        limit = self.params["limit"]
+        used = [p[name] for name in ("lower", "upper") if limit in (name, "both")]
+        return {"y": agree(u["u"], *used)}
+
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (np.minimum(np.maximum(u[0], self._lower), self._upper),)
 
@@ -81,6 +87,10 @@ class DeadZone(Block):
                 fix="讓下限小於或等於上限",
                 block=self.name,
             )
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        # 輸出是輸入減去死區的邊界。
+        return {"y": total((1, u["u"]), (-1, agree(p["lower"], p["upper"])))}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (u[0] - np.minimum(np.maximum(u[0], self._lower), self._upper),)
@@ -124,6 +134,10 @@ class Hysteresis(Block):
                 block=self.name,
             )
         self._low, self._high = self.params["low_output"], self.params["high_output"]
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        agree(u["u"], p["lower"], p["upper"])
+        return {"y": agree(p["low_output"], p["high_output"])}
 
     def initialize(self, context: InitContext) -> BlockState:
         (self._shape,) = context.input_shapes

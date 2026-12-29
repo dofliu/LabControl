@@ -14,8 +14,9 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from labcontrol.core.block import Block, Signals
+from labcontrol.core.block import Block, Signals, Units
 from labcontrol.core.signals import Shape, SignalError, describe_shape
+from labcontrol.core.signalunits import UNITLESS, Known, agree, multiply, total, unitless
 from labcontrol.core.spec import BlockSpec, ParameterError, ParamKind, ParamSpec, PortSpec
 
 _CATEGORY = "數學"
@@ -82,6 +83,10 @@ class Sum(_Chain):
         ParamSpec("signs", "正負號", "++", ParamKind.TEXT, tunable=True),
     )
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        signs = (1 if sign == "+" else -1 for sign in self.params["signs"])
+        return {"y": total(*zip(signs, u.values(), strict=True))}
+
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         y = u[0] if self._first == "+" else -u[0]
         for sign, value in zip(self._rest, u[1:], strict=True):
@@ -101,6 +106,10 @@ class Product(_Chain):
         _numbered(2),
         ParamSpec("operations", "運算符號", "**", ParamKind.TEXT, tunable=True),
     )
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        powers = (1 if operation == "*" else -1 for operation in self.params["operations"])
+        return {"y": multiply(*zip(u.values(), powers, strict=True))}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         y = u[0] if self._first == "*" else 1.0 / u[0]
@@ -139,6 +148,9 @@ class Gain(Block):
             )
         return (gain or shape,)
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": multiply((p["gain"], 1), (u["u"], 1))}
+
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._gain * u[0],)
 
@@ -147,6 +159,9 @@ class Abs(Block):
     """絕對值。"""
 
     spec = _spec("abs", "絕對值", "輸出 = |輸入|", (_U,))
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": u["u"]}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (np.abs(u[0]),)
@@ -181,6 +196,9 @@ class MinMax(Block):
     def define_inputs(self) -> tuple[PortSpec, ...]:
         return _numbered(self.params["inputs"])
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": agree(*u.values())}
+
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (reduce(self._select, u),)
 
@@ -201,6 +219,19 @@ def _round(x: Any) -> Any:
     return whole + np.sign(x) * (np.abs(x - whole) >= 0.5)
 
 
+def _ratio(*u: Known) -> Known:
+    """輸入與輸出都沒有單位的函數。"""
+    for unit in u:
+        unitless(unit)
+    return UNITLESS
+
+
+def _power(base: Known, exponent: Known) -> Known:
+    unitless(exponent)
+    # 有單位的底數，結果的單位隨指數的數值改變。
+    return UNITLESS if base is not None and base.text == "1" else None
+
+
 @dataclass(frozen=True)
 class _Function:
     label: str
@@ -209,17 +240,23 @@ class _Function:
     crossing: Callable[..., Any] | None = None
     inputs: tuple[PortSpec, ...] = (_U,)
     unit: str | None = None  # 輸出的單位
+    infer: Callable[..., Known] = _ratio  # 由輸入的單位推導輸出的單位；``unit`` 有值時只用來檢查
 
 
 _ANGLE = (PortSpec("u", "角度", shape=None, unit="rad"),)
 
+
+def _root(u: Known) -> Known:
+    return multiply((u, 0.5))
+
+
 _FUNCTIONS = {
-    "sqrt": _Function("平方根", np.sqrt),
+    "sqrt": _Function("平方根", np.sqrt, infer=_root),
     "signed_sqrt": _Function(
-        "保留正負號的平方根", lambda u: np.sign(u) * np.sqrt(np.abs(u)), lambda u: u
+        "保留正負號的平方根", lambda u: np.sign(u) * np.sqrt(np.abs(u)), lambda u: u, infer=_root
     ),
-    "square": _Function("平方", np.square),
-    "pow": _Function("次方", np.power, inputs=_inputs("底數", "指數")),
+    "square": _Function("平方", np.square, infer=lambda u: multiply((u, 2))),
+    "pow": _Function("次方", np.power, inputs=_inputs("底數", "指數"), infer=_power),
     "exp": _Function("指數 e^u", np.exp),
     "log": _Function("自然對數", np.log),
     "log10": _Function("常用對數", np.log10),
@@ -230,19 +267,23 @@ _FUNCTIONS = {
     "acos": _Function("反餘弦", np.arccos, unit="rad"),
     "atan": _Function("反正切", np.arctan, unit="rad"),
     "atan2": _Function(
-        "四象限反正切", np.arctan2, lambda y, x: y, _inputs("y 座標", "x 座標"), "rad"
+        "四象限反正切", np.arctan2, lambda y, x: y, _inputs("y 座標", "x 座標"), "rad", agree
     ),
     "sinh": _Function("雙曲正弦", np.sinh),
     "cosh": _Function("雙曲餘弦", np.cosh),
     "tanh": _Function("雙曲正切", np.tanh),
-    "hypot": _Function("平方和的平方根", np.hypot, inputs=_numbered(2)),
+    "hypot": _Function("平方和的平方根", np.hypot, inputs=_numbered(2), infer=agree),
     "mod": _Function(
-        "餘數", np.mod, lambda a, b: _integer_crossing(a / b), _inputs("被除數", "除數")
+        "餘數",
+        np.mod,
+        lambda a, b: _integer_crossing(a / b),
+        _inputs("被除數", "除數"),
+        infer=agree,
     ),
-    "sign": _Function("正負號", np.sign, lambda u: u),
-    "round": _Function("四捨五入", _round, lambda u: _integer_crossing(u - 0.5)),
-    "floor": _Function("無條件捨去（往負方向）", np.floor, _integer_crossing),
-    "ceil": _Function("無條件進位（往正方向）", np.ceil, _integer_crossing),
+    "sign": _Function("正負號", np.sign, lambda u: u, infer=lambda u: UNITLESS),
+    "round": _Function("四捨五入", _round, lambda u: _integer_crossing(u - 0.5), infer=agree),
+    "floor": _Function("無條件捨去（往負方向）", np.floor, _integer_crossing, infer=agree),
+    "ceil": _Function("無條件進位（往正方向）", np.ceil, _integer_crossing, infer=agree),
 }
 
 
@@ -272,6 +313,9 @@ class MathFunction(Block):
 
     def define_outputs(self) -> tuple[PortSpec, ...]:
         return (PortSpec("y", "輸出", shape=None, unit=self._function.unit),)
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": self._function.infer(*u.values())}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._function.compute(*u),)

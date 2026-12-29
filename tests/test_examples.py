@@ -74,11 +74,7 @@ def test_every_example_is_covered():
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
 def test_file_uses_only_builtin_blocks_and_has_no_problems(path):
     opened = load_model(path, LIBRARY)
-    # 脈寬與三角函數的角度有單位，但訊號源與積分不能指定單位；其他範例沒有任何提示。
-    hints = [str(p.error) for p in opened.model.check().problems]
-    expected = {"sg90_position": 1, "sg90_steps": 1, "inverted_pendulum": 2}
-    assert len(hints) == expected.get(path.stem, 0)
-    assert all(re.search("輸入的單位是「(s|rad)」，但來源沒有指定單位", h) for h in hints)
+    assert not opened.model.check().problems  # 單位都能推導，因此也沒有提示
     assert opened.upgraded_from is None
     types = {node.type_id for _, _, node in opened.model.walk() if not is_structure(node.block)}
     assert {LIBRARY.source(type_id) for type_id in types} == {BUILTIN}

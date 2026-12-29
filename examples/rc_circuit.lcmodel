@@ -18,7 +18,7 @@
       "name": "電源電壓",
       "position": [0, 10],
       "params": {
-        "final_value": 5,
+        "final_value": {"value": 5, "unit": "V"},
         "step_time": {"value": 10, "unit": "ms"}
       }
     },
@@ -78,7 +78,9 @@
       "type_version": 1,
       "name": "電容電壓",
       "position": [720, 100],
-      "params": {}
+      "params": {
+        "initial_value": {"value": 0, "unit": "V"}
+      }
     },
     {
       "id": "b8",

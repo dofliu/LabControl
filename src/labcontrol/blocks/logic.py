@@ -14,8 +14,9 @@ from typing import Any
 
 import numpy as np
 
-from labcontrol.core.block import Block, Signals
+from labcontrol.core.block import Block, Signals, Units
 from labcontrol.core.signals import Shape, SignalError, SignalKind, describe_shape
+from labcontrol.core.signalunits import agree, same
 from labcontrol.core.spec import BlockSpec, ParameterError, ParamKind, ParamSpec, PortSpec
 
 _CATEGORY = "邏輯與路由"
@@ -84,6 +85,10 @@ class Compare(Block):
 
     def prepare(self) -> None:
         self._compare = _COMPARISONS[self.params["operator"]][1]
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        agree(*u.values())  # 只檢查；輸出是布林
+        return {}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._compare(u[0], u[1]),)
@@ -169,6 +174,9 @@ class Switch(Block):
     def define_outputs(self) -> tuple[PortSpec, ...]:
         return (_port("y", "輸出", self._kind),)
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": agree(u["u1"], u["u2"])}
+
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (np.where(*u)[()],)
 
@@ -205,6 +213,9 @@ class Merge(Block):
                     port=port.name,
                 )
         return ((sum(shape[0] if shape else 1 for shape in input_shapes),),)
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": same(u.values())}  # 一個向量只有一個單位；各元素不同時不指定
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (np.hstack(u),)
@@ -253,6 +264,9 @@ class Split(Block):
             PortSpec(f"y{i}", f"輸出 {i}", self._kind, shape=() if n == 1 else (n,))
             for i, n in enumerate(self._sizes, 1)
         )
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {port.name: u["u"] for port in self.output_ports}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return tuple([u[0][part] for part in self._parts])

@@ -8,8 +8,9 @@ from __future__ import annotations
 import numpy as np
 
 from labcontrol.blocks.linear import StateSpaceBlock, TransferFunctionBlock, state_space_params
-from labcontrol.core.block import Block, BlockState, InitContext, Signals
+from labcontrol.core.block import Block, BlockState, InitContext, Signals, Units
 from labcontrol.core.signals import Shape, SignalError, SignalKind, describe_shape
+from labcontrol.core.signalunits import agree
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -105,6 +106,9 @@ class UnitDelay(Sampled):
             )
         return (initial or shape,)
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": agree(u["u"], p["initial_value"])}
+
     def initialize(self, context: InitContext) -> BlockState:
         (self._shape,) = self.output_shapes(context.input_shapes)
         return BlockState(discrete=self._flatten(self.params["initial_value"]))
@@ -140,6 +144,9 @@ class ZeroOrderHold(Sampled):
 
     def define_outputs(self) -> tuple[PortSpec, ...]:
         return (PortSpec("y", "輸出", SignalKind(self.params["kind"]), shape=None),)
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": u["u"]}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (u[0],)

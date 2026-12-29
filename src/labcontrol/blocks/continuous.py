@@ -8,8 +8,9 @@ from __future__ import annotations
 import numpy as np
 
 from labcontrol.blocks.linear import StateSpaceBlock, TransferFunctionBlock, state_space_params
-from labcontrol.core.block import Block, BlockState, InitContext, Signals
+from labcontrol.core.block import Block, BlockState, InitContext, Signals, Units
 from labcontrol.core.signals import Shape, SignalError, describe_shape
+from labcontrol.core.signalunits import SECOND, agree, multiply, named
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -84,6 +85,13 @@ class Integrator(Block):
                 port="u",
             )
         return (initial or shape,)
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        limit = self.params["limit"]
+        used = [p[name] for name in ("lower", "upper") if limit in (name, "both")]
+        # 變化量看不出是溫度或溫差，由初始值與上下限決定。
+        change = named(multiply((u["u"], 1), (SECOND, 1)), "輸入對時間的積分", u["u"])
+        return {"y": agree(p["initial_value"], *used, change)}
 
     def initialize(self, context: InitContext) -> BlockState:
         initial = self.params["initial_value"]

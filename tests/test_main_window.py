@@ -145,10 +145,7 @@ def test_examples_run_to_the_same_result_as_without_gui(window, qtbot, path):
 
     assert window.open_file(path)
     assert path.name in window.windowTitle()
-    # 脈寬與三角函數的角度有單位，但訊號源與積分不能指定單位，因此只有這些範例有提示。
-    hints = {"sg90_position": "1 個提示", "sg90_steps": "1 個提示", "inverted_pendulum": "2 個提示"}
-    expected = hints.get(path.stem, "沒有發現問題")
-    assert expected in window.messages.text
+    assert "沒有發現問題" in window.messages.text
     assert enabled(window) == {"open", "run", "step"}
     unlimited(window)
     window.run_action.trigger()

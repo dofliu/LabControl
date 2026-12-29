@@ -30,7 +30,8 @@ from labcontrol.core.hierarchy import (
 )
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.shapes import infer_shapes
-from labcontrol.core.signals import Shape, SignalError, describe_shape
+from labcontrol.core.signals import Shape, SignalError, SignalKind, describe_shape
+from labcontrol.core.signalunits import SignalUnit, clash, infer_units
 from labcontrol.core.spec import BlockSpec, PortSpec, check_si_units
 from labcontrol.core.units import Quantity, Temperature, UnitError, conversion
 
@@ -158,11 +159,13 @@ class Problem:
 class CheckResult:
     """``shapes`` 是推導出的各埠維度；只有 ``ok`` 時才保證完整。
 
-    以展開後的路徑識別，只含真正執行的模組，不含子系統的埠。
+    ``units`` 是指定或推導出的單位，不知道的不列出。
+    兩者都以展開後的路徑識別，只含真正執行的模組，不含子系統的埠。
     """
 
     problems: tuple[Problem, ...]
     shapes: Mapping[PortRef, Shape]
+    units: Mapping[PortRef, SignalUnit]
 
     @property
     def errors(self) -> tuple[Problem, ...]:
@@ -666,6 +669,14 @@ class Model:
         blocks = {path: node.block for path, node in tree.leaves.items()}
         inferred = infer_shapes(blocks, tree.links, report)
         shapes = {PortRef(*ref): shape for ref, shape in inferred.items()}
+        # 推導得到的不符只是警告：先前可以執行的模型檔仍然可以執行。
+        found = infer_units(
+            blocks,
+            {path: node.params for path, node in tree.leaves.items()},
+            tree.links,
+            lambda path, error: report(path, error, Severity.WARNING),
+        )
+        units = {PortRef(*ref): unit for ref, unit in found.items()}
         for path, node in nodes.items():
             if node.problem is not None:
                 report(path, node.problem)
@@ -688,7 +699,7 @@ class Model:
             )
             report(ref.block_id, error)
         _check_missing(nodes, tree.wires, report)
-        _check_links(tree, shapes, report)
+        _check_links(tree, shapes, units, report)
         order = {
             (path, port.name): (i, j)
             for i, (path, node) in enumerate(nodes.items())
@@ -697,7 +708,7 @@ class Model:
         index = {path: i for i, path in enumerate(nodes)}
         # 不屬於任何現有埠的問題排在該模組最前面。
         problems.sort(key=lambda p: order.get((p.block_id, p.error.port), (index[p.block_id], -1)))
-        return CheckResult(tuple(problems), MappingProxyType(shapes))
+        return CheckResult(tuple(problems), MappingProxyType(shapes), MappingProxyType(units))
 
     # --- 內部 ---
 
@@ -812,7 +823,10 @@ def _check_missing(
 
 
 def _check_links(
-    tree: Expanded, shapes: Mapping[PortRef, Shape], report: Callable[..., None]
+    tree: Expanded,
+    shapes: Mapping[PortRef, Shape],
+    units: Mapping[PortRef, SignalUnit],
+    report: Callable[..., None],
 ) -> None:
     """先檢查每一層畫出的連線，再檢查經過子系統的埠之後，兩端真正的模組是否相符。"""
     nodes = tree.nodes
@@ -840,7 +854,7 @@ def _check_links(
         elif target.block_id not in tree.leaves:
             continue
         elif source.block_id in tree.leaves:
-            _hint_unit(nodes, source, output, target, input_, report)
+            _check_unit(nodes, source, output, target, input_, units, report)
         elif (origin := tree.links.get(target)) is not None:
             output = _ports(nodes[origin.block_id], output=True).get(origin.port)
             if output is None or input_.kind not in (None, output.kind):
@@ -849,24 +863,44 @@ def _check_links(
             if mismatch is not None:
                 report(target.block_id, mismatch)
             else:
-                _hint_unit(nodes, origin, output, target, input_, report)
+                _check_unit(nodes, origin, output, target, input_, units, report)
 
 
-def _hint_unit(
+def _check_unit(
     nodes: Mapping[str, Node],
     source: PortRef,
     output: PortSpec,
     target: PortRef,
     input_: PortSpec,
+    units: Mapping[PortRef, SignalUnit],
     report: Callable[..., None],
 ) -> None:
-    if input_.kind is None or (output.unit is None) == (input_.unit is None):
+    """兩端不是都由規格指定單位時，以推導得到的單位檢查；不能檢查時提示。"""
+    if input_.kind is not SignalKind.NUMBER or (output.unit and input_.unit):
+        return  # 兩端都指定時已由 _mismatch 檢查
+    node, where = nodes[target.block_id], _describe(nodes, source)
+    known = units.get(source)
+    if input_.unit is not None and known is not None:
+        wanted = SignalUnit(input_.unit, input_.temperature)
+        if clash(known, wanted):
+            error = SignalError(
+                f"{where}的單位推導為{known}，但這裡需要{wanted}",
+                fix="由來源往前檢查參數的單位；單位都正確時，檢查接線",
+                block=node.name,
+                port=target.port,
+            )
+            report(target.block_id, error, Severity.WARNING)
         return
-    known, blank = ("來源", "輸入") if input_.unit is None else ("輸入", "來源")
+    if input_.unit is not None:
+        reason = f"輸入的單位是「{input_.unit}」，但來源沒有指定單位，無法檢查是否相符"
+    elif output.unit is not None and type(node.block).infer_units is Block.infer_units:
+        reason = f"來源的單位是「{output.unit}」，但輸入沒有指定單位，無法檢查是否相符"
+    else:
+        return
     hint = SignalError(
-        f"{known}的單位是「{output.unit or input_.unit}」，但{blank}沒有指定單位，無法檢查是否相符",
-        fix=f"自行確認{_describe(nodes, source)}與這個輸入的單位一致",
-        block=nodes[target.block_id].name,
+        reason,
+        fix=f"自行確認{where}與這個輸入的單位一致",
+        block=node.name,
         port=target.port,
     )
     report(target.block_id, hint, Severity.HINT)

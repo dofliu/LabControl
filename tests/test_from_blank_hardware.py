@@ -277,7 +277,7 @@ def assert_driven(rig, rows, case):
 def build(hand, qtbot, case, stop):  # noqa: F811
     hand.build(case.blocks, case.links)
     hand.simulation(solver="rk4", step=STEP, stop_time=stop)
-    # 只有「無法檢查單位是否相符」的提示；增益等模組不能指定訊號的單位，是已知的限制。
+    # 只有「無法檢查單位是否相符」的提示：遲滯、PID 與感測器的增益只填數字，不知道單位。
     hints = re.findall(r"^\[(.+?)\].*：(.*)", hand.window.messages.text, re.MULTILINE)
     assert hints and all(kind == "提示" and "無法檢查" in text for kind, text in hints)
     hand.run()

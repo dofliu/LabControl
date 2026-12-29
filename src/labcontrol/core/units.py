@@ -181,7 +181,7 @@ def combined_unit(*terms: tuple[str, float]) -> str:
     result = ureg.Unit("dimensionless")
     for unit, power in terms:
         parsed = _parse(unit)
-        if _is_temperature(parsed) and _to_base(unit, parsed, Temperature.ABSOLUTE)[1] != 0.0:
+        if _has_offset(unit, parsed):
             parsed = ureg.Unit(f"delta_{parsed}")
         result = result * parsed**power
     if result == ureg.Unit("dimensionless"):
@@ -195,6 +195,93 @@ def combined_unit(*terms: tuple[str, float]) -> str:
     raise UnitError(
         f"計算後的單位「{f'{result:C}'[:_MAX_LENGTH]}」太複雜", fix="先換算成較簡單的單位再計算"
     )
+
+
+def _has_offset(unit: str, parsed: Any) -> bool:
+    """零點不是絕對零度的溫度，例如 °C；溫差沒有零點。"""
+    return (
+        _is_temperature(parsed)
+        and "delta_" not in str(parsed)
+        and _to_base(unit, parsed, Temperature.ABSOLUTE)[1] != 0.0
+    )
+
+
+# 訊號的單位相乘後，優先使用的寫法。力矩與能量的因次相同，機構與馬達較常用力矩。
+_USUAL = (
+    *("m", "kg", "A", "K", "N", "Pa", "W", "V", "ohm", "S", "F", "H", "N*m", "m/s", "m/s**2"),
+    *("m**2", "m**3", "m**3/s", "V/s", "A/s", "N/m", "kg*m**2", "K/s", "K/W", "W/K", "J/K"),
+)
+
+
+@lru_cache(maxsize=1024)
+def _signature(unit: str) -> frozenset[tuple[str, float]]:
+    """因次與次方；次方四捨五入，開根號再相乘後的捨入誤差才不會被當成不同。"""
+    found = ((name, round(power, 6)) for name, power in dimensions(unit).items())
+    return frozenset((name, power) for name, power in found if power)
+
+
+@lru_cache(maxsize=1)
+def _usual() -> dict[frozenset[tuple[str, float]], str]:
+    return {_signature(text): text for text in _USUAL}
+
+
+@lru_cache(maxsize=1024)
+def comparable(a: str, b: str) -> bool:
+    """兩個單位是否為同一種量，規則和 ``conversion`` 相同，但不要求能夠換算。"""
+    if _signature(a) != _signature(b):
+        return False
+    try:
+        _reject_frequency_mixup(a, _parse(a), b, _parse(b))
+    except UnitError:
+        return False
+    return True
+
+
+@lru_cache(maxsize=1024)
+def coherent_unit(unit: str) -> str:
+    """數值換算成 SI 之後的單位，例如 mH 是 H、rpm 是 rad/s；已經是 SI 時保留原本的寫法。"""
+    ureg = _registry()
+    parsed = _parse(unit)
+    if _is_temperature(parsed):
+        return "K"
+    terms, changed = [], False
+    for name, power in ureg.Quantity(1.0, parsed).unit_items():
+        base = ureg.Quantity(1.0, name).to_base_units()
+        text = name
+        if "delta_" in name:
+            text, changed = "K", True
+        elif abs(base.magnitude - 1.0) > 1e-12:
+            text, changed = f"{base.units:C}", True
+            if not _ANGLE.search(text):
+                text = _usual().get(_signature(text), text)
+        terms.append((text, float(power)))
+    if not changed:
+        return unit.strip()
+    text = combined_unit(*terms)
+    return _usual().get(_signature(text), text)
+
+
+@lru_cache(maxsize=4096)
+def coherent_product(terms: tuple[tuple[str, float], ...]) -> str:
+    """SI 單位的次方相乘，整理成常用的寫法，例如 V/H 乘上 s 是 A。
+
+    弧度沒有因次。結果只含時間時保留一次方的弧度（rad/s），其他情形省略，例如 N*m/rad 乘上
+    1/s 再乘上 s 是 N*m。
+    """
+    parsed = _registry().Unit("dimensionless")
+    for unit, power in terms:
+        parsed = parsed * _parse(unit) ** power
+    items = {name: round(float(p), 6) for name, p in _registry().Quantity(1.0, parsed).unit_items()}
+    items = {name: power for name, power in items.items() if power}
+    if list(items.values()) == [1.0]:
+        return combined_unit((next(iter(items)), 1))
+    radians = items.pop("radian", 0.0)
+    rest = combined_unit(*items.items())
+    kinds = _signature(rest)
+    if {name for name, _ in kinds} <= {"[time]"}:
+        time = sum(power for _, power in kinds)
+        return combined_unit(("s", time), ("rad", 1.0 if radians == 1.0 else 0.0))
+    return _usual().get(kinds, rest)
 
 
 def dimensions(unit: str) -> dict[str, float]:

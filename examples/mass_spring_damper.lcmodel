@@ -18,7 +18,7 @@
       "name": "步階力",
       "position": [0, 0],
       "params": {
-        "final_value": 10,
+        "final_value": {"value": 10, "unit": "N"},
         "step_time": 0.5
       }
     },
@@ -29,7 +29,7 @@
       "name": "正弦力",
       "position": [0, 100],
       "params": {
-        "amplitude": 0,
+        "amplitude": {"value": 0, "unit": "N"},
         "frequency": 1
       }
     },
@@ -99,7 +99,9 @@
       "type_version": 1,
       "name": "速度",
       "position": [720, 110],
-      "params": {}
+      "params": {
+        "initial_value": {"value": 0, "unit": "m/s"}
+      }
     },
     {
       "id": "b10",
@@ -107,7 +109,9 @@
       "type_version": 1,
       "name": "位移",
       "position": [900, 160],
-      "params": {}
+      "params": {
+        "initial_value": {"value": 0, "unit": "m"}
+      }
     },
     {
       "id": "b11",

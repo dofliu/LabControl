@@ -16,9 +16,10 @@ from labcontrol.blocks.linear import (
     read_vector,
     state_space_params,
 )
-from labcontrol.core.block import Block, BlockState, InitContext, Signals
+from labcontrol.core.block import Block, BlockState, InitContext, Signals, Units
 from labcontrol.core.model import Model
 from labcontrol.core.signals import Shape, SignalKind
+from labcontrol.core.signalunits import SECOND, Known, agree, difference, multiply, named
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -64,6 +65,10 @@ class _Timed(Block):
         if self.params["timing"] == "discrete":
             return SampleTime.discrete(exact_seconds(self.params["period"]))
         return SampleTime.continuous()
+
+    def _limit_units(self, p: Units) -> list[Known]:
+        """使用中的上下限；沒有使用的不列入。"""
+        return [p[x] for x in ("lower", "upper") if self.params["limit"] in (x, "both")]
 
 
 class PID(_Timed):
@@ -170,6 +175,15 @@ class PID(_Timed):
 
     def fixed_states(self, size: int) -> np.ndarray:
         return np.arange(size) < 3  # phase、bias、frozen
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        error = difference(agree(u["setpoint"], u["measurement"]))
+        terms = (
+            named(multiply((p[gain], 1), (error, 1), (SECOND, power)), f"{label}項", error)
+            for gain, label, power in (("kp", "比例", 0), ("ki", "積分", 1), ("kd", "微分", -1))
+        )
+        y = agree(*terms, p["initial_integral"], *self._limit_units(p), u["manual"])
+        return {"y": y}
 
     # --- 計算 ---
 
@@ -436,6 +450,18 @@ class StateFeedback(_Timed):
         if self._discrete:
             return BlockState(discrete=self._initial)
         return BlockState(self._initial, np.zeros(self._commands))
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        """x 含有單位不同的狀態時不知道單位，只檢查其餘各項。"""
+        state = named(multiply((p["gain"], 1), (u["x"], 1)), "狀態乘上增益", u["x"])
+        if self._integral:
+            error = difference(agree(u["r"], u["y"]))
+            change = named(multiply((error, 1), (SECOND, 1)), "誤差的積分", error)
+            integral = agree(p["initial_integral"], change)
+            follow = named(multiply((p["integral_gain"], 1), (integral, 1)), "積分項", error)
+        else:
+            follow = named(multiply((p["reference_gain"], 1), (u["r"], 1)), "命令項", u["r"])
+        return {"u": agree(state, follow, *self._limit_units(p))}
 
     # --- 計算 ---
 

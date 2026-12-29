@@ -11,7 +11,16 @@ from typing import Any
 
 import numpy as np
 
-from labcontrol.core.block import Block, Signals
+from labcontrol.core.block import Block, Signals, Units
+from labcontrol.core.signalunits import (
+    SECOND,
+    Known,
+    agree,
+    difference,
+    multiply,
+    named,
+    total,
+)
 from labcontrol.core.spec import (
     BlockSpec,
     ParamKind,
@@ -54,6 +63,9 @@ class Constant(Block):
         # 維度寫在埠上，執行中改變維度的調整才會被拒絕。
         return (PortSpec("y", "輸出", shape=self.params["value"].shape),)
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": p["value"]}
+
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self.params["value"][()],)
 
@@ -74,6 +86,9 @@ class Step(Block):
         self._at = float(exact_seconds(self.params["step_time"]))
         self._before = np.float64(self.params["initial_value"])
         self._after = np.float64(self.params["final_value"])
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": agree(p["initial_value"], p["final_value"])}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._after if t >= self._at else self._before,)
@@ -97,12 +112,21 @@ class Ramp(Block):
     def prepare(self) -> None:
         self._start = float(exact_seconds(self.params["start_time"]))
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        change = named(multiply((p["slope"], 1), (SECOND, 1)), "斜率乘上時間")
+        return {"y": agree(p["initial_value"], change)}
+
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         elapsed = max(0.0, t - self._start)
         return (np.float64(self.params["initial_value"] + self.params["slope"] * elapsed),)
 
     def next_jump(self, t: float) -> float:
         return self._start if t < self._start else math.inf  # 斜率在此改變
+
+
+def _around_bias(p: Units) -> Known:
+    """在偏移的上下變化；偏移是溫度時，振幅是溫差。"""
+    return total((1, p["bias"]), (1, difference(p["amplitude"])))
 
 
 class Sine(Block):
@@ -117,6 +141,9 @@ class Sine(Block):
         _param("phase", "相位", 0.0, "rad"),
         _param("bias", "偏移", 0.0),
     )
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": _around_bias(p)}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         p = self.params
@@ -192,6 +219,9 @@ class Square(_Periodic):
             np.float64(p["bias"] - p["amplitude"]),
         )
 
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": _around_bias(p)}
+
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._levels[self._segment(t) % 2],)
 
@@ -221,6 +251,9 @@ class Pulse(_Periodic):
     def _segment(self, t: float) -> int:
         segment = max(-1, self._edges.segment(t))  # -1 是第一個脈衝之前的低位
         return segment if self._last is None else min(segment, self._last)
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": agree(p["low"], p["high"])}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._levels[self._segment(t) % 2],)

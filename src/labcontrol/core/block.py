@@ -12,6 +12,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 from labcontrol.core.signals import Shape, SignalError, describe_shape
+from labcontrol.core.signalunits import SignalUnit
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -22,6 +23,7 @@ from labcontrol.core.spec import (
 )
 
 Signals = Sequence[Any]
+Units = Mapping[str, SignalUnit | None]  # 埠或參數的名稱 → 單位；None 表示不知道
 
 
 def _empty() -> np.ndarray:
@@ -166,6 +168,15 @@ class Block:
                 )
             follow = shape
         return tuple(follow if p.shape is None else p.shape for p in self.output_ports)
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        """由輸入 ``u`` 與參數 ``p`` 的單位推導輸出的單位，規則見 ``core/signalunits.py``。
+
+        沒有列出的輸出與 None 都表示不知道；規格已指定單位的輸出不必列出。應該相同的單位以
+        ``agree`` 或 ``total`` 合併，不符時會丟出錯誤，檢查模型時列為警告。
+        推導時會反覆呼叫：輸入由不知道變成知道時，已經回傳的單位不可再改變。
+        """
+        return {}
 
     # --- 開啟舊檔 ---
 
