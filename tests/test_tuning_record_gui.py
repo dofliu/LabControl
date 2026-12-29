@@ -273,6 +273,14 @@ def test_model_is_drawn_over_the_record():
     assert chart(outcome, "受控體的輸入").y_label == "功率 (%)"
 
 
+def test_model_is_drawn_only_where_the_record_was_used():
+    record = RecordSettings((), Pick(TWICE), 60.0, 500.0)
+    outcome = analyse_record(BOTH, record, TuningSettings(PI))
+    x = trace(outcome, "紀錄與模型", "模型").x
+    assert (x[0], x[-1]) == (60, 500)
+    assert trace(outcome, "紀錄與模型", "y").x[-1] == 1399
+
+
 def test_model_curve_formula():
     model = StepModel(2, 3, 0.5, initial=10, begin=1, change=-4)
     t = np.array([0, 1.5, 4.5])
