@@ -295,6 +295,7 @@ def test_feedback_and_its_integral_are_found_in_the_workspace(qtbot, opened):
     alone = value(outcome, "相位裕度（直接使用狀態）")
     assert alone == pytest.approx(control.margins.phase_margin, rel=1e-5)
     assert named_rows(outcome, "干擾的影響（輸出 1）")[0][0] == "0"
+    assert named_rows(outcome, "干擾的影響（輸出 2）")[0][0] == "0"  # 不顯示捨入誤差
     pick(qtbot, dialog, dialog.tracked, "輸出 2")
     assert (
         "不能和狀態回授組合" in dialog.message.text() and "頻率 0 有零點" in dialog.message.text()
@@ -447,12 +448,21 @@ def test_several_inputs_have_no_single_margin():
     charts = [t for t in titles(outcome) if t.startswith("干擾")]
     assert len(charts) == 4 and "干擾的響應（輸出 2，輸入 1）" in charts
     whole = output_feedback(control, kalman(TWO.system, 1, 1, noise_input=TWO.system.b))
-    line = trace(outcome, "干擾的響應（輸出 2，輸入 1）", "使用估計的狀態")
     a, b, c = (getattr(whole.disturbance, name) for name in "abc")
-    for k in range(5, len(line.x), 40):  # 固定的輸入：x = A⁻¹ (e^At - I) B
-        x = np.linalg.solve(a, (scipy.linalg.expm(a * line.x[k]) - np.eye(len(a))) @ b[:, 0])
-        assert line.y[k] == pytest.approx(c[1] @ x, abs=1e-9)
+    for j in range(2):
+        line = trace(outcome, f"干擾的響應（輸出 2，輸入 {j + 1}）", "使用估計的狀態")
+        for k in range(5, len(line.x), 40):  # 固定的輸入：x = A⁻¹ (e^At - I) B
+            x = np.linalg.solve(a, (scipy.linalg.expm(a * line.x[k]) - np.eye(len(a))) @ b[:, j])
+            assert line.y[k] == pytest.approx(c[1] @ x, abs=1e-9)
     assert named_rows(outcome, "干擾的影響（輸出 2，輸入 1）")[0][0] == "0"
+
+
+def test_small_effect_of_the_disturbance_is_not_hidden():
+    """1e-10 / (s + 1)，增益是 0：影響很小，但不是捨入誤差。"""
+    item = NamedSystem("小", state_space(-1, 1e-10, 1))
+    outcome = analyse(item, EstimationSettings(POLES, (-2,), feedback=Variable("k", 0.0)))
+    assert value(outcome, "干擾的影響") == pytest.approx(1e-10)
+    assert not any("只是起點" in n for n in outcome.notes)  # 沒有使用雜訊
 
 
 def test_many_states_are_shortened():
@@ -489,6 +499,7 @@ def test_known_gain_gives_the_same_feedback():
     ("gain", "options", "message"),
     [
         ([1, 2, 3], {}, "狀態的增益的大小是 1×3，應為 1×2"),
+        ([[2], [3]], {}, "狀態的增益的大小是 2×1，應為 1×2"),
         ([-1, -2], {}, "不能使系統穩定"),
         ([2, 3], {"integral_gain": [1, 2]}, "積分的增益的大小是 1×2，應為 1×1"),
         ([2, 3], {"integral_gain": -1}, "不能使系統穩定"),
