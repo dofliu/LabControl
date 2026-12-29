@@ -74,7 +74,7 @@ labcontrol devices  # 列出序列埠，不會連線
 labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用的子系統）
 ```
 
-第一次使用時，先照使用說明[建立第一個模型](docs/USER_GUIDE.md#建立第一個模型)。七個可直接執行的範例中，質量－彈簧－阻尼與直流馬達速度控制附有操作面板，開啟後就能拖動滑桿並看到曲線改變。另有兩組 CSV，用來練習[振動分析與感測器校正](examples/README.md#匯入資料並分析)。說明見 [examples/](examples/README.md)。
+第一次使用時，先照使用說明[建立第一個模型](docs/USER_GUIDE.md#建立第一個模型)。七個可直接執行的範例中，質量－彈簧－阻尼與直流馬達速度控制附有操作面板，開啟後就能拖動滑桿並看到曲線改變。馬達的範例也附有[由模型設計控制器](examples/README.md#由模型設計控制器)的步驟。另有兩組 CSV，用來練習[振動分析與感測器校正](examples/README.md#匯入資料並分析)。說明見 [examples/](examples/README.md)。
 
 ## 文件
 
