@@ -162,6 +162,7 @@ def test_fields_follow_the_model_and_the_check(qtbot, opened):
     assert "識別使用到" in dialog.message.text() and not dialog.add_button.isEnabled()
     pick(qtbot, dialog, dialog.check, "另一份紀錄")
     assert visible() == {"feedthrough", "other_output", "other_input"}
+    assert not dialog.more_checks.isVisible()  # 沒有其他的輸入與輸出
     assert "還沒有選擇檢查的輸出" in dialog.message.text()
     pick(qtbot, dialog, dialog.check, "不檢查")
     assert visible() == {"feedthrough"} and dialog.add_button.isEnabled()
@@ -651,6 +652,9 @@ def test_checks_chosen_by_hand_are_kept(qtbot, opened):
     assert dialog.other_output.currentText() == "水位甲三"
     dialog._check_boxes[0].setCurrentIndex(dialog._check_boxes[0].findText("還沒有選擇"))
     assert "還沒有選擇檢查的輸出" in dialog.message.text()
+    # 取消選擇後不再使用先前的選擇，重新列出時自動對應
+    tick(qtbot, dialog, dialog.more_inputs, "泵乙")
+    assert dialog._check_boxes[0].currentText() == "水位乙二"
 
 
 def test_elements_of_one_variable_are_separate_signals(qtbot, opened):
@@ -794,3 +798,30 @@ def test_program_of_several_signals_gives_the_same_result(capsys):
                 bits(got.values, item.values)
                 bits(got.time, item.time)
     assert "檢查的殘差" in capsys.readouterr().out
+
+
+def test_rows_belong_to_their_own_output():
+    # 單位、偏移與雜訊都不同，取錯輸出時數值會明顯不同
+    first, second = (
+        [Variable(v.name, 9.81 * v.values + 30, "kPa", v.time) for v in record[1:2]]
+        for record in (TANKS, TANKS_2)
+    )
+    given = {**BOTH, "more_outputs": (Pick(first[0]),)}
+    again = {**AGAIN, "more_checks": (Pick(second[0]), AGAIN["more_checks"][1])}
+    outcome = analyse(TANKS[0], IdentifySettings(**given, **again))
+    outputs = [TANKS[0], first[0]]
+    model = identify_state_space(outputs, TANKS[2:], 2)
+    check = validate(model, [TANKS_2[0], second[0]], TANKS_2[2:])
+    lower = identify_state_space(outputs, TANKS[2:], 1)
+    lower_check = validate(lower, [TANKS_2[0], second[0]], TANKS_2[2:])
+    for i, name in enumerate(("水位甲", "水位乙")):
+        (offset,) = named_rows(outcome, f"輸出的偏移：{name}")
+        assert float(offset[0]) == pytest.approx((0, 30)[i], abs=0.05)
+        assert offset[2] == ("m", "kPa")[i]
+        (used,) = named_rows(outcome, f"識別的殘差：{name}")
+        assert used[0] == f"{model.residual_std[i]:.6g}" and f"{model.fit[i]:.6g}%" in used[3]
+        (checked,) = named_rows(outcome, f"檢查的殘差：{name}")
+        assert checked[0] == f"{check.residual_std[i]:.6g}" and f"{check.fit[i]:.6g}%" in checked[3]
+        (trial,) = named_rows(outcome, f"1 階：{name}")
+        assert trial[0] == f"{lower.residual_std[i]:.6g}"
+        assert f"檢查的殘差 {lower_check.residual_std[i]:.6g}" in trial[3]
