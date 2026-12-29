@@ -43,6 +43,7 @@ from labcontrol.blocks.control import feedback_params
 TITLES = ("項目", "數值", "單位", "說明")
 # 加入工作區時接在系統名稱後面的文字
 STATE_GAIN, _REFERENCE, INTEGRAL_GAIN = "狀態的增益", "命令的倍率", "積分的增益"
+NO_INTEGRAL = "沒有積分控制"  # 記在增益的說明；重新設計後，工作區可能還有先前的積分增益
 _STATES, _STEP = "狀態輸出", "步階響應"
 _CLOSED_POLES = "閉迴路的極點"
 _TIME = "時間 (s)"
@@ -238,11 +239,12 @@ def _results(
     item: NamedSystem, found: StateFeedback, curves: _Curves
 ) -> tuple[Variable | NamedSystem, ...]:
     name = item.name
+    alone = "" if found.integral_gain is not None else f"，{NO_INTEGRAL}"
     results: list[Variable | NamedSystem] = [
         Variable(
             f"{name}_{STATE_GAIN}",
             found.gain,
-            note=f"「{name}」的狀態回授，每個輸入一列、每個狀態一行",
+            note=f"「{name}」的狀態回授，每個輸入一列、每個狀態一行{alone}",
         )
     ]
     follow = _follow(found)

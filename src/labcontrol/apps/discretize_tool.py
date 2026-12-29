@@ -19,7 +19,15 @@ from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.systems import LinearSystem, LinearSystemError, Mode
 from labcontrol.apps.frequency_tool import base_name
 from labcontrol.apps.system_tool import pair_text
-from labcontrol.apps.workbench import Chart, Outcome, Script, SettingsError, Trace, number
+from labcontrol.apps.workbench import (
+    Chart,
+    Outcome,
+    Script,
+    SettingsError,
+    Trace,
+    in_range,
+    number,
+)
 
 TITLES = ("項目", "原本", "離散化後", "說明")
 _DISCRETE = "離散"  # 加入工作區時接在系統名稱後面的文字
@@ -65,7 +73,7 @@ def read_number(name: str, text: str, unit: str, example: str) -> float | None:
         raise SettingsError(f"{name}「{text.strip()}」不是有限的數字", fix=fix)
     if value <= 0:
         raise SettingsError(f"{name} {value:g} 沒有大於 0", fix=fix)
-    return value
+    return in_range(name, value)
 
 
 # --- 計算 ---

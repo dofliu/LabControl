@@ -24,6 +24,7 @@ from labcontrol.analysis.timeresponse import TimeResponse, impulse_response, ste
 from labcontrol.analysis.workspace import Variable
 from labcontrol.apps.state_feedback_tool import (
     INTEGRAL_GAIN,
+    NO_INTEGRAL,
     STATE_GAIN,
     disturbance_rows,
     gain_rows,
@@ -136,7 +137,7 @@ def usual_feedback(name: str, choices: Sequence[Variable]) -> Variable | None:
 
 def usual_integral(feedback: Variable | None, choices: Sequence[Variable]) -> Variable | None:
     """和狀態的增益一起加入的積分增益，兩者的名稱對應。"""
-    if feedback is None or STATE_GAIN not in feedback.name:
+    if feedback is None or STATE_GAIN not in feedback.name or NO_INTEGRAL in feedback.note:
         return None
     name = feedback.name.replace(STATE_GAIN, INTEGRAL_GAIN)
     return next((v for v in choices if v.name == name), None)

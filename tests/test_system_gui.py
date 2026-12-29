@@ -16,6 +16,7 @@ from test_table_gui import during
 from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.systems import (
     Form,
+    LinearSystem,
     state_space,
     transfer_function,
     zero_pole_gain,
@@ -371,3 +372,21 @@ def test_emergency_stop_stays_visible_in_a_narrow_window(qtbot, errors):  # noqa
     click(qtbot, button)
     assert pressed == [1]
     window.shut_down()
+
+
+def test_gain_with_several_inputs_can_be_renamed(opened, qtbot):
+    """沒有狀態的系統以 D 表示，A、B、C 空白。"""
+    d = np.array([[1.0, 2.0], [3.0, -4.0]])
+    empty = np.zeros((0, 0)), np.zeros((0, 2)), np.zeros((2, 0))
+    old = NamedSystem("K", LinearSystem(*empty, d, 0.1))
+    dialog = opened(old=old)
+    assert dialog.add_button.isEnabled()
+    fill_chinese(qtbot, dialog, dialog.name, "混合")
+    (found,) = dialog._outcome.variables
+    assert found.name == "混合" and found.system is old.system
+    write(qtbot, dialog, "d", "1 2; 3 5".replace("; ", "\n"))
+    (found,) = dialog._outcome.variables
+    assert found.system.d.tolist() == [[1, 2], [3, 5]] and found.system.order == 0
+    names = {}
+    exec(dialog.code.toPlainText(), names)
+    same_system(names["混合"], found.system)

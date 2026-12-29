@@ -432,3 +432,23 @@ def test_program_gives_the_same_result(item, settings, capsys):
     assert np.array_equal(step.values, known[step.name].values)
     assert np.array_equal(step.time, known[step.name].time)
     assert str(outcome.block[1]) in capsys.readouterr().out
+
+
+def test_period_with_rounding_is_tidied_in_the_block():
+    plant = NamedSystem("P", transfer_function([1], [1, -0.9], 0.0100000000239))
+    ((_, params),) = [analyse(plant, TuningSettings(ControllerKind.PI)).block]
+    assert params["period"] == 0.01
+
+
+@pytest.mark.parametrize("name", ["frequency", "delay", "period"])
+@pytest.mark.parametrize("text", ["1e308", "inf", "nan", "1e-308"])
+def test_values_without_a_physical_meaning_are_explained(qtbot, opened, name, text):
+    dialog = opened(HEATER)
+    pick(qtbot, dialog, dialog.goal, Goal.CROSSOVER.value)
+    fill(qtbot, dialog, dialog.frequency, "1")
+    fill(qtbot, dialog, getattr(dialog, name), text)
+    shown = dialog.message.text()
+    assert "範圍" in shown or "不是有限的數字" in shown
+    assert not dialog.add_button.isEnabled() and not dialog.busy
+    fill(qtbot, dialog, getattr(dialog, name), "0.1")
+    assert "未預期" not in dialog.message.text() and dialog._outcome is not None

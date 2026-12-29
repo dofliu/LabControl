@@ -85,7 +85,7 @@ def interpolate(
     if x.time is not None and y.time is not None and not np.array_equal(x.time, y.time):
         raise InterpolationError(
             f"「{x.name}」和「{y.name}」的時刻不同",
-            fix="先以「時間整理」（resample）換到相同的時刻",
+            fix="先以「時間整理」換到相同的時刻",
         )
     at = at.matched(x)
     for variable in (x, at):
@@ -324,7 +324,7 @@ def missing_fix(variable: Variable) -> str:
     """不接受缺值時的修正方式；沒有時間的資料不能由前後的資料推測。"""
     if variable.time is None:
         return "在檔案中刪除有缺值的行，再重新匯入；各變數要刪除相同的筆"
-    return "缺值先以「時間整理」（resample）換成固定的間隔，由前後的資料內插"
+    return "缺值先以「時間整理」換成固定的間隔，由前後的資料內插"
 
 
 def _check_position(variable: Variable) -> None:

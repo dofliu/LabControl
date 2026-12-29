@@ -21,7 +21,7 @@ from labcontrol.apps.time_response_tool import (
     system_program,
 )
 from labcontrol.apps.workbench import Outcome, SettingsError, element_label, elements
-from labcontrol.gui.analysis_dialog import AnalysisDialog, number, options
+from labcontrol.gui.analysis_dialog import AnalysisDialog, number, options, seconds
 from labcontrol.gui.command_box import CommandBox
 
 
@@ -112,7 +112,7 @@ class TimeResponseDialog(AnalysisDialog):
         # 沒有顯示的欄位即使填錯，也不影響目前的結果。
         if isinstance(source, NamedSystem):
             role, response = self.role.currentData(), self.response.currentData()
-            length = number("畫到幾秒", self.length.text(), "秒")
+            length = seconds("畫到幾秒", self.length.text())
             if response is Response.IMPULSE:
                 return SystemSettings(role, response, place, length)
             return SystemSettings(role, response, place, length, self._band(), self._rise())

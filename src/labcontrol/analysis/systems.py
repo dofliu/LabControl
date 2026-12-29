@@ -774,6 +774,8 @@ def _checkpoints(zeros: np.ndarray, poles: np.ndarray, period: float | None) -> 
     )
     if period is not None:
         w = w[w <= np.pi]
+        if not len(w):  # 極點全部非常接近 0，只剩下延遲
+            w = np.geomspace(np.pi / 1000, np.pi, 201)
     points = 1j * w if period is None else np.exp(1j * w)
     if len(roots):
         distance = np.abs(points[:, None] - roots).min(axis=1)

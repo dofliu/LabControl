@@ -138,6 +138,12 @@ def parse_text(name: str, text: str, shape: tuple[int, ...]) -> Any:
     count = math.prod(shape)
     if values.dtype.kind == "c" or not np.isfinite(values).all():
         raise SettingsError(f"「{name}」的數值不是有限的實數", fix="填入數字，例如 0.5")
+    if values.ndim == 2 == len(shape) and values.shape != shape:
+        raise SettingsError(
+            f"「{name}」填了 {values.shape[0]} 列、{values.shape[1]} 行，"
+            f"應為 {shape[0]} 列、{shape[1]} 行",
+            fix="以分號分隔各列，或只填一個套用到全部",
+        )
     if values.ndim and values.size != count:
         raise SettingsError(
             f"「{name}」填了 {values.size} 個數字，應為 {count} 個",

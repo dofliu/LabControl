@@ -38,6 +38,8 @@ from labcontrol.apps.estimation_tool import (
     usual_feedback,
     usual_integral,
 )
+from labcontrol.apps.state_feedback_tool import Command, FeedbackSettings
+from labcontrol.apps.state_feedback_tool import analyse as design_feedback
 from labcontrol.blocks.control import add_estimator
 from labcontrol.blocks.library import load_library
 from labcontrol.core.model import Model
@@ -563,3 +565,17 @@ def test_program_gives_the_same_result(item, settings, capsys):
     kept = {v.name for v in outcome.variables}
     assert not {n for n in known if n.startswith(f"{item.name}_") and not n.endswith("_")} - kept
     assert "估計誤差的極點" in capsys.readouterr().out
+
+
+def test_old_integral_gain_is_not_mixed_with_a_new_design():
+    """重新設計成沒有積分後，工作區中先前的積分增益不再自動選擇。"""
+    first = design_feedback(
+        DIGITAL, FeedbackSettings(command=Command.INTEGRAL, tracked=(0,), integral_weight=50)
+    ).variables
+    second = design_feedback(
+        DIGITAL, FeedbackSettings(command=Command.GAIN, tracked=(0,))
+    ).variables
+    old = next(v for v in first if v.name.endswith("積分的增益"))
+    with_integral, without = first[0], second[0]
+    assert usual_integral(with_integral, [old]) is old
+    assert without.name == with_integral.name and usual_integral(without, [old]) is None

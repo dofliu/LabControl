@@ -196,7 +196,7 @@ def fit_step_model(
     if after < 10:
         raise TimeResponseError(
             f"「{output.name}」在輸入改變之後只有 {after} 筆資料，不足以估計模型",
-            fix="縮短取樣間隔、延長紀錄，或檢查步階的時刻（at）與結束的時間（stop）",
+            fix="縮短取樣間隔、延長紀錄，或檢查步階與結束的時刻",
         )
 
     def solved(p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

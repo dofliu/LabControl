@@ -702,7 +702,7 @@ class _Linearizer:
         if closed and (blocked := [i for i in self.inputs if i in work.fixed]):
             raise LinearizationError(
                 f"訊號「{work.plan.signals[blocked[0]].label}」在工作點已指定數值，迴路是斷開的",
-                fix="改成取代原本的訊號（不使用 closed），或以沒有指定這個訊號的工作點線性化",
+                fix="改成取代原本的訊號，或以沒有指定這個訊號的工作點線性化",
             )
         self.notes: list[str] = []
 
@@ -1003,7 +1003,7 @@ class _Search:
             if i in work.fixed:
                 raise LinearizationError(
                     f"訊號「{work.plan.signals[i].label}」指定了兩次",
-                    fix="固定的數值（inputs）與由程式決定（free）只能選擇一種",
+                    fix="「固定為」與「由程式決定」只能選擇一種",
                 )
             work.fixed[i] = self._filled(i, value)
         self.free = [work.find(key) for key in free]
@@ -1014,7 +1014,7 @@ class _Search:
         if wrong := [i for i, v in self.targets.items() if v is not None and i in work.fixed]:
             raise LinearizationError(
                 f"訊號「{work.plan.signals[wrong[0]].label}」同時是取代的訊號與希望達到的訊號",
-                fix="要固定它時，只指定固定的數值（inputs）",
+                fix="「希望達到」的訊號不能同時固定或由程式決定；要固定它時，只使用「固定為」",
             )
         if self.targets:
             chosen = _upstream(work, self.targets, set(work.fixed))
@@ -1028,7 +1028,7 @@ class _Search:
         if timed := [e for e in self.entries if e.timed]:
             raise LinearizationError(
                 "模組自行決定更新的時刻，無法直接計算平衡點",
-                fix="改用模擬到穩定之後的時刻（operating_point）",
+                fix="改以模擬到穩定之後的時刻當成工作點",
                 block=timed[0].block.name,
             )
         self._start(states)
@@ -1037,8 +1037,8 @@ class _Search:
         if count > MAX_UNKNOWNS:
             raise LinearizationError(
                 f"有 {count} 個狀態，超過上限 {MAX_UNKNOWNS} 個",
-                fix="以希望達到的訊號（outputs）選擇需要的部分，"
-                "或改用模擬到穩定之後的時刻（operating_point）",
+                fix="以「希望達到」或「只算相關部分」選擇需要的訊號，"
+                "或改以模擬到穩定之後的時刻當成工作點",
             )
 
     def _filled(self, i: int, value: Any) -> Any:
@@ -1091,7 +1091,7 @@ class _Search:
         else:
             raise LinearizationError(
                 "找不到平衡點：模組在不同的狀態之間來回切換，例如遲滯開關或上下限",
-                fix="改變起始值或輸入；持續振盪的系統改用模擬取得某個時刻的狀態（operating_point）",
+                fix="改變起始值或輸入；持續振盪的系統改以模擬到某個時刻的狀態當成工作點",
             )
         self._confirm()
         return OperatingPoint(
@@ -1162,7 +1162,7 @@ class _Search:
         if not np.isfinite(r).all():
             raise LinearizationError(
                 "由起始值算出的變化率是無限大或 NaN",
-                fix="指定合理的狀態起始值（states），並檢查輸入是否除以零或超出定義域",
+                fix="指定合理的狀態起始值，並檢查輸入是否除以零或超出定義域",
             )
         seen = np.zeros(0)  # 求解過程中，各個未知數最大的大小
         for _ in range(_ITERATIONS):
@@ -1235,8 +1235,8 @@ class _Search:
         raise LinearizationError(
             f"找不到平衡點，這些差距無法成為 0：{listed}",
             fix="確認在這些輸入下有可能平衡，例如沒有輸入一直固定的積分；"
-            "指定較接近的狀態起始值（states），或讓程式決定輸入（free）。"
-            "只需要部分模組平衡時，選擇相關的訊號（outputs）",
+            "指定較接近的狀態起始值，或把輸入改成「由程式決定」。"
+            "只需要部分模組平衡時，把相關的訊號設為「希望達到」或「只算相關部分」",
         )
 
     def _notes(self, undetermined: list[str]) -> list[str]:

@@ -729,7 +729,9 @@ class _Curve:
                     exponent = math.log(at) - size / power
                     if abs(exponent) < 600:
                         marks.append(math.exp(exponent))
-        low, high = min(marks) * 1e-3, min(max(marks) * 1e3, self.top)
+        # 離散系統搜尋到取樣頻率的一半：z = 0 的極點（延遲）沒有對應的頻率，相位卻一直落後
+        low = min(marks) * 1e-3
+        high = max(marks) * 1e3 if self.period is None else self.top
         count = int(40 * math.log10(high / low)) + 2
         parts = [np.geomspace(low, high, count)]
         if self.period is not None:
@@ -829,7 +831,8 @@ class _Curve:
         marks = list(self._scales)
         if self.gain and not self.flat_size:
             marks += [w for w in self.crossings(self.log, self.log_turns) if w > 0]
-        low, high = min(marks) / 10, min(max(marks) * 10, self.top)
+        low = min(marks) / 10
+        high = max(marks) * 10 if self.period is None else self.top
         extra = [low, high]
         if low >= high:  # 離散系統的變化全部在取樣頻率的一半以上
             low = high / 1000

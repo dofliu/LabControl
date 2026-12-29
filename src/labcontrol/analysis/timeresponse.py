@@ -283,7 +283,7 @@ def measure_step(
     if abs(change) <= 1e-12 * max(abs(end_value), abs(start), float(np.abs(y).max())):
         raise TimeResponseError(
             f"最終值和起始值相同（{end_value:.6g}），沒有變化量可以計算比例",
-            fix="檢查步階的時刻，或指定起始值（initial）與最終值（final）",
+            fix="檢查步階的時刻，或指定起始值與最終值",
         )
     ratio = (y - start) / change
     since = np.maximum(t - begin, 0.0)
@@ -329,13 +329,13 @@ def _command(
     if command is None:
         if begin is None:
             raise TimeResponseError(
-                "不知道步階由哪個時刻開始", fix="提供命令的時間序列，或指定步階的時刻（at）"
+                "不知道步階由哪個時刻開始", fix="提供命令的時間序列，或指定步階的時刻"
             )
         return begin, -math.inf, math.inf, math.nan
     time, values = _series(command)
     if np.isnan(values).any():
         raise TimeResponseError(
-            f"命令「{command.name}」有缺值", fix="移除缺值，或不使用命令而指定步階的時刻（at）"
+            f"命令「{command.name}」有缺值", fix="移除缺值，或不使用命令而指定步階的時刻"
         )
     size = float(np.ptp(values))
     changed = np.flatnonzero(np.abs(np.diff(values)) > _EQUAL * size) + 1
@@ -346,7 +346,7 @@ def _command(
         if len(changed) > 1:
             raise TimeResponseError(
                 f"命令「{command.name}」改變了 {len(changed)} 次（{listed} 秒），不知道要分析哪一次",
-                fix="指定其中一個步階的時刻（at）；逐漸改變的命令不是步階",
+                fix="指定其中一個步階的時刻；逐漸改變的命令不是步階",
             )
         k = 0
     else:
@@ -355,7 +355,7 @@ def _command(
         if not time[i - 1] - _EQUAL <= begin <= time[i] + _EQUAL * max(1.0, abs(begin)):
             raise TimeResponseError(
                 f"命令「{command.name}」在 {begin:.6g} 秒沒有改變，它在 {listed} 秒改變",
-                fix="把步階的時刻（at）改成命令改變的時刻",
+                fix="把步階的時刻改成命令改變的時刻",
             )
     i = int(changed[k])
     previous = float(time[changed[k - 1]]) if k else -math.inf
@@ -384,13 +384,9 @@ def _start(
         return float(values[earlier].mean())
     exact = np.flatnonzero(np.abs(time - begin) <= room)
     if len(exact):
-        notes.append(
-            "步階之前沒有資料，以步階時刻的輸出當成起始值；有直接饋通時須指定起始值（initial）"
-        )
+        notes.append("步階之前沒有資料，以步階時刻的輸出當成起始值；有直接饋通時須指定起始值")
         return float(values[exact[0]])
-    raise TimeResponseError(
-        f"「{output.name}」在步階之前沒有資料，不知道起始值", fix="指定起始值（initial）"
-    )
+    raise TimeResponseError(f"「{output.name}」在步階之前沒有資料，不知道起始值", fix="指定起始值")
 
 
 def _final(
@@ -408,7 +404,7 @@ def _final(
     count = np.count_nonzero(last)
     average = float(values[last].mean())
     size = abs(average - start)
-    fix = "延長紀錄的時間，或指定最終值（final）；雜訊太大時先濾波，或加大安定的範圍（band）"
+    fix = "延長紀錄的時間，或指定最終值；雜訊太大時先濾波，或加大安定的範圍"
     offset = time[last] - time[last].mean()
     slope = float(offset @ values[last] / (offset @ offset)) if count > 1 else 0.0
     rest = values[last] - average - slope * offset
@@ -453,7 +449,7 @@ def _series(variable: Variable) -> tuple[np.ndarray, np.ndarray]:
     if len(infinite):
         raise TimeResponseError(
             f"「{variable.name}」在 {variable.time[infinite[0]]:.6g} 秒是無限大",
-            fix="先移除這些資料，或提早結束的時間（stop）",
+            fix="先移除這些資料，或提早結束的時刻",
         )
     return variable.time, variable.values
 
@@ -551,7 +547,7 @@ class _Course:
         if self.period is not None:
             count = math.ceil(length / self.period) + self.system.order + 1
             _check_count(count)
-            away = np.concatenate(list(_powers(self.a, self.z, self.c[None], count)))[:, 0]
+            away = _stepped(self.a, self.z, self.c, count)
             return self.period * np.arange(len(away)), away, away
         time = _grid(self.system, length)
         rows = _continuous((self.a, self.z, np.stack([self.c, self.slope])), time)
@@ -663,6 +659,18 @@ def _powers(
         state = jump @ state
 
 
+def _stepped(a: np.ndarray, state: np.ndarray, c: np.ndarray, count: int) -> np.ndarray:
+    """``c A^k x``，k 由 0 到 count - 1，和差分方程一樣逐步計算。
+
+    不可先算 A 的高次方：取樣很快的轉移函數，極點都很接近 1，次方的捨入誤差會放大許多倍。
+    """
+    states = np.empty((count, len(state)))
+    for k in range(count):
+        states[k] = state
+        state = a @ state
+    return states @ c
+
+
 def _continuous(system: tuple[np.ndarray, np.ndarray, np.ndarray], time: np.ndarray) -> np.ndarray:
     """``c exp(A t) x``。間隔相同的連續時刻只計算一次矩陣指數。"""
     a, state, c = system
@@ -691,8 +699,7 @@ def _picked(
     a, state, c = system
     index = np.rint(time / period).astype(int)
     with np.errstate(all="ignore"):
-        every = np.concatenate(list(_powers(a, state, c[None], int(index[-1]) + 1)))
-    return every[index, 0]
+        return _stepped(a, state, c, int(index[-1]) + 1)[index]
 
 
 def _response(

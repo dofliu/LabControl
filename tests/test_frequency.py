@@ -583,3 +583,33 @@ def test_example_in_the_guide_prints_what_it_says(capsys):
     output = section.split("```text\n")[1].split("```")[0]
     exec(compile(code, "USER_GUIDE.md", "exec"), {})
     assert capsys.readouterr().out == output
+
+
+def test_fast_sampling_with_a_delay_still_finds_every_crossing():
+    """延遲是 z = 0 的極點，沒有對應的頻率；交越遠高於受控體的頻率時也要找到。"""
+    h, a = 0.01, math.exp(-0.0001)
+    for gain in (2000.0, 5000.0):
+        numerator, denominator = [gain * (1 - a)], np.polymul([1, 0, 0, 0, 0, 0], [1, -a])
+        found = margins(tf(numerator, denominator, h))
+        # 相位交越以 python-control 比對
+        expected, _, at, _ = control.margin(control.tf(numerator, denominator, h))
+        near = np.argmin([abs(g.frequency - at) for g in found.gains])
+        assert found.gains[near].frequency == pytest.approx(at, rel=1e-6)
+        assert found.gains[near].factor == pytest.approx(expected, rel=1e-6)
+        shown = frequency_response(tf(numerator, denominator, h)).frequency
+        assert shown[-1] == pytest.approx(math.pi / h)  # 圖包含全部的交越
+        # 倍率是 1 的頻率由 |1 - a e^(-jwh)| 直接求得
+        cosine = (1 + a**2 - numerator[0] ** 2) / (2 * a)
+        w = math.acos(cosine) / h
+        phase = -5 * w * h - np.angle(np.exp(1j * w * h) - a)
+        assert found.phases[0].frequency == pytest.approx(w, rel=1e-9)
+        assert found.phases[0].margin == pytest.approx(180 + math.degrees(phase), abs=1e-6)
+
+
+def test_slow_pole_with_fast_sampling():
+    """z = 0.999：|e^(jx) - 0.999| = 1 時 cos x = 0.999 / 2。"""
+    found = margins(tf([1], [1, -0.999], 0.01))
+    x = math.acos(0.999 / 2)
+    phase = 180 - math.degrees(np.angle(np.exp(1j * x) - 0.999))
+    assert found.phase_margin == pytest.approx(phase, abs=1e-9)
+    assert found.gain_margin == pytest.approx(1.999, rel=1e-9)  # z = -1

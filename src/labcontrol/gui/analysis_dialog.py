@@ -40,7 +40,15 @@ from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent
 from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import Variable
 from labcontrol.apps.background import Lookup
-from labcontrol.apps.workbench import Chart, Outcome, SettingsError, Trace, element_label, elements
+from labcontrol.apps.workbench import (
+    Chart,
+    Outcome,
+    SettingsError,
+    Trace,
+    element_label,
+    elements,
+    in_range,
+)
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.gui.console_text import fixed_font
 from labcontrol.gui.labels import Hint
@@ -392,9 +400,7 @@ class AnalysisDialog(QDialog):
 
     def _line_edited(self) -> None:
         """離開欄位時也會呼叫；內容沒有改變就不重新計算。"""
-        texts = [line.text() for line in self._lines]
-        if texts != self._texts:
-            self._texts = texts
+        if [line.text() for line in self._lines] != self._texts:
             self.refresh()
 
     def _typing(self) -> None:
@@ -424,6 +430,8 @@ class AnalysisDialog(QDialog):
 
     def refresh(self) -> None:
         """依目前的設定重新計算；完成前不能加入工作區。"""
+        # 程式也會填入欄位；記住這次使用的內容，之後改回先前的內容時才會重新計算
+        self._texts = [line.text() for line in self._lines]
         self._pause.stop()
         self._outcome = None
         self.add_button.setEnabled(False)
@@ -500,6 +508,11 @@ class AnalysisDialog(QDialog):
             text = str(error)
         elif isinstance(error, MemoryError):
             text = "記憶體不足\n修正方式：減少資料的筆數"
+        elif isinstance(error, (ArithmeticError, np.linalg.LinAlgError)):
+            text = (
+                f"數值太大或太小，超出能計算的範圍（{type(error).__name__}：{error}）\n"
+                "修正方式：檢查欄位與係數的數值；改用較適合的單位，使數值的大小相近"
+            )
         else:
             text = (
                 f"發生未預期的錯誤：{type(error).__name__}：{error}\n"
@@ -576,6 +589,12 @@ def number(name: str, text: str, unit: str = "Hz") -> float | None:
         raise SettingsError(
             f"{name}「{text}」不是數字", fix=f"填入以 {unit} 為單位的數字"
         ) from None
+
+
+def seconds(name: str, text: str) -> float | None:
+    """欄位中的時間；空白時是 None。"""
+    value = number(name, text, "秒")
+    return None if value is None else in_range(name, value)
 
 
 def _frame(chart: Chart) -> tuple[str | float, ...]:

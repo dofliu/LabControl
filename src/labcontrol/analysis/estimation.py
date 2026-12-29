@@ -273,7 +273,7 @@ def place_observer(
     ):
         raise LinearSystemError(
             "系統有位於 0 的極點（例如延遲），以這一次的量測修正時不能指定全部的極點",
-            fix="改為不使用這一次的量測（current=False），或改用卡爾曼濾波",
+            fix="改為不使用這一次的量測，或改用卡爾曼濾波",
         )
     if corrected:  # (I - M C) A 和 A (I - M C) 的極點相同，因此直接求 M
         update = _placed(a.T, (c @ a).T, wanted, system.sample_time, "量測", "卡爾曼濾波").T
@@ -362,7 +362,7 @@ def output_feedback(feedback: StateFeedback, estimator: Estimator) -> OutputFeed
     if estimator.current and estimator._outputs[1].any():
         raise LinearSystemError(
             "輸入會立刻影響量測，而估計值又使用這一次的量測，控制器的輸出因此和自己有關",
-            fix="設計估計器時，不使用這一次的量測（current=False）",
+            fix="設計估計器時，不使用這一次的量測",
         )
     return OutputFeedback(feedback, estimator)
 

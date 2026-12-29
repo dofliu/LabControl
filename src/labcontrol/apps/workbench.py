@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 MOST_MARKS = 2000  # 更多的資料連成線，否則畫面很慢，點也會互相蓋住
 ERROR_SUFFIX = "_誤差"  # 量測的誤差範圍，名稱是量測的名稱加上這個
 _PERIOD_ROUNDING = 1e-6  # 模組的取樣週期可以和資料相差的比例
+_SMALLEST, _LARGEST = 1e-15, 1e15  # 時間與頻率等欄位；超出時計算會溢位
 _MOST_ELEMENTS = 100  # 元素更多的矩陣不列在選單中，否則選單會太長
 
 
@@ -112,6 +113,16 @@ def timed(variable: Variable) -> bool:
 
 def labelled(name: str, unit: str | None) -> str:
     return name if unit is None or unit == "1" else f"{name} ({unit})"
+
+
+def in_range(name: str, value: float) -> float:
+    """欄位中的時間、頻率或比例；不是有限的數字，或大小沒有實際意義時丟出錯誤。"""
+    if value and not _SMALLEST <= abs(value) <= _LARGEST:  # NaN 也不符合
+        raise SettingsError(
+            f"{name} {value:g} 超出可以使用的範圍",
+            fix=f"使用大小在 {_SMALLEST:g} 到 {_LARGEST:g} 之間的數字",
+        )
+    return value
 
 
 def number(value: Any) -> str:

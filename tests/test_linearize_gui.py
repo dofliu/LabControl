@@ -1,6 +1,7 @@
 """由模型線性化的介面：以滑鼠與鍵盤操作後和手算比對，顯示的程式在主控台中得到相同的結果。"""
 
 import math
+import re
 import time
 
 import numpy as np
@@ -309,6 +310,73 @@ def test_every_condition_gives_the_same_as_the_functions():
     assert "'水位': None" in program(source, settings)
 
 
+def _growing():
+    net = Net()
+    net.feed(net.const(1.0, "流量"), net.integral("水量"))
+    return net.model
+
+
+def _singular():
+    net = Net()
+    level = net.integral("水位", 0.0)
+    net.feed(net.fn("log", level), level)
+    return net.model
+
+
+def _switching():
+    net = Net()
+    level = net.integral("水位")
+    output = {"low_output": 1.0, "high_output": -1.0}
+    relay = net.add("nonlinear.hysteresis", "開關", output, u=level)
+    net.feed(net.gain(5.0, net.sum("+-", relay, level)), level)  # 兩種輸出的平衡點都超過切換點
+    return net.model
+
+
+def _servo():
+    net = Net()
+    net.feed(net.const(1.5e-3, "脈寬"), net.add("actuators.position_servo", "伺服"))
+    return net.model
+
+
+def _crowded():
+    net = Net()
+    net.feed(net.const(np.zeros(501)), net.integral("水位", np.zeros(501)))
+    return net.model
+
+
+@pytest.mark.parametrize(
+    ("make", "chosen", "options", "message", "label"),
+    [
+        (_growing, "水量", {}, "找不到平衡點，這些", "「由程式決定」"),
+        (_growing, "水量", {}, "找不到平衡點，這些", "「只算相關部分」"),
+        (_singular, "水位", {}, "無限大或 NaN", "起始值"),
+        (_switching, "水位", {}, "來回切換", "模擬到某個時刻"),
+        (_servo, "伺服", {}, "自行決定更新的時刻", "模擬到穩定之後的時刻"),
+        (_crowded, "水位", {}, "超過上限", "「只算相關部分」"),
+        (
+            _growing,
+            "水量",
+            {"fixed": {"流量": 0.0}, "closed": True, "inputs": ("流量",)},
+            "迴路是斷開的",
+            "取代原本的訊號",
+        ),
+    ],
+)
+def test_explanations_use_the_names_on_the_screen(make, chosen, options, message, label):
+    """使用者只看得到畫面上的名稱，說明中不能出現 Python 的參數或函式名稱。"""
+    settings = LinearizeSettings(
+        **{"name": "P", "inputs": (chosen,), "outputs": (chosen,), **options}
+    )
+    with pytest.raises(LabControlError, match=message) as caught:
+        analyse(source_of(make()), settings)
+    text = caught.value.reason + caught.value.fix
+    assert label in text
+    assert not re.findall("[a-z_]{3,}", text)
+    names = {*(role.value for role in Role), PointKind.BALANCED.value}
+    quoted = set(re.findall("「([^」]*)」", caught.value.fix))
+    assert quoted <= names
+
+
 def test_only_a_part_needs_to_balance(qtbot, opened):
     net = Net()
     level = net.integral("水位", 0.1)
@@ -558,3 +626,9 @@ def test_pendulum_with_two_outputs(qtbot, opened):
     # 位置與速度不影響角度，沒有列入
     assert np.array_equal(dialog._outcome.variables[0].system.c, [[1, 0]])
     assert "「位置」" in dialog.message.text()
+
+
+def test_transposed_matrix_is_refused():
+    assert parse_text("矩陣", "1 2 3; 4 5 6", (2, 3)) == [[1, 2, 3], [4, 5, 6]]
+    with pytest.raises(SettingsError, match="3 列、2 行.*應為 2 列、3 行"):
+        parse_text("矩陣", "1 2; 3 4; 5 6", (2, 3))

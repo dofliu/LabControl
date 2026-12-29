@@ -15,6 +15,7 @@ from labcontrol.analysis.systems import (
     LinearSystem,
     LinearSystemError,
     Stability,
+    from_parts,
     state_space,
     transfer_function,
     zero_pole_gain,
@@ -103,10 +104,21 @@ def _parts(settings: SystemSettings) -> tuple[Callable[..., LinearSystem], list[
         zeros, poles = _row("零點", settings.zeros, True), _row("極點", settings.poles, True)
         gain = _single("倍率", settings.gain, "填入最高次係數的比值，例如 1")
         return zero_pole_gain, [zeros, poles, gain], period
-    matrices = [_values(name.upper(), getattr(settings, name), True).tolist() for name in "abc"]
+    blank = not any(getattr(settings, name).strip() for name in "abc")
     d = _values("D", settings.d, True) if settings.d.strip() else np.zeros((1, 1))
+    if blank and (d.any() or d.size > 1):  # 只有倍率，沒有狀態；只填一個 0 是還沒有填寫
+        if d.dtype.kind == "c":
+            raise SettingsError("D 不是實數", fix="填入實數")
+        return _only_gain, [d.tolist()], period
+    matrices = [_values(name.upper(), getattr(settings, name), True).tolist() for name in "abc"]
     # 只填一個 0 表示沒有直接饋通，不論有幾個輸入與輸出。
     return state_space, [*matrices, 0.0 if not d.any() and d.size == 1 else d.tolist()], period
+
+
+def _only_gain(d: list[list[float]], sample_time: float | None = None) -> LinearSystem:
+    rows, columns = np.shape(d)
+    a, b, c = np.zeros((0, 0)), np.zeros((0, columns)), np.zeros((rows, 0))
+    return from_parts({"a": a, "b": b, "c": c, "d": np.array(d, float)}, sample_time)
 
 
 def _values(name: str, text: str, matrix: bool = False) -> np.ndarray:
@@ -273,7 +285,17 @@ def program(settings: SystemSettings) -> str:
     name = NamedSystem(settings.name.strip(), transfer_function([1], [1])).name
     script = Script(None, (name,))
     options = {} if period is None else {"sample_time": period}
-    if settings.form is Form.MATRICES:  # 一個矩陣一行，才看得清楚
+    if function is _only_gain:
+        zeros, system = script.use(np.zeros), script.use(from_parts)
+        rows, columns = np.shape(arguments[0])
+        script.add(f"{name} = {system}({{  # 只有倍率，沒有狀態")
+        script.add(f'    "a": {zeros}((0, 0)),')
+        script.add(f'    "b": {zeros}((0, {columns})),')
+        script.add(f'    "c": {zeros}(({rows}, 0)),')
+        script.add(f'    "d": {script.use(np.array)}({arguments[0]!r}, float),')
+        script.add("}" if period is None else f"}}, {period!r}")
+        script.add(")")
+    elif settings.form is Form.MATRICES:  # 一個矩陣一行，才看得清楚
         script.add(f"{name} = {script.use(function)}(")
         for label, value in zip("abcd", arguments, strict=True):
             script.add(f"    {label}={value!r},")

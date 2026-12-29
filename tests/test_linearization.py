@@ -653,7 +653,7 @@ def test_controller_is_left_out_when_only_the_plant_matters():
         net.feed(error, part)
         net.feed(net.sum("++", error, part, name="控制量"), plant)
         equilibrium(net.model, inputs={"控制量": 1.0})
-    assert "outputs" in caught.value.fix
+    assert "「只算相關部分」" in caught.value.fix
     point = equilibrium(net.model, inputs={"控制量": 1.0}, outputs={"受控體": None})
     assert point.value("受控體") == pytest.approx(1)
     assert any("沒有處理「積分」" in n for n in point.notes)

@@ -579,3 +579,28 @@ def test_span_uses_the_time_of_the_record():
     assert measure_step(output, at=4.0, stop=15.0).span == (4.0, 15.0)
     assert measure_step(output, at=3.995).span == (3.995, time[-1])  # 沒有剛好在步階時刻的資料
     assert step_metrics(tf([1], [1, 1])).span == (0.0, math.inf)
+
+
+@pytest.mark.parametrize(
+    "poles",
+    [
+        [-4, -4 + 8j, -4 - 8j, -1.2 + 2.4j, -1.2 - 2.4j],
+        [-1, -1.5, -2, -2.5],
+    ],
+)
+def test_clustered_poles_near_one_match_the_difference_equation(poles):
+    """極點都接近 1 的轉移函數，A 的高次方有很大的捨入誤差，不能用來推進。"""
+    z = np.exp(0.01 * np.array(poles, complex))
+    bottom = np.poly(z).real
+    system = tf([bottom.sum()], bottom, 0.01)
+    found = step_response(system, 20.0)
+    y = np.zeros(2001)
+    for k in range(len(z), 2001):
+        y[k] = bottom.sum() - bottom[1:] @ y[k - 1 :: -1][: len(z)]
+    assert np.allclose(found.values, y, atol=1e-7)
+    assert found.values[-1] == pytest.approx(1, abs=1e-6)
+    outside = np.flatnonzero(np.abs(y - 1) > 0.02)
+    metrics = step_metrics(system)
+    assert metrics.final == pytest.approx(1, abs=1e-6)
+    assert metrics.settling_time == pytest.approx(0.01 * (outside[-1] + 1))
+    assert np.allclose(np.cumsum(impulse_response(system, 20.0).values)[:-1], y[:-1], atol=1e-7)

@@ -34,6 +34,7 @@ from labcontrol.apps.workbench import (
     element,
     labelled,
     number,
+    tidy_period,
     unit_ratio,
 )
 from labcontrol.blocks.control import PID
@@ -202,8 +203,14 @@ def _tuned(
         TITLES,
         tuple(_rows(found)),
         tuple(notes),
-        block=(PID.spec.type_id, found.parameters),
+        block=(PID.spec.type_id, _tidied(found.parameters)),
     )
+
+
+def _tidied(params: dict[str, Any]) -> dict[str, Any]:
+    if "period" not in params:
+        return params
+    return params | {"period": tidy_period(params["period"])}
 
 
 def _model_rows(model: StepModel, source: Variable, command: Variable) -> Iterable[tuple[str, ...]]:

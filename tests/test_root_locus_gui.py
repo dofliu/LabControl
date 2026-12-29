@@ -466,3 +466,20 @@ def test_program_gives_the_same_result(settings, item, place, capsys):
     printed = capsys.readouterr().out
     assert "閉迴路穩定的增益" in printed
     assert ("最接近的位置" in printed) == (settings.point is not None)
+
+
+def test_typing_the_earlier_point_again_after_picking(qtbot, opened):
+    """在圖上點選後，改回先前輸入的位置也要重新計算。1 / (s (s + 2)) 在 -1 ± 2j 的增益是 5。"""
+    dialog = opened(NamedSystem("G", transfer_function([1], [1, 2, 0])))
+    pick(qtbot, dialog, dialog.choice, Choice.POINT.value)
+    fill(qtbot, dialog, dialog.point, "-1+2j")
+
+    def gain():
+        return float(named_rows(dialog._outcome, "閉迴路極點")[0][0])
+
+    assert gain() == pytest.approx(5)
+    press(qtbot, dialog, -1 + 0.3j)
+    assert gain() < 2
+    fill(qtbot, dialog, dialog.point, "-1+2j")
+    assert gain() == pytest.approx(5)
+    assert "-1+2j" in dialog.code.toPlainText()

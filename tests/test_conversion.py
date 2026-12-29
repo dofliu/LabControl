@@ -193,3 +193,11 @@ def test_example_in_the_guide_prints_what_it_says(capsys):
     code = section.split("```python\n", 1)[1].split("```", 1)[0]
     exec(code, {})
     assert capsys.readouterr().out == section.split("```text\n", 1)[1].split("```", 1)[0]
+
+
+def test_pole_that_is_almost_zero():
+    """取樣遠慢於系統時，極點是 e^(-40)，頻率響應的比較點不能全部落在範圍之外。"""
+    slow = discretize(state_space([[-1000.0]], [[1000.0]], [[1.0]]), 0.04).system
+    found = convert(slow, Form.ROOTS)
+    assert found.poles[0].real == pytest.approx(np.exp(-40), rel=1e-6)
+    assert found.steady_gain[0, 0] == pytest.approx(1, rel=1e-12)

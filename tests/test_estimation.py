@@ -526,7 +526,7 @@ DIRECT = state_space([[1, 0.1], [0, 1]], [0, 0.1], [1, 0], 0.5, 0.1)
         (lambda: kalman(3, 1, 1), "不是線性系統"),
         (lambda: place_observer(double_integrator(), [-1]), "填入 2 個極點"),
         (lambda: place_observer(SAMPLED, [0.5, 1]), "不穩定"),
-        (lambda: place_observer(DELAYED, [0.1, 0.2]), "current=False"),
+        (lambda: place_observer(DELAYED, [0.1, 0.2]), "不使用這一次的量測"),
         (lambda: place_observer(pendulum(), [-1] * 4), "獨立作用的量測個數 2"),
         (
             lambda: place_observer(
@@ -550,7 +550,7 @@ DIRECT = state_space([[1, 0.1], [0, 1]], [0, 0.1], [1, 0], 0.5, 0.1)
             ),
             "第 1 個輸出使用積分控制，卻沒有量測",
         ),
-        (lambda: output_feedback(lqr(DIRECT, 1, 1), kalman(DIRECT, 1, 1)), "current=False"),
+        (lambda: output_feedback(lqr(DIRECT, 1, 1), kalman(DIRECT, 1, 1)), "不使用這一次的量測"),
     ],
 )
 def test_impossible_requests_say_why(call, message):

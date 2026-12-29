@@ -414,3 +414,14 @@ def test_example_in_the_guide_prints_what_it_says(capsys):
     output = section.split("```text\n")[1].split("```")[0]
     exec(compile(code, "USER_GUIDE.md", "exec"), {})
     assert capsys.readouterr().out == output
+
+
+def test_stable_gains_with_a_slow_plant_and_a_sampled_delay():
+    """分別略低於與略高於界線，直接求特性多項式的根。"""
+    a = math.exp(-0.0001)
+    top, bottom = [1 - a], np.polymul([1, 0, 0, 0, 0, 0], [1, -a])
+    ((low, high),) = root_locus(transfer_function(top, bottom, 0.01)).stable_gains
+    assert low == 0 and math.isfinite(high)
+    for k, stable in ((0.999 * high, True), (1.001 * high, False)):
+        largest = np.abs(np.roots(np.polyadd(bottom, [k * top[0]]))).max()
+        assert bool(largest < 1) is stable

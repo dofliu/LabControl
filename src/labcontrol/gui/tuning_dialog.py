@@ -26,7 +26,7 @@ from labcontrol.apps.tuning_tool import (
 )
 from labcontrol.apps.workbench import Outcome, element_label, elements
 from labcontrol.blocks.control import PID
-from labcontrol.gui.analysis_dialog import number, options
+from labcontrol.gui.analysis_dialog import options, seconds
 from labcontrol.gui.command_box import CommandBox
 from labcontrol.gui.placing_dialog import ExistingBlocks, PlacingDialog
 
@@ -149,13 +149,13 @@ class TuningDialog(PlacingDialog):
         if system is None or system.system.continuous:
             period = read_number("取樣週期", self.period.text(), "秒", "0.01")
         if uses_filter(kind):
-            lag = number("微分濾波時間", self.filter.text(), "秒")
+            lag = seconds("微分濾波時間", self.filter.text())
         return TuningSettings(
             kind,
             goal,
             frequency,
             _DEFAULT.phase_margin if margin is None else margin,
-            0.0 if system is None else number("延遲", self.delay.text(), "秒") or 0.0,
+            0.0 if system is None else seconds("延遲", self.delay.text()) or 0.0,
             period,
             lag,
             _DEFAULT.place if system is None else self.element.currentData(),
@@ -167,8 +167,8 @@ class TuningDialog(PlacingDialog):
         return RecordSettings(
             place,
             self.command.chosen(self.source.currentData(), place),
-            number("步階的時刻", self.at.text(), "秒"),
-            number("結束的時刻", self.stop.text(), "秒"),
+            seconds("步階的時刻", self.at.text()),
+            seconds("結束的時刻", self.stop.text()),
         )
 
     def _task(self, item: Variable | NamedSystem) -> tuple[Callable[[], Outcome], str]:
