@@ -312,6 +312,14 @@ def test_unit_of_the_gain(above, below, expected):
     assert any("不是控制器的設定值" in n for n in outcome.notes) == (above == below == "mm")
 
 
+def test_delay_of_the_record_is_not_added_again():
+    """模型已經包含延遲，設定中的延遲不使用。"""
+    record = RecordSettings((), Pick(POWER))
+    outcome = analyse_record(HEAT, record, TuningSettings(PI, delay=5.0))
+    assert outcome.block == analyse_record(HEAT, record, TuningSettings(PI)).block
+    assert "72.5 秒開始改變" in named_rows(outcome, "受控體的延遲")[0][2]
+
+
 # --- 對應的 Python 程式 ---
 
 
