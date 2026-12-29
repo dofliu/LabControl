@@ -654,6 +654,20 @@ def add_state_feedback(
     return model.add(StateFeedback.spec.type_id, name, params)
 
 
+def estimator_params(design: Estimator) -> dict[str, Any]:
+    """「狀態估計」模組的參數，一開始的估計值是 0。"""
+    plant, rows = design.plant, list(design.measured)
+    return {
+        "a": plant.a,
+        "b": plant.b,
+        "c": plant.c[rows],
+        "d": plant.d[rows],
+        "gain": design.gain if design.update_gain is None else design.update_gain,
+        "current": design.current,
+        **_execution(plant.sample_time),
+    }
+
+
 def add_estimator(
     model: Model, design: Estimator, name: str | None = None, *, initial_state: Any = 0.0
 ) -> str:
@@ -662,17 +676,7 @@ def add_estimator(
     輸入 ``u`` 接受控體實際的輸入（限制之後），``y`` 依 ``design.measured`` 的順序接上量測。
     ``initial_state`` 是一開始估計的狀態。
     """
-    plant, rows = design.plant, list(design.measured)
-    params = {
-        "a": plant.a,
-        "b": plant.b,
-        "c": plant.c[rows],
-        "d": plant.d[rows],
-        "gain": design.gain if design.update_gain is None else design.update_gain,
-        "current": design.current,
-        "initial_state": initial_state,
-        **_execution(plant.sample_time),
-    }
+    params = {**estimator_params(design), "initial_state": initial_state}
     return model.add(StateEstimator.spec.type_id, name, params)
 
 

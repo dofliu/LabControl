@@ -239,6 +239,43 @@ def lqr(
     return _result(system, gain, chosen, integral, notes, cost, residual)
 
 
+def feedback_with_gain(
+    system: LinearSystem,
+    gain: Any,
+    tracked: int | Sequence[int] | None = None,
+    integral_gain: Any = None,
+) -> StateFeedback:
+    """使用已知的增益，例如先前的設計結果，用來檢查裕度或和估計器組合。
+
+    ``gain`` 是 K，每個輸入一列、每個狀態一行；``integral_gain`` 是 Ki，每個輸入一列，
+    每個 ``tracked`` 的輸出一行。
+    """
+    _check(system)
+    integral = integral_gain is not None
+    chosen, notes = _tracked(system, tracked, integral)
+    k = _sized("狀態的增益", gain, (system.inputs, system.order), "狀態")
+    if integral:
+        ki = _sized("積分的增益", integral_gain, (system.inputs, len(chosen)), "跟隨命令的輸出")
+        k = np.hstack([k, -ki])
+    a, b, _, _ = _with_integrals(system, chosen if integral else ())
+    closed = LinearSystem(a - b @ k, b, k, np.zeros((len(k), len(k))), system.sample_time)
+    if not closed.stable:
+        raise LinearSystemError(
+            "這組增益不能使系統穩定", fix="確認增益是由相同的系統設計，而且正負號與輸出的順序正確"
+        )
+    return _result(system, k, chosen, integral, notes)
+
+
+def _sized(name: str, value: Any, shape: tuple[int, int], column: str) -> np.ndarray:
+    matrix = np.atleast_2d(_numbers(name, value))
+    if matrix.shape != shape:
+        raise LinearSystemError(
+            f"{name}的大小是 {'×'.join(map(str, matrix.shape))}，應為 {shape[0]}×{shape[1]}",
+            fix=f"每個輸入一列、每個{column}一行",
+        )
+    return matrix
+
+
 def _result(
     system: LinearSystem,
     gain: np.ndarray,

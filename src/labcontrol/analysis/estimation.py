@@ -93,6 +93,18 @@ class Estimator:
         """估計誤差消失的快慢，和控制器的增益無關。"""
         return self.filter.poles
 
+    @cached_property
+    def error_decay(self) -> LinearSystem:
+        """第 j 個輸入的脈衝響應，是一開始只有狀態 j 估計錯 1 時，各狀態之後的估計誤差。"""
+        n, a = self.plant.order, self._error
+        if self.plant.continuous:
+            return self._system(a, np.eye(n), np.eye(n), np.zeros((n, n)))
+        # 離散系統的脈衝在時刻 0 只經過 D，第 k 次是 C A^(k-1) B
+        see = np.eye(n)
+        if self.update_gain is not None:
+            see = see - self.update_gain @ self._outputs[0]
+        return self._system(a, a, see, see)
+
     def error_covariance(
         self, process_noise: Any, measurement_noise: Any, noise_input: Any = None
     ) -> np.ndarray:
@@ -245,7 +257,7 @@ def place_observer(
     corrected = _corrected(system, current)
     found, c, _ = _seen(system, chosen)
     if found.unobservable:
-        fix = "改用 kalman，它不改變這些極點，或先以 minimal 移除"
+        fix = "改用卡爾曼濾波，它不改變這些極點，或先移除相消的部分"
         if not found.detectable:
             fix = "增加量測，或改變量測的位置"
         raise LinearSystemError(
@@ -261,14 +273,14 @@ def place_observer(
     ):
         raise LinearSystemError(
             "系統有位於 0 的極點（例如延遲），以這一次的量測修正時不能指定全部的極點",
-            fix="填入 current=False，或改用 kalman",
+            fix="改為不使用這一次的量測（current=False），或改用卡爾曼濾波",
         )
     if corrected:  # (I - M C) A 和 A (I - M C) 的極點相同，因此直接求 M
-        update = _placed(a.T, (c @ a).T, wanted, system.sample_time, "量測", "kalman").T
+        update = _placed(a.T, (c @ a).T, wanted, system.sample_time, "量測", "卡爾曼濾波").T
         gain = a @ update
     else:
         update = None
-        gain = _placed(a.T, c.T, wanted, system.sample_time, "量測", "kalman").T
+        gain = _placed(a.T, c.T, wanted, system.sample_time, "量測", "卡爾曼濾波").T
     notes = []
     if len(chosen) > 1:
         notes.append("量測不只一個，符合這些極點的增益不只一組，這是對模型誤差較不敏感的一組")
@@ -310,7 +322,7 @@ def kalman(
         raise LinearSystemError(
             f"干擾不影響極點 {_listed(still)}，它也不會自行衰減，"
             "因此增益會逐漸變成 0，之後不再修正這個部分的誤差",
-            fix="使對應狀態的 process_noise 大於 0，表示它可能改變",
+            fix="使干擾也加在對應的狀態，而且變異數大於 0，表示它可能改變",
         )
     transposed, covariance, residual = _riccati(system.a.T, c.T, root, r, period, "雜訊")
     update = None
@@ -338,19 +350,19 @@ def output_feedback(feedback: StateFeedback, estimator: Estimator) -> OutputFeed
     )
     if not same:
         raise LinearSystemError(
-            "狀態回授和估計器的受控體不同", fix="兩者都使用相同的系統，以 measured 選擇有量測的輸出"
+            "狀態回授和估計器的受控體不同", fix="兩者都使用相同的系統，再選擇有量測的輸出"
         )
     if feedback.integral_gain is not None:
         missing = [i for i in feedback.tracked if i not in estimator.measured]
         if missing:
             raise LinearSystemError(
-                f"輸出 {missing[0]} 使用積分控制，卻沒有量測",
-                fix="把它加入 measured，或改用沒有積分的狀態回授",
+                f"第 {missing[0] + 1} 個輸出使用積分控制，卻沒有量測",
+                fix="把它加入量測的輸出，或改用沒有積分的狀態回授",
             )
     if estimator.current and estimator._outputs[1].any():
         raise LinearSystemError(
             "輸入會立刻影響量測，而估計值又使用這一次的量測，控制器的輸出因此和自己有關",
-            fix="設計估計器時填入 current=False",
+            fix="設計估計器時，不使用這一次的量測（current=False）",
         )
     return OutputFeedback(feedback, estimator)
 
@@ -418,7 +430,7 @@ def _entering(system: LinearSystem, noise: Any, noise_input: Any) -> np.ndarray:
     """``F``，使 ``Fᵀ F`` 是干擾對各狀態的共變異數。"""
     n = system.order
     if noise_input is None:
-        return _square_root(_weight("干擾 process_noise", noise, n, reason=_NOT_COVARIANCE))
+        return _square_root(_weight("干擾的變異數 Q", noise, n, reason=_NOT_COVARIANCE))
     g = _numbers("noise_input", noise_input)
     if g.ndim == 1:
         g = g[:, None]
@@ -427,7 +439,7 @@ def _entering(system: LinearSystem, noise: Any, noise_input: Any) -> np.ndarray:
             f"noise_input 的大小是 {'×'.join(map(str, g.shape)) or '一個數字'}，應有 {n} 列",
             fix="每個狀態一列、每個干擾一行，例如 system.b",
         )
-    q = _weight("干擾 process_noise", noise, g.shape[1], reason=_NOT_COVARIANCE)
+    q = _weight("干擾的變異數 Q", noise, g.shape[1], reason=_NOT_COVARIANCE)
     return _square_root(q) @ g.T
 
 
@@ -436,7 +448,7 @@ def _noise(
 ) -> tuple[np.ndarray, np.ndarray]:
     root = _entering(system, process, noise_input)
     reason = "量測須有雜訊，變異數大於 0"
-    return root, _weight("量測雜訊 measurement_noise", measurement, count, True, reason)
+    return root, _weight("量測雜訊的變異數 R", measurement, count, True, reason)
 
 
 def _updated(

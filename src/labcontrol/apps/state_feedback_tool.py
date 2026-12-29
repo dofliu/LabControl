@@ -6,13 +6,14 @@ import enum
 import itertools
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
 
-from labcontrol.analysis.frequency import frequency_response
+from labcontrol.analysis.estimation import OutputFeedback
+from labcontrol.analysis.frequency import Margins, frequency_response
 from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.statefeedback import StateFeedback, lqr, place_poles
 from labcontrol.analysis.systems import LinearSystem, LinearSystemError
@@ -41,8 +42,9 @@ from labcontrol.blocks.control import feedback_params
 
 TITLES = ("項目", "數值", "單位", "說明")
 # 加入工作區時接在系統名稱後面的文字
-_GAIN, _REFERENCE, _INTEGRAL = "狀態的增益", "命令的倍率", "積分的增益"
+STATE_GAIN, _REFERENCE, INTEGRAL_GAIN = "狀態的增益", "命令的倍率", "積分的增益"
 _STATES, _STEP = "狀態輸出", "步階響應"
+_CLOSED_POLES = "閉迴路的極點"
 _TIME = "時間 (s)"
 _MOST_GAINS = 40  # 增益更多時不逐一列出
 _MOST_CHOICES = 60  # 選單中最多列出幾種輸出的組合
@@ -197,7 +199,7 @@ def analyse(item: NamedSystem, settings: FeedbackSettings) -> Outcome:
     try:
         found = design(item.system, **options)
     except LinearSystemError as error:  # 仍可查看原本的極點，才知道如何修改設定
-        charts = _pole_charts(item.system) if item.system.order else ()
+        charts = pole_charts(item.system, {}) if item.system.order else ()
         return Outcome((), charts, TITLES, (), problem=str(error))
     notes = list(found.notes)
     if _needs_states(item.system):
@@ -206,7 +208,7 @@ def analyse(item: NamedSystem, settings: FeedbackSettings) -> Outcome:
             f"模組需要受控體全部的狀態。加入工作區後，「{name}」的輸出就是全部的狀態，"
             "可以一起加入方塊圖"
         )
-    curves, loop = _curves(found), _loop_charts(found)
+    curves, loop = _curves(found), loop_charts(found)
     notes += curves.notes
     if item.system.inputs > 1:
         notes.append("輸入不只一個，沒有單一的裕度，因此沒有列出裕度與開迴路的波德圖")
@@ -215,7 +217,11 @@ def analyse(item: NamedSystem, settings: FeedbackSettings) -> Outcome:
         params["period"] = tidy_period(params["period"])
     return Outcome(
         _results(item, found, curves),
-        (*_step_charts(found, curves), *_pole_charts(item.system, found), *loop),
+        (
+            *_step_charts(found, curves),
+            *pole_charts(item.system, {_CLOSED_POLES: found.poles}),
+            *loop,
+        ),
         TITLES,
         tuple(_rows(found, curves)),
         tuple(notes),
@@ -234,13 +240,16 @@ def _results(
     name = item.name
     results: list[Variable | NamedSystem] = [
         Variable(
-            f"{name}_{_GAIN}", found.gain, note=f"「{name}」的狀態回授，每個輸入一列、每個狀態一行"
+            f"{name}_{STATE_GAIN}",
+            found.gain,
+            note=f"「{name}」的狀態回授，每個輸入一列、每個狀態一行",
         )
     ]
     follow = _follow(found)
     if follow is not None:
         kind, matrix = follow
-        text = f"「{name}」的狀態回授，每個輸入一列、每個命令一行"
+        which = "、".join(str(i + 1) for i in found.tracked)
+        text = f"「{name}」的狀態回授，每個輸入一列、每個命令一行，命令依序是輸出 {which}"
         results.append(Variable(f"{name}_{kind}", matrix, note=text))
     if _needs_states(item.system):
         text = f"「{name}」，輸出改成全部的狀態"
@@ -261,7 +270,7 @@ def _results(
 
 def _follow(found: StateFeedback) -> tuple[str, np.ndarray] | None:
     if found.integral_gain is not None:
-        return _INTEGRAL, found.integral_gain
+        return INTEGRAL_GAIN, found.integral_gain
     return None if found.reference_gain is None else (_REFERENCE, found.reference_gain)
 
 
@@ -312,14 +321,14 @@ def _curves(found: StateFeedback) -> _Curves:
 
 
 def _rows(found: StateFeedback, curves: _Curves) -> Iterable[tuple[str, ...]]:
-    yield from _gain_rows(_GAIN, found.gain, "狀態")
+    yield from gain_rows(STATE_GAIN, found.gain, "狀態")
     follow = _follow(found)
     if follow is not None:
-        yield from _gain_rows(*follow, "命令")
+        yield from gain_rows(*follow, "命令")
     if found.plant.sample_time is not None:
         yield "取樣週期", number(found.plant.sample_time), "s", "控制器每隔這段時間計算一次"
-    yield from _pole_rows(found)
-    yield from _margin_rows(found)
+    yield from pole_rows(found.disturbance, _CLOSED_POLES)
+    yield from margin_rows(found)
     most = max((abs(r.values).max() for row in curves.efforts for r in row), default=0.0)
     for j, output in enumerate(found.tracked):
         single = len(found.tracked) == 1
@@ -342,17 +351,20 @@ def _rows(found: StateFeedback, curves: _Curves) -> Iterable[tuple[str, ...]]:
             text = "命令改變 1 時，圖中離 0 最遠的值"
             yield f"控制器最大的輸出{where}", number(largest), "", text
     if found.tracked:
-        yield from _disturbance_rows(found)
+        cancelled = found.tracked if found.integral_gain is not None else ()
+        yield from disturbance_rows(found.disturbance, found.tracked, cancelled)
 
 
-def _gain_rows(name: str, matrix: np.ndarray, column: str) -> Iterable[tuple[str, ...]]:
+def gain_rows(
+    name: str, matrix: np.ndarray, column: str, row: str = "輸入"
+) -> Iterable[tuple[str, ...]]:
     if matrix.size > _MOST_GAINS:
         size = "×".join(map(str, matrix.shape))
         yield name, f"{size} 的矩陣", "", "加入工作區後可以查看全部的內容"
         return
     matrix = _cleaned(matrix, np.abs(matrix).max())
     for i, j in np.ndindex(matrix.shape):
-        lead = f"輸入 {i + 1}，" if len(matrix) > 1 else ""
+        lead = f"{row} {i + 1}，" if len(matrix) > 1 else ""
         yield name, number(matrix[i, j]), "", f"{lead}{column} {j + 1}"
 
 
@@ -360,20 +372,20 @@ def _cleaned(values: np.ndarray, most: float) -> np.ndarray:
     return np.where(np.abs(values) <= _TINY * most, 0.0, values)
 
 
-def _pole_rows(found: StateFeedback) -> Iterable[tuple[str, ...]]:
-    unit = "rad/s" if found.plant.continuous else ""
-    for mode in found.disturbance.modes:
+def pole_rows(system: LinearSystem, title: str) -> Iterable[tuple[str, ...]]:
+    unit = "rad/s" if system.continuous else ""
+    for mode in system.modes:
         if mode.pole.imag < 0:
             continue
-        name = "閉迴路的極點" + (f"（重複 {mode.count} 次）" if mode.count > 1 else "")
+        name = title + (f"（重複 {mode.count} 次）" if mode.count > 1 else "")
         text = f"時間常數 {number(mode.time_constant)} s"
         if mode.pole.imag:
             text += f"，自然頻率 {number(mode.frequency)} rad/s，阻尼比 {number(mode.damping)}"
         yield name, pair_text(mode.pole), unit, text
 
 
-def _margin_rows(found: StateFeedback) -> Iterable[tuple[str, ...]]:
-    limits = _margins(found)
+def margin_rows(found: StateFeedback | OutputFeedback) -> Iterable[tuple[str, ...]]:
+    limits = margins_of(found)
     if limits is None:
         return
     if math.isinf(limits.gain_margin):
@@ -393,7 +405,7 @@ def _margin_rows(found: StateFeedback) -> Iterable[tuple[str, ...]]:
     yield "靈敏度的最大值", number(limits.sensitivity_peak), "", "一般以不超過 2 為原則"
 
 
-def _margins(found: StateFeedback) -> Any:
+def margins_of(found: StateFeedback | OutputFeedback) -> Margins | None:
     """只有一個輸入而且有回授時才有；不能計算的原因已經在 ``notes`` 中。"""
     if not found.open_loop.c.any():
         return None
@@ -403,14 +415,24 @@ def _margins(found: StateFeedback) -> Any:
         return None
 
 
-def _disturbance_rows(found: StateFeedback) -> Iterable[tuple[str, ...]]:
-    gain = found.disturbance.steady_gain
-    for output, given in itertools.product(found.tracked, range(gain.shape[1])):
+def disturbance_rows(
+    system: LinearSystem, outputs: Sequence[int], cancelled: Sequence[int], which: str = ""
+) -> Iterable[tuple[str, ...]]:
+    """``system`` 由干擾到輸出；``cancelled`` 是以積分消除影響的輸出。"""
+    gain = system.steady_gain
+    # 各狀態的影響不互相抵消時的大小；相比之下很小的值只是捨入誤差
+    settled = np.linalg.inv(system._origin * np.eye(system.order) - system.a)
+    reach = abs(system.c) @ abs(settled) @ abs(system.b) + abs(system.d)
+    for output, given in itertools.product(outputs, range(gain.shape[1])):
         value = gain[output, given]
-        parts = [f"輸出 {output + 1}"] if len(found.tracked) > 1 else []
+        parts = [f"輸出 {output + 1}"] if len(outputs) > 1 else []
         parts += [f"輸入 {given + 1}"] if gain.shape[1] > 1 else []
+        parts += [which] if which else []
         where = f"（{'，'.join(parts)}）" if parts else ""
-        if found.integral_gain is not None and abs(value) < _ROUNDING * max(1, abs(gain).max()):
+        limit = _TINY * reach[output, given]
+        if output in cancelled:
+            limit = _ROUNDING * max(1, abs(gain).max())
+        if abs(value) <= limit:
             value = 0.0
         text = "受控體的輸入端固定多出 1 時，輸出最後的改變量"
         yield f"干擾的影響{where}", number(value), "", text
@@ -455,17 +477,16 @@ def _step_charts(found: StateFeedback, curves: _Curves) -> Iterable[Chart]:
         yield Chart(tuple(drawn), _TIME, f"控制器的輸出{label}", title=title)
 
 
-def _pole_charts(system: LinearSystem, found: StateFeedback | None = None) -> tuple[Chart, ...]:
-    traces = [marks("原本的極點", system.poles, cross=True)]
-    points = system.poles
-    if found is not None:
-        traces.append(marks("閉迴路的極點", found.poles, cross=True))
-        points = np.concatenate([points, found.poles])
+def pole_charts(system: LinearSystem, found: Mapping[str, np.ndarray]) -> tuple[Chart, ...]:
+    """``found`` 是各組極點的名稱與位置，和原本的極點畫在一起。"""
+    groups = {"原本的極點": system.poles, **found}
+    traces = [marks(name, poles, cross=True) for name, poles in groups.items()]
+    points = np.concatenate(list(groups.values()))
     return (plane_chart(traces, points, system.continuous, "極點"),)
 
 
-def _loop_charts(found: StateFeedback) -> tuple[Chart, ...]:
-    limits = _margins(found)
+def loop_charts(found: StateFeedback | OutputFeedback) -> tuple[Chart, ...]:
+    limits = margins_of(found)
     if limits is None:
         return ()
     charts = bode(frequency_response(found.open_loop), FrequencySettings(), limits)
@@ -480,7 +501,7 @@ def program(item: NamedSystem, settings: FeedbackSettings) -> str:
     design, options = _options(settings)
     name = item.name
     integral = settings.command is Command.INTEGRAL
-    gain, kept = f"{name}_{_GAIN}", f"{name}_{_INTEGRAL if integral else _REFERENCE}"
+    gain, kept = f"{name}_{STATE_GAIN}", f"{name}_{INTEGRAL_GAIN if integral else _REFERENCE}"
     states, closed, step = f"{name}_{_STATES}", f"{name}_{CLOSED}", f"{name}_{_STEP}"
     script = Script(None, (gain, kept, states, closed, step), (item,))
     found = script.temporary("found")

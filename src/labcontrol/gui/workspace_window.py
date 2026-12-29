@@ -300,6 +300,14 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.design_state_feedback,
             "以極點的位置或權重（LQR）求狀態回授的增益，可以加上積分控制，並可加入方塊圖",
         )
+        self.estimation_action = action(
+            "狀態估計…",
+            "狀態估計",
+            "Ctrl+Shift+O",
+            self.design_estimator,
+            "由部分的量測估計全部的狀態，以極點的位置或雜訊（卡爾曼濾波）求增益；"
+            "可以和狀態回授組合並檢查裕度，並可加入方塊圖",
+        )
         self.discretize_action = action(
             "離散化…",
             "離散化",
@@ -363,6 +371,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.locus_action,
             self.tuning_action,
             self.feedback_action,
+            self.estimation_action,
             self.discretize_action,
             self.convert_action,
             self.place_action,
@@ -818,6 +827,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         return self._analyse_system(
             "無法設計狀態回授", partial(StateFeedbackDialog, place=self._place)
         )
+
+    def design_estimator(self) -> bool:
+        """開啟狀態估計的設計，由選取的系統開始；回傳是否加入了結果。"""
+        from labcontrol.gui.estimation_dialog import EstimationDialog  # 會載入 scipy.optimize
+
+        build = partial(EstimationDialog, place=self._place, variables=self.workspace.variables)
+        return self._analyse_system("無法設計狀態估計", build)
 
     def discretize_system(self) -> bool:
         """開啟離散化，由選取的系統開始；回傳是否加入了結果。"""
