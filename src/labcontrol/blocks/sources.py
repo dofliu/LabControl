@@ -17,6 +17,7 @@ from labcontrol.core.signalunits import (
     Known,
     agree,
     difference,
+    levels,
     multiply,
     named,
     total,
@@ -29,6 +30,7 @@ from labcontrol.core.spec import (
     SampleTime,
     exact_seconds,
 )
+from labcontrol.core.units import Temperature
 
 _CATEGORY = "訊號源"
 _Y = PortSpec("y", "輸出")
@@ -54,7 +56,14 @@ class Constant(Block):
         "constant",
         "常數",
         "輸出固定的純量、向量或矩陣",
-        _param("value", "數值", 1.0, kind=ParamKind.ARRAY, ndim=(0, 1, 2)),
+        _param(
+            "value",
+            "數值",
+            1.0,
+            kind=ParamKind.ARRAY,
+            ndim=(0, 1, 2),
+            temperature=Temperature.ABSOLUTE,
+        ),
         outputs=(PortSpec("y", "輸出", shape=None),),
         sample_time=SampleTime.constant(),
     )
@@ -78,8 +87,8 @@ class Step(Block):
         "步階",
         "在步階時刻由初始值跳到最終值",
         _param("step_time", "步階時刻", 1.0, "s"),
-        _param("initial_value", "初始值", 0.0),
-        _param("final_value", "最終值", 1.0),
+        _param("initial_value", "初始值", 0.0, temperature=Temperature.ABSOLUTE),
+        _param("final_value", "最終值", 1.0, temperature=Temperature.ABSOLUTE),
     )
 
     def prepare(self) -> None:
@@ -88,7 +97,7 @@ class Step(Block):
         self._after = np.float64(self.params["final_value"])
 
     def infer_units(self, u: Units, p: Units) -> Units:
-        return {"y": agree(p["initial_value"], p["final_value"])}
+        return {"y": levels(self.spec, p, "initial_value", "final_value")}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._after if t >= self._at else self._before,)
@@ -106,7 +115,7 @@ class Ramp(Block):
         "開始時刻之前維持初始值，之後以固定斜率變化",
         _param("start_time", "開始時刻", 0.0, "s"),
         _param("slope", "斜率（每秒）", 1.0),
-        _param("initial_value", "初始值", 0.0),
+        _param("initial_value", "初始值", 0.0, temperature=Temperature.ABSOLUTE),
     )
 
     def prepare(self) -> None:
@@ -136,10 +145,10 @@ class Sine(Block):
         "sine",
         "正弦",
         "輸出 = 偏移 + 振幅 × sin(2π × 頻率 × 時間 + 相位)",
-        _param("amplitude", "振幅", 1.0),
+        _param("amplitude", "振幅", 1.0, temperature=Temperature.DIFFERENCE),
         _param("frequency", "頻率", 1.0, "Hz", minimum=0.0, maximum=1 / _MIN_PERIOD),
         _param("phase", "相位", 0.0, "rad"),
-        _param("bias", "偏移", 0.0),
+        _param("bias", "偏移", 0.0, temperature=Temperature.ABSOLUTE),
     )
 
     def infer_units(self, u: Units, p: Units) -> Units:
@@ -205,10 +214,10 @@ class Square(_Periodic):
         "square",
         "方波",
         "在「偏移 + 振幅」與「偏移 - 振幅」之間切換，各占半個週期",
-        _param("amplitude", "振幅", 1.0),
+        _param("amplitude", "振幅", 1.0, temperature=Temperature.DIFFERENCE),
         _param("period", "週期", 1.0, "s", minimum=_MIN_PERIOD),
         _param("start_time", "起始時刻", 0.0, "s", description="高位半週期開始的時刻"),
-        _param("bias", "偏移", 0.0),
+        _param("bias", "偏移", 0.0, temperature=Temperature.ABSOLUTE),
     )
 
     def prepare(self) -> None:
@@ -233,8 +242,8 @@ class Pulse(_Periodic):
         "pulse",
         "脈衝",
         "由起始時刻開始，每個週期先輸出高位再回到低位，可限制次數",
-        _param("low", "低位", 0.0),
-        _param("high", "高位", 1.0),
+        _param("low", "低位", 0.0, temperature=Temperature.ABSOLUTE),
+        _param("high", "高位", 1.0, temperature=Temperature.ABSOLUTE),
         _param("period", "週期", 1.0, "s", minimum=_MIN_PERIOD),
         _param("duty", "占空比", 0.5, "1", minimum=0.0, maximum=1.0),
         _param("start_time", "起始時刻", 0.0, "s"),
@@ -253,7 +262,7 @@ class Pulse(_Periodic):
         return segment if self._last is None else min(segment, self._last)
 
     def infer_units(self, u: Units, p: Units) -> Units:
-        return {"y": agree(p["low"], p["high"])}
+        return {"y": levels(self.spec, p, "low", "high")}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (self._levels[self._segment(t) % 2],)

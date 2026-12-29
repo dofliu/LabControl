@@ -21,11 +21,13 @@ from labcontrol.core.units import (
     coherent_product,
     coherent_unit,
     comparable,
+    entered_temperature,
     is_temperature,
 )
 
 if TYPE_CHECKING:
     from labcontrol.core.block import Block
+    from labcontrol.core.spec import BlockSpec
 
 Port = tuple[str, str]  # （模組識別碼，埠名稱）
 _TEMPERATURES = {Temperature.ABSOLUTE: "溫度", Temperature.DIFFERENCE: "溫差"}
@@ -80,6 +82,24 @@ def agree(*terms: Known) -> Known:
         elif "rad" in term.text and "rad" not in merged.text:  # rad/s 比 1/s 清楚
             merged = replace(term, temperature=merged.temperature)
     return merged
+
+
+def levels(block: BlockSpec, p: Mapping[str, Known], *names: str) -> Known:
+    """同一個訊號的幾個數值，例如步階的初始值與最終值；單位必須相同。
+
+    其他單位的 0 都相同，溫度則不然：最終值是 25 °C 而初始值只填 0 時，會由 0 K 開始。
+    """
+    found = agree(*(p[name] for name in names))
+    celsius = next((p[x] for x in names if p[x] and _absolute(p[x].temperature)), None)
+    plain = [x.label for x in block.params if x.name in names and p[x.name] is None]
+    if celsius is not None and plain:
+        raise UnitMismatch(
+            f"{celsius.origin}是溫度，但參數「{'」「'.join(plain)}」只填數字，會視為 K，"
+            "例如 0 是 -273.15 °C",
+            fix="同時填寫單位，例如 °C",
+            block="",
+        )
+    return found
 
 
 def total(*terms: tuple[int, Known]) -> Known:
@@ -149,10 +169,8 @@ def is_kelvin(text: str) -> bool:
 
 @lru_cache(maxsize=1024)
 def param_unit(unit: str) -> SignalUnit:
-    """使用者輸入的單位所對應的 SI 單位；只有寫明溫差（delta_degC）時才知道是溫差。"""
-    text = coherent_unit(unit)
-    explicit = is_kelvin(text) and ("delta_" in unit or "Δ" in unit)
-    return SignalUnit(text, Temperature.DIFFERENCE if explicit else None)
+    """使用者輸入的單位所對應的 SI 單位。°C 是溫度，delta_degC 是溫差，K 無法分辨。"""
+    return SignalUnit(coherent_unit(unit), entered_temperature(unit))
 
 
 def infer_units(
@@ -175,7 +193,7 @@ def infer_units(
         for port in block.output_ports:
             if port.unit is not None:
                 units[block_id, port.name] = SignalUnit(port.unit, port.temperature)
-    given = {block_id: _param_units(b, params[block_id]) for block_id, b in blocks.items()}
+    given = {block_id: param_units(b.spec, params[block_id]) for block_id, b in blocks.items()}
 
     def source_unit(block_id: str, port: str) -> Known:
         source = links.get((block_id, port))
@@ -242,16 +260,18 @@ def _absolute(kind: Temperature | None) -> bool:
     return kind is Temperature.ABSOLUTE
 
 
-def _param_units(block: Block, params: Mapping[str, Any]) -> dict[str, Known]:
-    """每個參數的單位。規格沒有指定，使用者也只填數字時，不知道單位。"""
+def param_units(block: BlockSpec, params: Mapping[str, Any]) -> dict[str, Known]:
+    """每個參數的單位；``params`` 是使用者輸入的原值。規格沒有指定，使用者也只填數字時，不知道單位。"""
     result: dict[str, Known] = {}
-    for spec in block.spec.params:
+    for spec in block.params:
         value = params.get(spec.name)
         unit: Known = None
         if spec.unit is not None:
             unit = SignalUnit(spec.unit, spec.temperature)
         elif isinstance(value, Quantity):
             unit = param_unit(value.unit)
+            if spec.temperature is Temperature.DIFFERENCE:
+                unit = difference(unit)
         result[spec.name] = unit and replace(unit, origin=f"參數「{spec.label}」")
     return result
 

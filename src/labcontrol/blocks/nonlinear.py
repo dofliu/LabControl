@@ -8,8 +8,9 @@ from __future__ import annotations
 import numpy as np
 
 from labcontrol.core.block import Block, BlockState, InitContext, Signals, Units
-from labcontrol.core.signalunits import agree, total
+from labcontrol.core.signalunits import agree, levels, total
 from labcontrol.core.spec import BlockSpec, ParameterError, ParamKind, ParamSpec, PortSpec
+from labcontrol.core.units import Temperature
 
 _CATEGORY = "非線性與查表"
 
@@ -40,8 +41,22 @@ class Saturation(Block):
             ParamKind.CHOICE,
             choices={"both": "上下限都有", "upper": "只有上限", "lower": "只有下限"},
         ),
-        ParamSpec("lower", "下限", -1.0, tunable=True, description="限制包含下限時使用"),
-        ParamSpec("upper", "上限", 1.0, tunable=True, description="限制包含上限時使用"),
+        ParamSpec(
+            "lower",
+            "下限",
+            -1.0,
+            tunable=True,
+            description="限制包含下限時使用",
+            temperature=Temperature.ABSOLUTE,
+        ),
+        ParamSpec(
+            "upper",
+            "上限",
+            1.0,
+            tunable=True,
+            description="限制包含上限時使用",
+            temperature=Temperature.ABSOLUTE,
+        ),
     )
 
     def prepare(self) -> None:
@@ -58,8 +73,8 @@ class Saturation(Block):
 
     def infer_units(self, u: Units, p: Units) -> Units:
         limit = self.params["limit"]
-        used = [p[name] for name in ("lower", "upper") if limit in (name, "both")]
-        return {"y": agree(u["u"], *used)}
+        used = [name for name in ("lower", "upper") if limit in (name, "both")]
+        return {"y": agree(u["u"], levels(self.spec, p, *used))}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (np.minimum(np.maximum(u[0], self._lower), self._upper),)
@@ -75,8 +90,8 @@ class DeadZone(Block):
         "dead_zone",
         "死區",
         "輸入在死區內時輸出 0，在死區外時輸出超出的部分",
-        ParamSpec("lower", "死區下限", -0.5, tunable=True),
-        ParamSpec("upper", "死區上限", 0.5, tunable=True),
+        ParamSpec("lower", "死區下限", -0.5, tunable=True, temperature=Temperature.ABSOLUTE),
+        ParamSpec("upper", "死區上限", 0.5, tunable=True, temperature=Temperature.ABSOLUTE),
     )
 
     def prepare(self) -> None:
@@ -90,7 +105,7 @@ class DeadZone(Block):
 
     def infer_units(self, u: Units, p: Units) -> Units:
         # 輸出是輸入減去死區的邊界。
-        return {"y": total((1, u["u"]), (-1, agree(p["lower"], p["upper"])))}
+        return {"y": total((1, u["u"]), (-1, levels(self.spec, p, "lower", "upper")))}
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         return (u[0] - np.minimum(np.maximum(u[0], self._lower), self._upper),)
@@ -111,10 +126,10 @@ class Hysteresis(Block):
         "hysteresis",
         "遲滯",
         "輸入升到上門檻時切到高位，降到下門檻時切回低位，中間保持不變",
-        ParamSpec("lower", "下門檻", -0.5, tunable=True),
-        ParamSpec("upper", "上門檻", 0.5, tunable=True),
-        ParamSpec("low_output", "低位輸出", 0.0, tunable=True),
-        ParamSpec("high_output", "高位輸出", 1.0, tunable=True),
+        ParamSpec("lower", "下門檻", -0.5, tunable=True, temperature=Temperature.ABSOLUTE),
+        ParamSpec("upper", "上門檻", 0.5, tunable=True, temperature=Temperature.ABSOLUTE),
+        ParamSpec("low_output", "低位輸出", 0.0, tunable=True, temperature=Temperature.ABSOLUTE),
+        ParamSpec("high_output", "高位輸出", 1.0, tunable=True, temperature=Temperature.ABSOLUTE),
         ParamSpec(
             "initial",
             "初始位置",
@@ -136,8 +151,8 @@ class Hysteresis(Block):
         self._low, self._high = self.params["low_output"], self.params["high_output"]
 
     def infer_units(self, u: Units, p: Units) -> Units:
-        agree(u["u"], p["lower"], p["upper"])
-        return {"y": agree(p["low_output"], p["high_output"])}
+        agree(u["u"], levels(self.spec, p, "lower", "upper"))
+        return {"y": levels(self.spec, p, "low_output", "high_output")}
 
     def initialize(self, context: InitContext) -> BlockState:
         (self._shape,) = context.input_shapes

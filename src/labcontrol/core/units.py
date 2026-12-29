@@ -206,6 +206,17 @@ def _has_offset(unit: str, parsed: Any) -> bool:
     )
 
 
+@lru_cache(maxsize=1024)
+def entered_temperature(unit: str) -> Temperature | None:
+    """由寫法判斷是溫度（例如 °C）或溫差（例如 delta_degC）；K 與其他單位無法判斷，回傳 None。"""
+    parsed = _parse(unit)
+    if not _is_temperature(parsed):
+        return None
+    if "delta_" in str(parsed):
+        return Temperature.DIFFERENCE
+    return Temperature.ABSOLUTE if _has_offset(unit, parsed) else None
+
+
 # 訊號的單位相乘後，優先使用的寫法。力矩與能量的因次相同，機構與馬達較常用力矩。
 _USUAL = (
     *("m", "kg", "A", "K", "N", "Pa", "W", "V", "ohm", "S", "F", "H", "N*m", "m/s", "m/s**2"),

@@ -27,7 +27,7 @@ from labcontrol.core.units import (
     conversion,
     is_temperature,
 )
-from labcontrol.engine.compiler import Plan, Signal
+from labcontrol.engine.compiler import Plan, Signal, Step
 from labcontrol.engine.execution import Execution
 
 _NUMERIC = (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)
@@ -124,8 +124,15 @@ def link_param(execution: Execution, binding: ParamBinding, given: ValueKind) ->
     if binding.unit is not None:
         if spec.kind not in (ParamKind.REAL, ParamKind.ARRAY):
             raise BindingError(f"{where}不能換算單位", fix="移除元件的單位", block=name)
-        convert = _conversion(binding.unit, spec.unit, spec.temperature, where, name)
-    link = ParamLink(execution, binding, spec, name, convert)
+    step = next(step for step in plan.steps if step.block_id == binding.block_id)
+    unit, temperature = param_quantity(step, spec)
+    warning = ""
+    if binding.unit is not None:
+        kind = temperature or spec.temperature_of(binding.unit)
+        convert, warning = _conversion(
+            binding.unit, unit, kind, where, name, derived=spec.unit is None
+        )
+    link = ParamLink(execution, binding, spec, name, convert, unit, temperature, warning)
     if spec.kind is ParamKind.ARRAY or binding.element:
         value = execution.params(binding.block_id)[spec.name]
         _check_element(where, np.shape(value), binding.element, name)
@@ -138,6 +145,14 @@ def link_param(execution: Execution, binding: ParamBinding, given: ValueKind) ->
         if link.convert(True) == link.convert(False):
             raise BindingError("開與關對應相同的值", fix="指定兩個不同的值", block=name)
     return link
+
+
+def param_quantity(step: Step, spec: ParamSpec) -> tuple[str | None, Temperature | None]:
+    """參數的單位與溫度的種類；規格沒有指定時，由使用者輸入的單位得到。"""
+    known = step.units.get(spec.name)
+    if spec.unit is not None or known is None:
+        return spec.unit, spec.temperature if spec.unit is not None else None
+    return known.text, known.temperature
 
 
 def _check_kinds(
@@ -180,19 +195,20 @@ class ParamLink:
         spec: ParamSpec,
         block_name: str,
         conversion: Conversion,
+        unit: str | None,
+        temperature: Temperature | None,
+        warning: str = "",
     ) -> None:
         self.binding, self.spec, self.block_name = binding, spec, block_name
+        self._unit, self.temperature = unit, temperature
+        self.warning = warning  # 單位可能有誤，但仍可使用
         self._execution, self._conversion = execution, conversion
         self._index = tuple(i - 1 for i in binding.element)
 
     @property
     def unit(self) -> str:
         """元件的值使用的單位；沒有單位時是空字串。"""
-        return _shown_unit(self.binding.unit, self.spec.unit)
-
-    @property
-    def temperature(self) -> Temperature | None:
-        return self.spec.temperature
+        return _shown_unit(self.binding.unit, self._unit)
 
     @property
     def limits(self) -> tuple[float | None, float | None]:
@@ -280,13 +296,15 @@ def link_signal(plan: Plan, binding: SignalBinding) -> SignalLink:
         )
     port = signal.port
     where = f"輸出「{port.label}」"
-    convert = Conversion(1.0)
+    convert, warning = Conversion(1.0), ""
     if binding.unit is not None:
         if port.kind is not SignalKind.NUMBER:
             raise BindingError(f"{where}不是數值，不能換算單位", fix="移除元件的單位", block=name)
-        convert = _conversion(binding.unit, port.unit, port.temperature, where, name)
+        convert, warning = _conversion(
+            binding.unit, port.unit, port.temperature, where, name, derived=signal.derived
+        )
     _check_element(where, signal.shape, binding.element, name)
-    return SignalLink(binding, signal, position, name, convert)
+    return SignalLink(binding, signal, position, name, convert, warning)
 
 
 class SignalLink:
@@ -299,8 +317,10 @@ class SignalLink:
         position: int,
         block_name: str,
         conversion: Conversion,
+        warning: str = "",
     ) -> None:
         self.binding, self.signal, self.block_name = binding, signal, block_name
+        self.warning = warning  # 單位可能有誤，但仍可使用
         self._position, self._conversion = position, conversion
         self._index = tuple(i - 1 for i in binding.element)
 
@@ -368,6 +388,8 @@ class SignalsLink:
 
     def __init__(self, binding: SignalsBinding, links: dict[str, SignalLink]) -> None:
         self.binding, self.links = binding, links
+        found = (f"訊號 {name}：{x.warning}" for name, x in links.items() if x.warning)
+        self.warning = next(found, "")
 
     def read(self, values: Sequence[Any]) -> dict[str, float] | None:
         """同一時刻各變數的值，布林為 1 或 0；還沒有資料時是 None。"""
@@ -424,11 +446,24 @@ def _block_name(names: dict[str, str], block_id: str) -> str:
 
 
 def _conversion(
-    unit: str, target: str | None, temperature: Temperature | None, where: str, name: str
-) -> Conversion:
-    # 模型沒有指定單位時，視為該單位對應的 SI 單位，和輸入參數時的規則相同。
+    unit: str,
+    target: str | None,
+    temperature: Temperature | None,
+    where: str,
+    name: str,
+    *,
+    derived: bool,
+) -> tuple[Conversion, str]:
+    """換算的方式，以及單位可能有誤時的說明。"""
     try:
-        return conversion(unit, target, temperature)
+        try:
+            return conversion(unit, target, temperature), ""
+        except UnitError as error:
+            if not derived or target is None:
+                raise
+            # 推導得到的單位不符只是警告，先前可以使用的面板仍然可以使用。
+            warning = f"{where}的單位可能有誤：由模型推導是「{target}」。{error.reason}"
+            return conversion(unit, None, None), warning
     except UnitError as error:
         raise BindingError(
             f"{where}的單位有誤：{error.reason}", fix=error.fix, block=name

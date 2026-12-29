@@ -5,7 +5,7 @@ from __future__ import annotations
 import heapq
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import gcd, lcm
 from typing import Any
@@ -16,8 +16,9 @@ from labcontrol.blocks.hardware import HardwareBlock
 from labcontrol.core.block import Block, InitContext
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.hierarchy import SEPARATOR, expand
-from labcontrol.core.model import Connection, Model, PortRef, Problem, Severity
-from labcontrol.core.signals import Shape
+from labcontrol.core.model import CheckResult, Connection, Model, PortRef, Problem, Severity
+from labcontrol.core.signals import Shape, SignalKind
+from labcontrol.core.signalunits import SignalUnit, param_units
 from labcontrol.core.spec import PortSpec, SampleTime
 from labcontrol.io.device import Direction
 
@@ -52,6 +53,8 @@ class Signal:
 
     ``block_name`` 是來源模組的名稱；``label`` 在有多個輸出時再加上埠的名稱。由控制板計算的訊號，
     來源模組不在 ``Plan.steps`` 中，因此名稱記在這裡。
+
+    規格沒有指定單位時，``port`` 的單位是推導得到的，此時 ``derived`` 為 True；推導不出來時仍是 None。
     """
 
     ref: PortRef
@@ -59,6 +62,7 @@ class Signal:
     shape: Shape
     block_name: str
     label: str
+    derived: bool = False
 
 
 @dataclass(frozen=True)
@@ -66,7 +70,8 @@ class Step:
     """執行計畫中的一個模組。各 tuple 依埠的順序排列。
 
     ``sources`` 是輸入訊號的位置；沒有連接時為 None，改用 ``defaults`` 的值。
-    ``sample_time`` 已推導完成，不會是「繼承」。
+    ``sample_time`` 已推導完成，不會是「繼承」。``units`` 是各參數的單位，由使用者輸入的原值得到；
+    不知道時是 None。
     """
 
     block_id: str
@@ -76,6 +81,7 @@ class Step:
     defaults: tuple[Any, ...]
     input_shapes: tuple[Shape, ...]
     outputs: tuple[int, ...]
+    units: Mapping[str, SignalUnit | None] = field(default_factory=dict)
 
     @property
     def context(self) -> InitContext:
@@ -109,6 +115,16 @@ class Plan:
         return {self.signals[i].ref: step.sample_time for step in self.steps for i in step.outputs}
 
 
+def _signal(ref: PortRef, port: PortSpec, block: Block, checked: CheckResult) -> Signal:
+    """訊號的單位在這裡補上推導的結果，記錄、面板與分析因此都使用相同的單位。"""
+    unit = checked.units.get(ref)
+    derived = port.unit is None and unit is not None and port.kind is SignalKind.NUMBER
+    label = _label(block, port)
+    if derived:
+        port = replace(port, unit=unit.text, temperature=unit.temperature)
+    return Signal(ref, port, checked.shapes[ref], block.name, label, derived)
+
+
 def _label(block: Block, port: PortSpec) -> str:
     return f"{block.name}：{port.label}" if len(block.output_ports) > 1 else block.name
 
@@ -133,9 +149,7 @@ def compile_model(model: Model) -> Plan:
     times = _resolve_sample_times(blocks, links)
 
     signals = tuple(
-        Signal(
-            ref, port, checked.shapes[ref], blocks[block_id].name, _label(blocks[block_id], port)
-        )
+        _signal(ref, port, blocks[block_id], checked)
         for block_id in blocks
         for port in blocks[block_id].output_ports
         for ref in [PortRef(block_id, port.name)]
@@ -157,6 +171,7 @@ def compile_model(model: Model) -> Plan:
             ),
             shapes,
             tuple(position[PortRef(block_id, port.name)] for port in block.output_ports),
+            param_units(block.spec, flat.leaves[block_id].params),
         )
 
     index = {block_id: i for i, block_id in enumerate(dict.fromkeys(x for x, _ in order))}

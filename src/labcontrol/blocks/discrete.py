@@ -20,6 +20,7 @@ from labcontrol.core.spec import (
     SampleTime,
     exact_seconds,
 )
+from labcontrol.core.units import Temperature
 
 _CATEGORY = "離散動態"
 _KIND = ParamSpec(
@@ -75,7 +76,14 @@ class UnitDelay(Sampled):
         "輸出前一個取樣時刻的輸入，第一次輸出初始值",
         PortSpec("u", "輸入", shape=None, feedthrough=False),
         PortSpec("y", "輸出", shape=None),
-        ParamSpec("initial_value", "初始值", 0.0, ParamKind.ARRAY, ndim=(0, 1, 2)),
+        ParamSpec(
+            "initial_value",
+            "初始值",
+            0.0,
+            ParamKind.ARRAY,
+            ndim=(0, 1, 2),
+            temperature=Temperature.ABSOLUTE,
+        ),
         _KIND,
     )
 

@@ -28,6 +28,7 @@ from labcontrol.core.units import (
     Temperature,
     UnitError,
     conversion,
+    entered_temperature,
     is_si,
     is_temperature,
 )
@@ -131,7 +132,9 @@ class PortSpec:
                     f"埠「{self.name}」的預設值不合規格：{error.reason}", fix=error.fix
                 ) from error
             _require(
-                bool(np.isfinite(value)), f"埠「{self.name}」的預設值不是有限的數值", "改用有限的數值"
+                bool(np.isfinite(value)),
+                f"埠「{self.name}」的預設值不是有限的數值",
+                "改用有限的數值",
             )
 
     def check(self, value: Any, shape: Shape | None = None, block: str | None = None) -> Any:
@@ -180,6 +183,7 @@ class PortSpec:
 
 
 def _check_temperature(where: str, unit: str | None, temperature: Temperature | None) -> None:
+    """``unit`` 是 None 時只有參數可以指定溫度或溫差，見 ``ParamSpec``。"""
     # 單位是否真的是溫度需要 pint 判斷，由 BlockSpec.check_units 檢查。
     _require(
         temperature is None or (isinstance(temperature, Temperature) and unit is not None),
@@ -213,6 +217,8 @@ class ParamSpec:
 
     ``choices`` 是「存檔用的值 → 顯示名稱」。``ndim`` 是陣列允許的維度數。
     單位為 K 的參數須以 ``temperature`` 指明是溫度或溫差；溫度沒有設定下限時，下限為 0 K。
+    沒有指定單位的參數也可以設定 ``temperature``，表示使用者以 °C 輸入時的意義；沒有設定時，
+    例如增益，拒絕 °C。以 delta_degC 輸入的一律是溫差。
     ``multiline`` 表示文字可能有多行，編輯時使用較大的欄位。
     """
 
@@ -237,8 +243,9 @@ class ParamSpec:
         where = f"參數「{self.name}」"
         _check_type(f"{where}的 kind", self.kind, ParamKind)
         numeric = self.kind in (ParamKind.REAL, ParamKind.INTEGER, ParamKind.ARRAY)
-        _check_temperature(where, self.unit, self.temperature)
-        if self.temperature is Temperature.ABSOLUTE and self.minimum is None:
+        _check_temperature(where, self.unit or ("K" if numeric else None), self.temperature)
+        absolute = self.temperature is Temperature.ABSOLUTE and self.unit is not None
+        if absolute and self.minimum is None:
             object.__setattr__(self, "minimum", 0.0)
         limits = [x for x in (self.minimum, self.maximum) if x is not None]
         _require(
@@ -299,11 +306,15 @@ class ParamSpec:
         array = self._to_array(value, shown, block)
         if self.kind is ParamKind.INTEGER:
             if convert != Conversion(1.0):
-                raise self._error("是整數，不能做單位換算", f"直接以「{self.unit or 1}」輸入", block)
+                raise self._error(
+                    "是整數，不能做單位換算", f"直接以「{self.unit or 1}」輸入", block
+                )
             self._check_range(array, shown, block)
             return int(value)
         with np.errstate(over="ignore"):
             array = np.asarray(convert.apply(array))
+        if self.unit is None and convert.offset and np.any(array < 0):
+            raise self._error(f"的值「{shown}」低於絕對零度", "輸入 -273.15 °C 以上的溫度", block)
         self._check_range(array, shown, block)
         if self.kind is ParamKind.REAL:
             return float(array)
@@ -340,7 +351,9 @@ class ParamSpec:
         if not np.all(np.isfinite(array)):
             raise self._error(f"的值「{shown}」不是有限的數值", "改用有限的數值", block)
         low, high = self.minimum, self.maximum
-        too_low = low is not None and np.any(array <= low if self.exclusive_minimum else array < low)
+        too_low = low is not None and np.any(
+            array <= low if self.exclusive_minimum else array < low
+        )
         too_high = high is not None and np.any(
             array >= high if self.exclusive_maximum else array > high
         )
@@ -364,9 +377,15 @@ class ParamSpec:
         if self.kind in (ParamKind.BOOLEAN, ParamKind.TEXT, ParamKind.CHOICE):
             raise self._error(f"不能有單位（收到「{unit}」）", "移除單位", block)
         try:
-            return conversion(unit, self.unit, self.temperature)
+            return conversion(unit, self.unit, self.temperature_of(unit))
         except UnitError as error:
             raise self._error(f"的單位有誤：{error.reason}", error.fix, block) from error
+
+    def temperature_of(self, unit: str) -> Temperature | None:
+        """以 ``unit`` 輸入時，數值是溫度或溫差。"""
+        if self.unit is None and self.temperature is Temperature.ABSOLUTE:
+            return entered_temperature(unit) or self.temperature
+        return self.temperature
 
     def _type_error(self, shown: str, block: str | None) -> ParameterError:
         name = _KIND_NAMES[self.kind]
@@ -462,7 +481,10 @@ class BlockSpec:
         )
         for field in ("label", "category", "description"):
             _require(
-                bool(getattr(self, field).strip()), f"沒有填寫 {field}", f"填入 {field}", self.type_id
+                bool(getattr(self, field).strip()),
+                f"沒有填寫 {field}",
+                f"填入 {field}",
+                self.type_id,
             )
         _require(
             type(self.version) is int and self.version >= 1,

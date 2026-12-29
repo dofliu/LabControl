@@ -25,7 +25,7 @@ from labcontrol.apps.paramtext import describe_param, describe_range, parse_para
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model
 from labcontrol.core.spec import ParameterError, ParamKind, ParamSpec
-from labcontrol.core.units import Quantity
+from labcontrol.core.units import Quantity, Temperature, entered_temperature, is_temperature
 from labcontrol.gui.labels import Hint, plain_label, set_color
 from labcontrol.gui.property_form import PropertyForm
 
@@ -134,6 +134,19 @@ class ParamForm(PropertyForm):
                 changed[name] = value
         return changed
 
+    def _si_text(self, spec: ParamSpec, unit: str) -> str:
+        """沒有指定單位的參數，換算後數值的單位；溫度另外說明視為溫度或溫差。"""
+        if not is_temperature(unit):
+            return "（SI 單位）"
+        kind = entered_temperature(unit)
+        if spec.temperature is Temperature.DIFFERENCE:
+            return " K（溫差）"
+        if kind is Temperature.ABSOLUTE:
+            return " K（溫度）；要輸入溫差時，單位改用 delta_degC"
+        if kind is Temperature.DIFFERENCE:
+            return " K（溫差）"
+        return " K（無法分辨溫度或溫差）；溫度可以改用 °C，溫差改用 delta_degC"
+
     def _explain(self, name: str) -> None:
         spec, hint = self._specs[name], self.hints[name]
         try:
@@ -144,7 +157,7 @@ class ParamForm(PropertyForm):
         unit = self.units.get(name)
         parts = []
         if unit is not None and unit.text().strip():
-            suffix = "" if spec.unit is not None else "（SI 單位）"
+            suffix = "" if spec.unit is not None else self._si_text(spec, unit.text().strip())
             parts.append(f"等於 {describe_param(spec, spec.check(value))}{suffix}")
         if name in self._adjusted:
             parts.append(

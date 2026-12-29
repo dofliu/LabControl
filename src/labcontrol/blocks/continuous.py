@@ -10,7 +10,7 @@ import numpy as np
 from labcontrol.blocks.linear import StateSpaceBlock, TransferFunctionBlock, state_space_params
 from labcontrol.core.block import Block, BlockState, InitContext, Signals, Units
 from labcontrol.core.signals import Shape, SignalError, describe_shape
-from labcontrol.core.signalunits import SECOND, agree, multiply, named
+from labcontrol.core.signalunits import SECOND, agree, levels, multiply, named
 from labcontrol.core.spec import (
     BlockSpec,
     ParameterError,
@@ -19,6 +19,7 @@ from labcontrol.core.spec import (
     PortSpec,
     SampleTime,
 )
+from labcontrol.core.units import Temperature
 
 _CATEGORY = "連續動態"
 _LIMITS = {"none": "沒有限制", "upper": "只有上限", "lower": "只有下限", "both": "上下限都有"}
@@ -57,10 +58,31 @@ class Integrator(Block):
         "輸出 = 初始值 + 輸入對時間的積分，可設定上下限",
         (PortSpec("u", "輸入", shape=None, feedthrough=False),),
         (PortSpec("y", "輸出", shape=None),),
-        ParamSpec("initial_value", "初始值", 0.0, ParamKind.ARRAY, ndim=(0, 1, 2)),
+        ParamSpec(
+            "initial_value",
+            "初始值",
+            0.0,
+            ParamKind.ARRAY,
+            ndim=(0, 1, 2),
+            temperature=Temperature.ABSOLUTE,
+        ),
         ParamSpec("limit", "限制", "none", ParamKind.CHOICE, choices=_LIMITS),
-        ParamSpec("lower", "下限", -1.0, tunable=True, description="限制包含下限時使用"),
-        ParamSpec("upper", "上限", 1.0, tunable=True, description="限制包含上限時使用"),
+        ParamSpec(
+            "lower",
+            "下限",
+            -1.0,
+            tunable=True,
+            description="限制包含下限時使用",
+            temperature=Temperature.ABSOLUTE,
+        ),
+        ParamSpec(
+            "upper",
+            "上限",
+            1.0,
+            tunable=True,
+            description="限制包含上限時使用",
+            temperature=Temperature.ABSOLUTE,
+        ),
     )
 
     def prepare(self) -> None:
@@ -88,10 +110,10 @@ class Integrator(Block):
 
     def infer_units(self, u: Units, p: Units) -> Units:
         limit = self.params["limit"]
-        used = [p[name] for name in ("lower", "upper") if limit in (name, "both")]
+        used = [name for name in ("lower", "upper") if limit in (name, "both")]
         # 變化量看不出是溫度或溫差，由初始值與上下限決定。
         change = named(multiply((u["u"], 1), (SECOND, 1)), "輸入對時間的積分", u["u"])
-        return {"y": agree(p["initial_value"], *used, change)}
+        return {"y": agree(levels(self.spec, p, "initial_value", *used), change)}
 
     def initialize(self, context: InitContext) -> BlockState:
         initial = self.params["initial_value"]

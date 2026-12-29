@@ -52,7 +52,7 @@
       "properties": {
         "maximum": 300,
         "minimum": 0,
-        "title": "轉速（rad/s）",
+        "title": "轉速",
         "zones": "250 至 300 = 黃 偏高"
       }
     },
@@ -66,7 +66,7 @@
       "properties": {
         "maximum": 15,
         "minimum": -15,
-        "title": "電流（A）",
+        "title": "電流",
         "zones": "-15 至 -10 = 紅 過大\n10 至 15 = 紅 過大"
       }
     },
@@ -121,7 +121,7 @@
       "properties": {
         "digits": 1,
         "format": "fixed",
-        "title": "轉速（rad/s）"
+        "title": "轉速"
       }
     }
   ]

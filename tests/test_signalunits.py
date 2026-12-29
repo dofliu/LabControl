@@ -30,7 +30,7 @@ Q = Quantity
 
 
 class Thermometer(Block):
-    """只供測試：輸出溫度。訊號源還不能指明是溫度（M6-2b）。"""
+    """只供測試：由埠的規格指定為溫度。"""
 
     spec = BlockSpec(
         "test.units.thermometer",

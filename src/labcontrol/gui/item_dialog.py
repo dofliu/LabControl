@@ -31,6 +31,7 @@ from labcontrol.apps.binding import (
     SignalsBinding,
     ValueKind,
     link_param,
+    param_quantity,
 )
 from labcontrol.apps.paramtext import exact_number, parse_number
 from labcontrol.core.errors import LabControlError, visible
@@ -391,9 +392,11 @@ class ItemDialog(QDialog):
             block = self._execution.simulation.block(block_id)
             spec = next(p for p in block.spec.params if p.name == name)
             shape = np.shape(self._execution.params(block_id)[name])
-            unit = spec.unit
+            steps = self._execution.simulation.plan.steps
+            step = next(step for step in steps if step.block_id == block_id)
+            unit, temperature = param_quantity(step, spec)
             if spec.kind in (ParamKind.REAL, ParamKind.ARRAY):
-                quantity = (unit, spec.temperature)
+                quantity = (unit, temperature)
         elif name is not None:
             signals = self._execution.simulation.plan.signals
             signal = next(s for s in signals if s.ref == (block_id, name))

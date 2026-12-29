@@ -85,6 +85,20 @@ def test_file_uses_only_builtin_blocks_and_has_no_problems(path):
     assert version.sub("", dump_model(opened.model, opened.settings)) == version.sub("", text)
 
 
+# 各示波器訊號由參數推導得到的單位；「-」是係數沒有記錄單位，因此不知道。
+UNITS = {
+    "dc_motor_speed": "rad/s rad/s - A N*m",
+    "inverted_pendulum": "m m 1",
+    "mass_spring_damper": "N m m/s",
+    "motor_on_board": "rad/s - - N*m",
+    "rc_circuit": "V V A",
+    "rlc_circuit": "V V A",
+    "sg90_position": "rad",
+    "sg90_steps": "rad",
+    "two_tank_level": "m m m",
+}
+
+
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
 def test_command_line_gives_the_same_result_as_python(path, tmp_path, capsys):
     assert cli.main(["check", str(path)]) == 0
@@ -93,8 +107,9 @@ def test_command_line_gives_the_same_result_as_python(path, tmp_path, capsys):
     with open(tmp_path / f"{path.stem}-示波器.csv", encoding="utf-8-sig", newline="") as file:
         header, *rows = csv.reader(file)
     time, signals = simulate(path.stem)
-    units = {"SG90": " [rad]"}  # 其他範例的訊號沒有單位
-    assert header == ["時間 [s]", *(name + units.get(name, "") for name in signals)]
+    known = UNITS[path.stem].split()
+    units = [f" [{unit}]" if unit != "-" else "" for unit in known]
+    assert header == ["時間 [s]", *map(str.__add__, signals, units)]
     np.testing.assert_array_equal(np.array(rows, float), np.column_stack([time, *signals.values()]))
 
 

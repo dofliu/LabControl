@@ -129,7 +129,9 @@ class BoundItem(QWidget):
                 self._warning = self._refused(link)
             elif isinstance(self.binding, SignalsBinding):
                 plan = execution.simulation.plan
-                self._finish(link_signals(plan, self.binding, self.item.names))
+                group = link_signals(plan, self.binding, self.item.names)
+                self._warning = group.warning
+                self._finish(group)
                 return
             else:
                 link = link_signal(execution.simulation.plan, self.binding)
@@ -148,8 +150,10 @@ class BoundItem(QWidget):
             self._layout.removeWidget(old)
             old.hide()
             old.deleteLater()
-        self._warning = self._warning or unit_problem(
-            self.item.properties.get("unit", ""), self._unit, link.temperature
+        self._warning = (
+            self._warning
+            or link.warning
+            or unit_problem(self.item.properties.get("unit", ""), self._unit, link.temperature)
         )
         self._finish(link)
 
