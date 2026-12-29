@@ -22,7 +22,7 @@ from test_linearize_gui import mark
 from test_main_window import errors  # noqa: F401
 from test_place_system_gui import nodes
 from test_root_locus_gui import fill
-from test_spectrum_gui import click as push
+from test_spectrum_gui import click as mouse
 from test_spectrum_gui import rows, settled
 from test_subsystem_view import double_click
 from test_system_gui import pick
@@ -30,6 +30,12 @@ from test_table_gui import during
 from test_wiring import click, middle
 
 CROSSOVER, MARGIN = 100.0, 80.0
+
+
+def push(qtbot, button):
+    """按鈕停用時立刻失敗，否則對話框不會關閉，測試會停在這裡。"""
+    assert button.isEnabled(), button.window().message.text()
+    mouse(qtbot, button)
 
 
 def shown(dialog):
@@ -218,8 +224,13 @@ def check_guide(told):
     first = told["線性化"]["極點"][0].replace("-", "−")
     for value in (told["線性化"]["穩態增益"][0], first):
         assert value in section
-    for name in ("比例增益 kp", "積分增益 ki", "增益裕度"):
-        assert told["整定"][name][0] in section, name
+    for name, words in (
+        ("比例增益 kp", "kp = {}、"),
+        ("積分增益 ki", "ki = {}，"),
+        ("增益裕度", "增益裕度 {} 倍"),
+        ("控制器最大的輸出", "{} × 200 = 39.4 V"),
+    ):
+        assert words.format(told["整定"][name][0]) in section, name
     table = {
         cells[0]: cells[1:]
         for line in section.splitlines()
