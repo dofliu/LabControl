@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from functools import partial
 
-from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QWidget
+from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QWidget
 
 from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import Variable
@@ -17,22 +17,12 @@ from labcontrol.apps.time_response_tool import (
     SystemSettings,
     analyse_record,
     analyse_system,
-    commands_for,
     record_program,
     system_program,
-    usual_command,
 )
-from labcontrol.apps.workbench import (
-    Outcome,
-    Pick,
-    SettingsError,
-    element,
-    element_label,
-    elements,
-    picks,
-)
-from labcontrol.core.errors import visible
+from labcontrol.apps.workbench import Outcome, SettingsError, element_label, elements
 from labcontrol.gui.analysis_dialog import AnalysisDialog, number, options
+from labcontrol.gui.command_box import CommandBox
 
 
 class TimeResponseDialog(AnalysisDialog):
@@ -48,8 +38,7 @@ class TimeResponseDialog(AnalysisDialog):
         parent: QWidget | None = None,
         together: Sequence[Variable] = (),
     ) -> None:
-        self._commands = picks([v for v in every if isinstance(v, Variable)])
-        self._together = tuple(together)
+        self.command = CommandBox(every, together, "命令", "沒有，直接填入時刻")
         super().__init__("時域分析", every, chosen, parent)
 
     def _build_settings(self, form: QFormLayout) -> None:
@@ -62,7 +51,6 @@ class TimeResponseDialog(AnalysisDialog):
         self.length = QLineEdit()
         self.length.setPlaceholderText("自動")
         self.length.setToolTip("曲線畫到幾秒；響應指標不受影響")
-        self.command = QComboBox()
         self.command.setToolTip("用來找出步階的時刻與穩態誤差，須和資料使用相同的時間起點")
         self.at, self.stop = QLineEdit(), QLineEdit()
         self.at.setPlaceholderText("命令改變的時刻")
@@ -107,23 +95,9 @@ class TimeResponseDialog(AnalysisDialog):
         assert isinstance(label, QLabel)
         label.setText("路徑" if isinstance(source, NamedSystem) else "元素")
         if isinstance(source, Variable):
-            self._list_commands(source)
+            self.command.list_for(source)
         self._show_fields()
         super()._source_changed()
-
-    def _list_commands(self, source: Variable) -> None:
-        """目前的選擇仍可使用時保留。"""
-        before: Pick | None = self.command.currentData()
-        found = commands_for(source, self._commands)
-        self.command.blockSignals(True)
-        self.command.clear()
-        for pick in found:
-            self.command.addItem(visible(pick.value.name), pick)
-        self.command.addItem("沒有，直接填入時刻", None)
-        kept = [i for i, pick in enumerate(found) if pick is before]
-        index = kept[0] if kept else usual_command(source, found, self._together)
-        self.command.setCurrentIndex(len(found) if index is None else index)
-        self.command.blockSignals(False)
 
     def _places(self, item: Variable | NamedSystem) -> tuple[tuple[int, ...], ...]:
         return places(item) if isinstance(item, NamedSystem) else elements(item)
@@ -142,10 +116,7 @@ class TimeResponseDialog(AnalysisDialog):
             if response is Response.IMPULSE:
                 return SystemSettings(role, response, place, length)
             return SystemSettings(role, response, place, length, self._band(), self._rise())
-        command = self.command.currentData()
-        if command is not None and command.variable is source and command.index == place:
-            name = element(source, place).name
-            raise SettingsError(f"輸出與命令都是「{name}」", fix="選擇另一個命令")
+        command = self.command.chosen(source, place)
         unit = source.unit or "資料的單位"
         return RecordSettings(
             place,

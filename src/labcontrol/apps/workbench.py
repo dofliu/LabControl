@@ -61,7 +61,8 @@ class Outcome:
     """一次計算的結果。``variables`` 是可以加入工作區的變數與系統，``rows`` 是表格的各列。
 
     ``block`` 是可以加入方塊圖的模組：類型代號與參數。
-    ``problem`` 是沒有答案的原因；這時只有圖，用來幫助使用者修改設定。
+    ``problem`` 是沒有答案的原因；這時只有圖，用來幫助使用者修改設定。計算分成兩段而只完成
+    第一段時，``rows`` 與 ``variables`` 是已經得到的部分。
     """
 
     variables: tuple[Variable | NamedSystem, ...]
