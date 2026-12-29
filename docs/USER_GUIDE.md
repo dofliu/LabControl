@@ -533,6 +533,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [控制器](blocks/control.md)：PID、狀態回授、狀態估計（觀測器與卡爾曼濾波）。
 - [訊號處理](blocks/signal.md)：濾波器、二階區段濾波器、FIR 濾波器、移動平均、RMS、峰值。
 - [感測與致動](blocks/actuators.md)：位置伺服。
+- [機械](blocks/mechanical.md)：質量、慣量。
 - [自訂](blocks/custom.md)：Python 函數。
 - [硬體 I/O](blocks/hardware.md)：類比、數位、PWM 與伺服；可以使用模擬值、模擬裝置或控制板，尚未實機驗證。
 

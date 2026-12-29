@@ -804,8 +804,8 @@ def test_every_builtin_block_gives_a_result_or_an_explanation(kind):
     try:
         result = linearize(net.model, inputs, outputs, equilibrium(net.model))
     except LinearizationError as error:
-        assert kind.endswith(("position_servo", "integrator", "minmax", "peak")), error
-        assert error.fix
+        assert kind.endswith(("position_servo", "integrator", "minmax", "peak", "mass", "inertia")), error
+        assert error.fix  # 固定的力使質量一直加速，沒有平衡點
     else:
         assert np.isfinite(result.system.a).all() and np.isfinite(result.system.d).all()
 

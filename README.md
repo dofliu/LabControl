@@ -39,7 +39,7 @@
 - **速度、延遲與死區**：由量測的位置與命令（或指示燈）估計伺服機等定位機構的參數，並列出不確定度；可以在工作區視窗操作，並顯示對應的 Python 程式；尚未以實際的量測確認。
 - **Python 與命令列**：用 Python 建立並執行模型，或在命令列執行模型檔並輸出 CSV。
 
-內建 7 個訊號源、6 個數學、5 個邏輯與路由、3 個連續動態、4 個離散動態、3 個非線性、3 個輸出模組、PID、狀態回授與狀態估計 3 個控制器、6 個訊號處理模組、位置伺服與自訂 Python 函數，另有 6 個硬體 I/O 模組（可以使用模擬值、模擬裝置或控制板，尚未實機驗證）。
+內建 7 個訊號源、6 個數學、5 個邏輯與路由、3 個連續動態、4 個離散動態、3 個非線性、3 個輸出模組、PID、狀態回授與狀態估計 3 個控制器、6 個訊號處理模組、位置伺服、質量與慣量 2 個機械元件，以及自訂 Python 函數，另有 6 個硬體 I/O 模組（可以使用模擬值、模擬裝置或控制板，尚未實機驗證）。
 
 連接裝置後輸出預設關閉，須按「啟用輸出」才會送出命令，使用控制板時還須確認各輸出的限制；視窗上方隨時有緊急停止按鈕。它**不能取代實體急停**。
 
@@ -89,7 +89,7 @@ labcontrol library  # 列出使用者模組庫（存成檔案、可重複使用�
 | [docs/FIRMWARE.md](docs/FIRMWARE.md) | Arduino 與 ESP32 韌體的燒錄與腳位（尚未實機驗證） |
 | [docs/hw_tests/](docs/hw_tests/README.md) | 由使用者執行的實機測試與結果（目前還沒有結果） |
 | [docs/MODULES.md](docs/MODULES.md) | 模組目錄與驗證情形 |
-| [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[訊號處理](docs/blocks/signal.md)、[致動](docs/blocks/actuators.md)、[自訂](docs/blocks/custom.md)、[硬體 I/O](docs/blocks/hardware.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
+| [訊號源](docs/blocks/sources.md)、[數學](docs/blocks/math.md)、[邏輯與路由](docs/blocks/logic.md)、[連續動態](docs/blocks/continuous.md)、[離散動態](docs/blocks/discrete.md)、[非線性](docs/blocks/nonlinear.md)、[輸出](docs/blocks/output.md)、[控制器](docs/blocks/control.md)、[訊號處理](docs/blocks/signal.md)、[致動](docs/blocks/actuators.md)、[機械](docs/blocks/mechanical.md)、[自訂](docs/blocks/custom.md)、[硬體 I/O](docs/blocks/hardware.md)、[子系統](docs/blocks/subsystem.md) | 各模組的公式、參數與例子 |
 | [docs/TESTING.md](docs/TESTING.md) | 測試方法 |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | 開發紀錄 |
 

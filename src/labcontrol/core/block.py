@@ -95,6 +95,8 @@ class Block:
     """
 
     spec: ClassVar[BlockSpec]
+    # 輸出是同一個物體的不同讀值（例如速度與位置）時設為 True：使用了其中一個，就不提醒其他的沒有使用。
+    outputs_are_readings: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

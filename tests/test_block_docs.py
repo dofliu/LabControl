@@ -16,6 +16,7 @@ from labcontrol.blocks import (
     hardware,
     logic,
     math_ops,
+    mechanical,
     nonlinear,
     output,
     signal_processing,
@@ -36,6 +37,7 @@ DOCS = {
     "control.md": control.BLOCKS,
     "signal.md": signal_processing.BLOCKS,
     "actuators.md": actuators.BLOCKS,
+    "mechanical.md": mechanical.BLOCKS,
     "custom.md": custom.BLOCKS,
     "hardware.md": hardware.BLOCKS,
 }

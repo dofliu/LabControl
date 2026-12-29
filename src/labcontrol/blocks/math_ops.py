@@ -14,13 +14,13 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from labcontrol.blocks.signs import MAX_INPUTS, mark, read_symbols
 from labcontrol.core.block import Block, Signals, Units
 from labcontrol.core.signals import Shape, SignalError, describe_shape
 from labcontrol.core.signalunits import UNITLESS, Known, agree, multiply, total, unitless
 from labcontrol.core.spec import BlockSpec, ParameterError, ParamKind, ParamSpec, PortSpec
 
 _CATEGORY = "數學"
-_MAX_INPUTS = 32
 _U = PortSpec("u", "輸入", shape=None)
 _Y = PortSpec("y", "輸出", shape=None)
 
@@ -48,26 +48,14 @@ class _Chain(Block):
     symbols: ClassVar[str]
 
     def prepare(self) -> None:
-        text = self.params[self.param]
-        if not 1 <= len(text) <= _MAX_INPUTS or set(text) - set(self.symbols):
-            label = next(p.label for p in self.spec.params if p.name == self.param)
-            raise ParameterError(
-                f"參數「{label}」的值「{text}」不合規定",
-                fix=f"每個輸入填一個半形符號 {' 或 '.join(self.symbols)}，"
-                f"共 1 到 {_MAX_INPUTS} 個，不可有空格，例如 {self.spec.params[0].default}",
-                block=self.name,
-            )
-        self._first, *self._rest = text
+        self._first, *self._rest = read_symbols(self, self.param, self.symbols)
 
     def define_inputs(self) -> tuple[PortSpec, ...]:
         # 符號不寫進埠的名稱，否則執行中改符號會被當成更換埠。
         return _numbered(len(self.params[self.param]))
 
     def port_mark(self, port: str) -> str:
-        symbols = dict(
-            zip((p.name for p in self.input_ports), self.params[self.param], strict=True)
-        )
-        return {"-": "−", "*": "×", "/": "÷"}.get(symbol := symbols.get(port, ""), symbol)
+        return mark(self.input_ports, self.params[self.param], port)
 
 
 class Sum(_Chain):
@@ -186,7 +174,7 @@ class MinMax(Block):
             choices={"max": "最大值", "min": "最小值"},
             tunable=True,
         ),
-        ParamSpec("inputs", "輸入個數", 2, ParamKind.INTEGER, minimum=2, maximum=_MAX_INPUTS),
+        ParamSpec("inputs", "輸入個數", 2, ParamKind.INTEGER, minimum=2, maximum=MAX_INPUTS),
     )
 
     def prepare(self) -> None:

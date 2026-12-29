@@ -36,6 +36,7 @@ from test_wiring import (  # noqa: F401  view 與 window 是 fixture
 )
 
 from labcontrol.core.hierarchy import MAX_DEPTH
+from labcontrol.core.block import Block
 from labcontrol.core.model import Model
 from labcontrol.core.modelfile import (
     SimulationSettings,
@@ -44,6 +45,8 @@ from labcontrol.core.modelfile import (
     parse_model,
     save_model,
 )
+from labcontrol.core.registry import BlockRegistry
+from labcontrol.core.spec import BlockSpec, PortSpec
 from labcontrol.engine.execution import RunState
 from labcontrol.gui.block_dialog import BlockDialog
 
@@ -440,6 +443,40 @@ def test_long_port_names_leave_no_squeezed_title(view):
             for y in range(-25, 26)
         }
         assert view.canvas.zoom == 1 and (len(colors) == 1) is crowded
+
+
+@pytest.mark.parametrize("label", ["壓", "壓縮機"])
+def test_other_blocks_wrap_or_omit_the_title(view, label):
+    """子系統以外的模組：放得下一個字時換行，連一個字都放不下時省略，不畫出被截斷的字。"""
+
+    def dark(caption):
+        class Wide(Block):
+            spec = BlockSpec(
+                "test.wide", label, "測試", "測試用", (PortSpec("u", caption),), (PortSpec("y", caption),)
+            )
+
+            def port_mark(self, port):
+                return caption
+
+        registry = BlockRegistry()
+        registry.register((Wide,), "測試")
+        model = Model(registry)
+        block = model.add("test.wide")
+        view.set_model(model)
+        image = view.canvas.viewport().grab().toImage()
+        ratio, center = image.devicePixelRatio(), middle(view, block)
+        return len(
+            {
+                image.pixelColor(
+                    round((center.x() + x) * ratio), round((center.y() + y) * ratio)
+                ).name()
+                for x in range(-3, 4)
+                for y in range(-25, 26)
+            }
+        )
+
+    assert dark("短") > 1
+    assert dark("很長的埠名稱") == 1
 
 
 def test_unusable_subsystem_is_kept_and_cannot_be_entered(view, monkeypatch):

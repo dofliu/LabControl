@@ -11,7 +11,7 @@
 | `gui` | 方塊圖編輯器、操作面板、分析工作台、裝置管理 | 主視窗（開啟模型檔、執行控制、波形圖、方塊圖的顯示、移動、加入、連接、修改與刪除、訊號目前值、操作面板、錯誤顯示、自訂程式碼的同意、工作區視窗、匯入精靈、主控台、模擬裝置的連線與緊急停止）已實作；其餘未實作 |
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
-| `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
+| `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、機械（質量與慣量）、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
@@ -53,6 +53,7 @@
 - `u` 與輸出依埠的順序排列。`outputs` 收到的 `u` 中，非直接饋通的輸入是 `None`；模組若誤用會立即出錯，不會悄悄用到上一步的值。
 - 埠、直接饋通與取樣時間會隨參數改變時，覆寫 `define_inputs`、`define_outputs`、`define_sample_time`。
 - **各輸出使用不同的輸入時**（例如齒輪的轉速往前傳、力矩往回傳），覆寫 `define_dependencies`，回傳「輸出埠 → 輸入埠」，例如 `{"w2": ("w1",), "t1": ("t2",)}`；只由狀態決定的輸出填空的 tuple。使用相同輸入的輸出合成一組（`output_groups`），`outputs` 依組分次呼叫，不屬於這一組的輸入是 `None`，當下不能計算的輸出也填 `None`。漏列輸入會立即出錯；直接饋通的輸入沒有任何輸出使用時，拒絕並說明。沒有宣告時，每個輸出都視為受全部直接饋通的輸入影響。
+- 輸出是同一個物體的不同讀值（例如質量的速度與位置）時，把類別的 `outputs_are_readings` 設為 True：使用了其中一個，檢查模型時就不提醒其他的沒有使用。
 - 輸出維度預設採逐元素運算規則（純量可配合任何維度），其他情形覆寫 `output_shapes`。
 - 輸出沒有指定單位時，覆寫 `infer_units` 由輸入與參數推導，見第 4 節「單位推導」。
 - `tune` 在執行中一次套用多個參數，任何一個不合格就全部不套用。會改變埠、直接饋通或取樣時間的調整一律拒絕，因為執行順序已經排定。
@@ -133,7 +134,7 @@
 
 ### 物理元件的介面（規格，M6 實作）
 
-M6-0 決定，元件尚未實作。元件是一般的模組，輸入與輸出有方向；以功率埠連接、自動列式的做法是 P2。
+M6-0 決定。質量與慣量已實作（`blocks/mechanical.py`，M6-3a），其餘元件尚未實作。元件是一般的模組，輸入與輸出有方向；以功率埠連接、自動列式的做法是 P2。
 
 **兩種元件交替連接。** 仿照電路，把量分成「位」（差值推動流動的量）與「流」：
 
@@ -152,9 +153,11 @@ M6-0 決定，元件尚未實作。元件是一般的模組，輸入與輸出有
 **正負號。** 全部元件使用同一條規則：
 
 - 流以**由 `a` 到 `b`** 為正。因此同一個輸出接到 `b` 端的儲存元件用「＋」，接到 `a` 端用「－」。對彈簧與阻尼來說，這就是作用在 `b` 上的力；`a` 受到大小相同、方向相反的力。
-- 儲存元件以 `signs` 參數（和「加減」模組相同，例如 `+--`）決定每個輸入的正負號，不需要另外接加減模組。埠旁邊顯示符號（`port_mark`）。
+- 儲存元件以 `signs` 參數（和「加減」模組相同，例如 `+--`）決定每個輸入的正負號，不需要另外接加減模組。埠旁邊顯示符號（`port_mark`）。符號的檢查在 `blocks/signs.py`，和「加減」共用。沒有外力時可以留空。
 - 力、力矩、速度與位置在同一個軸上使用相同的正方向。馬達的負載力矩輸入預設是「－」，因此正的負載會阻擋正轉。
 - 位置與速度由同一個元件輸出，不另外積分，避免兩者的初始值不一致。
+- 加速度是選用的輸出，開啟時力才有直接饋通，並以 `define_dependencies` 指明只影響加速度，速度與位置的回授仍不是代數迴路。
+- 質量的重力以「仰角」（正方向和水平面的夾角）與重力加速度表示，預設水平，不受重力影響。折算質量來自轉動的零件，不計入重量。
 
 **傳動。** 齒輪、皮帶與螺桿是理想的比例，負載側的位置直接由馬達側決定，沒有自己的狀態。負載的慣量以「折算慣量」輸出（負載慣量 ÷ 減速比²），接到馬達或慣量的選用輸入 `added`（預設 0）。這個輸入只給**不隨時間改變**的慣量使用；改變時會少算一項，因此須在說明中註明。傳回的力矩沿用負載側的正負號。
 

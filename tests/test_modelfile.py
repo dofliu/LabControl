@@ -211,6 +211,28 @@ CASES = [
         },
     ),
     (
+        "mechanical.mass",
+        {
+            "mass": Quantity(700, "g"),
+            "signs": "-+",
+            "incline": Quantity(35, "deg"),
+            "gravity": 9.79,
+            "initial_position": Quantity(-20, "cm"),
+            "initial_speed": 1 / 3,
+            "acceleration": True,
+        },
+    ),
+    (
+        "mechanical.inertia",
+        {
+            "inertia": Quantity(3000, "kg*cm**2"),
+            "signs": "--+",
+            "initial_angle": Quantity(50, "deg"),
+            "initial_speed": Quantity(-20, "rpm"),
+            "acceleration": True,
+        },
+    ),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",
@@ -259,11 +281,10 @@ def attach(model, kind, params, prefix=""):
     block = model.node(block_id).block
     for i, port in enumerate(block.input_ports):
         name = f"{prefix}{kind} {port.name}"
-        source = model.add(
-            "labcontrol.sources.sine",
-            f"{name} 來源",
-            {"amplitude": 1.3, "frequency": 0.9 + 0.4 * i, "phase": 0.5 * i},
-        )
+        wave = {"amplitude": 1.3, "frequency": 0.9 + 0.4 * i, "phase": 0.5 * i}
+        if port.name == "added":  # 折算慣量不可小於 0
+            wave["bias"] = 2.0
+        source = model.add("labcontrol.sources.sine", f"{name} 來源", wave)
         if port.kind is SignalKind.BOOLEAN:
             compare = model.add("labcontrol.logic.compare", f"{name} 比較")
             zero = model.add("labcontrol.sources.constant", f"{name} 零", {"value": 0})

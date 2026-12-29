@@ -810,8 +810,9 @@ def _check_missing(
                     port_label=port_text(node.block, port.name),
                 )
                 report(path, error)
-        for port in node.block.output_ports:
-            if PortRef(path, port.name) not in used:
+        idle = [p for p in node.block.output_ports if PortRef(path, p.name) not in used]
+        if not (node.block.outputs_are_readings and len(idle) < len(node.block.output_ports)):
+            for port in idle:
                 error = ModelError(
                     "輸出沒有使用",
                     fix="接到其他模組；不需要這個訊號時可以忽略",

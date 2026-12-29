@@ -243,9 +243,12 @@ class BlockItem(QGraphicsItem):
         if detailed:
             painter.setFont(sized_font(QApplication.font(), _LABEL_SIZE))
             area = self.body.adjusted(left + 4, 2, -right - 4, -2)
-            needed = painter.fontMetrics().horizontalAdvance(self._title)
+            metrics = painter.fontMetrics()
+            needed = metrics.horizontalAdvance(self._title)
+            letter = max(map(metrics.horizontalAdvance, self._title), default=0)
             # 子系統的埠名稱比「子系統」三個字重要；放不下時省略，由雙框與下方的名稱辨識。
-            if area.width() >= needed or not isinstance(self._block, Subsystem):
+            # 其他模組可以換行；連一個字都放不下時也省略，不畫出被截斷的字。
+            if area.width() >= (needed if isinstance(self._block, Subsystem) else letter):
                 flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWrapAnywhere
                 painter.drawText(area, flags, self._title)
         if zoom >= _NAME_ZOOM:
