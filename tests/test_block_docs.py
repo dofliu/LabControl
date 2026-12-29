@@ -70,8 +70,10 @@ def test_documentation_lists_every_block_and_parameter(name):
 @pytest.mark.parametrize("name", PAGES)
 def test_documented_example_prints_what_it_says(name):
     text = (ROOT / "blocks" / name).read_text("utf-8")
-    code, expected = re.search(r"```python\n(.*?)```.*?```text\n(.*?)```", text, re.S).groups()
-    printed = io.StringIO()
-    with contextlib.redirect_stdout(printed):
-        exec(compile(code, name, "exec"), {})
-    assert printed.getvalue() == expected
+    found = re.findall(r"```python\n(.*?)```(?:(?!```).)*?```text\n(.*?)```", text, re.S)
+    assert found
+    for code, expected in found:
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            exec(compile(code, name, "exec"), {})
+        assert printed.getvalue() == expected

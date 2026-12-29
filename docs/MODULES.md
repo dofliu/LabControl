@@ -56,8 +56,8 @@
 | 訊號處理 | [RMS](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 訊號處理 | [峰值](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 感測與致動 | [位置伺服](blocks/actuators.md) | 完成 | `test_actuators.py` | 尚未和實體比對 | R3-5 |
-| 機械 | [質量](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3a |
-| 機械 | [慣量](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3a |
+| 機械 | [質量](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3a、M6-3c |
+| 機械 | [慣量](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3a、M6-3c |
 | 機械 | [彈簧](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3b |
 | 機械 | [扭轉彈簧](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3b |
 | 機械 | [阻尼](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3b |
@@ -145,7 +145,6 @@
 
 | 類別 | 名稱 | 工作項目 |
 |---|---|---|
-| 機械 | 質量與慣量的摩擦 | M6-3c |
 | 機械 | 齒輪、皮帶、螺桿、單擺、滑車與單擺、滑塊曲柄 | M6-4a 到 M6-4c |
 | 電氣與馬達 | 電阻、電感、電容、串聯的電阻與電感、電源、H 橋 | M6-5a、M6-5b |
 | 電氣與馬達 | 直流馬達、步進馬達、永磁同步馬達 | M6-6a 到 M6-6c |

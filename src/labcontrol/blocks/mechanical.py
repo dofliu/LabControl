@@ -50,10 +50,34 @@ def _acceleration(label: str) -> ParamSpec:
     )
 
 
+def _damping(unit: str) -> ParamSpec:
+    return ParamSpec(
+        "viscous",
+        "黏滯係數",
+        0.0,
+        unit=unit,
+        minimum=0.0,
+        tunable=True,
+        description="和速度成正比的摩擦",
+    )
+
+
+def _dry(name: str, label: str, unit: str, description: str = "") -> ParamSpec:
+    return ParamSpec(
+        name, label, 0.0, unit=unit, minimum=0.0, tunable=True, description=description
+    )
+
+
+_UNDECIDED = 2.0  # 還沒有判斷停住或滑動，例如剛開始
+
+
 class _Moving(Block):
-    """牛頓第二運動定律。狀態依序是位置與速度。
+    """牛頓第二運動定律與摩擦。連續狀態依序是位置與速度。
 
     速度與位置只由狀態決定，因此回授接到這裡不會形成代數迴路；只有選用的加速度有直接饋通。
+
+    摩擦力在速度反向時跳變，求解器無法跨過，因此以一個離散狀態記住滑動的方向（1、-1），0 是停住，
+    在一個時間步內固定，由零交越停在切換的時刻。停住時加速度是 0，不是很小的滑動速度。
     """
 
     outputs_are_readings = True
@@ -68,6 +92,23 @@ class _Moving(Block):
         self._signs = read_symbols(self, "signs", "+-", minimum=0)
         self._amount = self.params[self.amount]
         self._weight = self.weight()
+        self._viscous = self.params["viscous"]
+        self._static, self._kinetic = self.dry_friction()
+        if self.params["static"] < self.params["kinetic"]:
+            static, kinetic = (
+                next(p.label for p in self.spec.params if p.name == name)
+                for name in ("static", "kinetic")
+            )
+            raise ParameterError(
+                f"參數「{static}」{self.params['static']:g} 小於「{kinetic}」"
+                f"{self.params['kinetic']:g}",
+                fix=f"讓{static}大於或等於{kinetic}；只知道一個數值時，兩個填相同的值",
+                block=self.name,
+            )
+
+    def dry_friction(self) -> tuple[float, float]:
+        """不隨速度改變的摩擦：停住時的上限，以及滑動時的大小。"""
+        return self.params["static"], self.params["kinetic"]
 
     def weight(self) -> float:
         """重力在正方向的分量。"""
@@ -113,20 +154,60 @@ class _Moving(Block):
         return mark(self.input_ports, self.params["signs"], port)
 
     def initialize(self, context: InitContext) -> BlockState:
-        return BlockState(np.array([self.params[name] for name in self.start]))
+        return BlockState(
+            np.array([self.params[name] for name in self.start]), np.array([_UNDECIDED])
+        )
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         position, speed = xc
         if len(self.output_ports) == 2:
             return speed, position
         # 計算速度與位置時，輸入可能還沒有算出來。
-        return speed, position, None if u[-1] is None else self._accelerate(u)
+        return speed, position, None if u[-1] is None else self._accelerate(u, speed, xd[0])
 
     def derivatives(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
-        return np.array([xc[1], self._accelerate(u)])
+        return np.array([xc[1], self._accelerate(u, xc[1], xd[0])])
 
-    def _accelerate(self, u: Signals) -> np.float64:
-        *efforts, added = u
+    def update(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        motion = self._next_motion(u, xc, xd[0]) if self._static else _UNDECIDED
+        return xd if motion == xd[0] else np.array([motion])
+
+    def reset(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        """速度剛越過 0 時，改由 0 開始：停住，或往另一個方向滑動。
+
+        定步長最多晚一步才發現，因此扣除越過 0 之後多算的位移，反向時速度也依新的摩擦方向修正。
+        """
+        (position, speed), motion = xc, xd[0]
+        if not self._static or motion == _UNDECIDED or speed * motion >= 0:
+            return xc
+        after = self._next_motion(u, xc, motion)
+        before = self._accelerate(u, speed, motion)
+        ratio = 0.0
+        if after == -motion and before * motion < 0:
+            # 兩個加速度的方向相同，摩擦由加速變成阻擋，因此比例在 0 與 1 之間。
+            ratio = min(max(self._accelerate(u, speed, after) / before, 0.0), 1.0)
+        # 力剛好在這時跳變時，現在的加速度可能很小，不能用來推算經過的時間；以摩擦的減速度為下限。
+        rate = max(abs(before), self._kinetic / self._total_amount(u))
+        excess = speed * abs(speed) / (2 * rate) * (1 - ratio) if rate else 0.0
+        return np.array([position - excess, speed * ratio])
+
+    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        if not self._static:
+            return np.zeros(0)
+        motion = xd[0]
+        # 正負號使停住時是正、滑動時是負，切換後就在正確的一側，不會多停一次。
+        value = -motion * xc[1] if motion else self._static - abs(self._push(u))
+        return np.array([value], dtype=float)
+
+    def _next_motion(self, u: Signals, xc: np.ndarray, motion: float) -> float:
+        speed = xc[1]
+        if speed and (motion == _UNDECIDED or speed * motion > 0):
+            return math.copysign(1.0, speed)
+        push = self._push(u)
+        return math.copysign(1.0, push) if abs(push) >= self._static else 0.0
+
+    def _total_amount(self, u: Signals) -> float:
+        added = u[-1]
         if added < 0:
             raise SignalError(
                 f"{self.added.label}是 {added:g} {self.added.unit}，不可小於 0",
@@ -134,10 +215,26 @@ class _Moving(Block):
                 block=self.name,
                 port=self.added.name,
             )
+        return self._amount + added
+
+    def _push(self, u: Signals) -> float:
+        """摩擦以外的力，包含重力。"""
         total = self._weight
-        for sign, value in zip(self._signs, efforts, strict=True):
+        for sign, value in zip(self._signs, u[:-1], strict=True):
             total = total + value if sign == "+" else total - value
-        return np.float64(total / (self._amount + added))
+        return total
+
+    def _accelerate(self, u: Signals, speed: float, motion: float) -> np.float64:
+        amount, total = self._total_amount(u), self._push(u)
+        if self._static:
+            if motion == _UNDECIDED:
+                motion = self._next_motion(u, (0.0, speed), motion)
+            if not motion:
+                return np.float64(total - total)  # 0；力不是有限值時是 NaN，才會停止並說明
+            total = total - motion * self._kinetic
+        if self._viscous:
+            total = total - self._viscous * speed
+        return np.float64(total / amount)
 
 
 class Mass(_Moving):
@@ -153,7 +250,7 @@ class Mass(_Moving):
         "labcontrol.mechanical.mass",
         "質量",
         _CATEGORY,
-        "由力計算直線運動的速度與位置，可以包含重力",
+        "由力計算直線運動的速度與位置，可以包含重力與摩擦",
         (
             PortSpec("f1", "力 1", unit="N", feedthrough=False),
             PortSpec(_ADDED, "折算質量", unit="kg", feedthrough=False, required=False, default=0.0),
@@ -181,11 +278,15 @@ class Mass(_Moving):
                 unit="m/s**2",
                 minimum=0.0,
                 tunable=True,
-                description="仰角是 0 時沒有影響",
+                description="水平而且沒有摩擦係數時，沒有影響",
             ),
             ParamSpec("initial_position", "初始位置", 0.0, unit="m"),
             ParamSpec("initial_speed", "初始速度", 0.0, unit="m/s"),
             _acceleration("加速度"),
+            _damping("N*s/m"),
+            _dry("static", "靜摩擦係數", "1", "開始滑動所需的力除以正向力；不可小於動摩擦係數"),
+            _dry("kinetic", "動摩擦係數", "1", "滑動時的摩擦力除以正向力"),
+            _dry("preload", "固定的摩擦力", "N", "和重量無關的摩擦，例如滑軌的預壓與油封"),
         ),
         SampleTime.continuous(),
     )
@@ -194,6 +295,11 @@ class Mass(_Moving):
         p = self.params
         # 折算質量來自轉動的零件，不受重力影響。
         return -p["mass"] * p["gravity"] * math.sin(p["incline"])
+
+    def dry_friction(self) -> tuple[float, float]:
+        p = self.params
+        normal = p["mass"] * p["gravity"] * math.cos(p["incline"])
+        return p["static"] * normal + p["preload"], p["kinetic"] * normal + p["preload"]
 
 
 class Inertia(_Moving):
@@ -209,7 +315,7 @@ class Inertia(_Moving):
         "labcontrol.mechanical.inertia",
         "慣量",
         _CATEGORY,
-        "由力矩計算轉動的角速度與角度",
+        "由力矩計算轉動的角速度與角度，可以包含摩擦",
         (
             PortSpec("t1", "力矩 1", unit="N*m", feedthrough=False),
             PortSpec(
@@ -231,6 +337,9 @@ class Inertia(_Moving):
             ParamSpec("initial_angle", "初始角度", 0.0, unit="rad"),
             ParamSpec("initial_speed", "初始角速度", 0.0, unit="rad/s"),
             _acceleration("角加速度"),
+            _damping("N*m*s/rad"),
+            _dry("static", "靜摩擦力矩", "N*m", "開始轉動所需的力矩；不可小於動摩擦力矩"),
+            _dry("kinetic", "動摩擦力矩", "N*m", "轉動時和轉速無關的摩擦力矩"),
         ),
         SampleTime.continuous(),
     )

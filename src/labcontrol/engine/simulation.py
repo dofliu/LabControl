@@ -461,6 +461,7 @@ class Simulation:
         # 各零交越函數目前在哪一側（1、-1，未知為 0），以及各模組的函數個數。
         self._sides = np.zeros(0)
         self._crossing_sizes: list[int] = []
+        self._resizable = False  # 剛調整參數，零交越函數的個數可以改變
 
     def _due_now(self) -> tuple[list[_Runner], list[_Runner | _Part]]:
         # 零交越的時刻不是取樣時刻，離散模組保持原本的輸出。
@@ -568,6 +569,7 @@ class Simulation:
     def _retune(self) -> None:
         """重算目前時刻的輸出，包含平常不重算的常值模組；常值模組沒有輸入，可以先算。"""
         self._fresh, self._substep, self._jump = True, None, -inf
+        self._resizable = True
         self._outputs(self._constant, self.time)
         self._outputs(self._due_now()[1], self.time)
 
@@ -709,6 +711,12 @@ class Simulation:
         if not self._crossing_sizes:
             self._crossing_sizes = sizes
             self._sides = np.zeros(sum(sizes))
+        elif self._resizable and sizes != self._crossing_sizes:
+            old = np.split(self._sides, np.cumsum(self._crossing_sizes)[:-1])
+            kept = zip(old, sizes, strict=True)
+            self._sides = np.concatenate([o if o.size == n else np.zeros(n) for o, n in kept])
+            self._crossing_sizes = sizes
+        self._resizable = False
         for runner, size, previous in zip(self._watched, sizes, self._crossing_sizes, strict=True):
             if size != previous:
                 raise SpecError(

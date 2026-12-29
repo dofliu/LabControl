@@ -26,7 +26,7 @@ from labcontrol.core.modelfile import dump_model, parse_model
 from labcontrol.core.spec import ParameterError
 from labcontrol.core.units import Quantity
 from labcontrol.engine.compiler import CompileError, compile_model
-from labcontrol.engine.linearization import equilibrium, linearize
+from labcontrol.engine.linearization import equilibrium, linearize, operating_point
 from labcontrol.engine.simulation import Simulation
 
 LIBRARY = load_library()
@@ -857,3 +857,340 @@ def test_links_file_round_trip_gives_the_same_result():
     net.model = parse_model(text, LIBRARY).model
     assert dump_model(net.model) == text
     assert np.array_equal(net.run(*refs, stop=0.5, step="0.001"), before)
+
+
+# --- 摩擦 ---
+
+BODIES = {
+    "平移": (MASS, "f1", "v", "x", {"mass": 1.5}, 1.5),
+    "轉動": (INERTIA, "t1", "w", "angle", {"inertia": 0.4}, 0.4),
+}
+bodies = pytest.mark.parametrize("kind", BODIES)
+
+
+def rubbing(kind, static, kinetic, viscous=0.0, signs="+", **params):
+    """有摩擦的物體。摩擦以力或力矩表示；平移時由重量換算成係數，並分出一部分作為固定的摩擦力。"""
+    block, port, speed, place, given, amount = BODIES[kind]
+    if block == MASS:
+        preload = 0.25 * kinetic
+        friction = {
+            "static": (static - preload) / (amount * G),
+            "kinetic": (kinetic - preload) / (amount * G),
+            "preload": preload,
+        }
+    else:
+        friction = {"static": static, "kinetic": kinetic}
+    net = Net()
+    body = net.add(
+        block, "物體", {**given, **friction, "viscous": viscous, "signs": signs, **params}
+    )
+    return net, body, port, (body, speed), (body, place), amount
+
+
+@bodies
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("way", [1, -1])
+@pytest.mark.parametrize("viscous", [0.0, 0.8])
+def test_sliding_to_a_stop(kind, solver, way, viscous):
+    """滑行到停止：時刻與距離和解析解相同，停住後速度剛好是 0，不再移動。"""
+    kinetic, v0 = 1.7, 1.234
+    net, _, _, speed, place, m = rubbing(kind, 2.1, kinetic, viscous, "", initial_speed=way * v0)
+    t, v, x = net.run(speed, place, stop=3, step="0.001", solver=solver, **tight(solver))
+    if viscous:
+        end = m / viscous * math.log(1 + viscous * v0 / kinetic)
+        exact = (v0 + kinetic / viscous) * np.exp(-viscous * t / m) - kinetic / viscous
+        distance = (m * v0 - kinetic * end) / viscous
+    else:
+        end, exact, distance = m * v0 / kinetic, v0 - kinetic * t / m, m * v0**2 / kinetic / 2
+    # Euler 法每一步的誤差和步長成正比；RK4 停止的那一步有黏滯力時，扣除位移的公式是近似的。
+    near = 2e-3 if solver == "euler" else 1e-8
+    moving = t < end - 0.002
+    assert way * v[moving] == pytest.approx(exact[moving], abs=near)
+    # 停止的時刻之後下一個時間步的速度是 0；定步長最多晚一步才發現。
+    stopped = np.flatnonzero(v == 0)[0]
+    late = {"euler": 3e-3, "rk4": 2e-3}.get(solver, 1e-3)
+    assert end - (2e-3 if solver == "euler" else 0) < t[stopped] <= end + late
+    assert np.all(v[stopped:] == 0) and np.all(x[stopped:] == x[stopped])
+    assert way * x[-1] == pytest.approx(distance, abs=near)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("way", [1, -1])
+def test_incline_starts_to_slide_at_the_friction_angle(solver, way):
+    """傾斜角的正切超過靜摩擦係數才會起滑；滑動後的加速度使用動摩擦係數，和質量無關。"""
+    static, kinetic = 0.5, 0.3
+    limit = math.atan(static)
+    for angle in (limit - 1e-6, limit + 1e-6):
+        net = Net()
+        params = {"mass": 3, "signs": "", "incline": way * angle, "acceleration": True}
+        body = net.add(MASS, "木塊", {**params, "static": static, "kinetic": kinetic})
+        refs = [(body, name) for name in ("v", "x", "acceleration")]
+        t, v, x, a = net.run(*refs, stop=1, solver=solver, **tight(solver))
+        exact = 0.0
+        if angle > limit:
+            exact = -way * G * (math.sin(angle) - kinetic * math.cos(angle))
+        assert a == pytest.approx(np.full(len(t), exact), rel=1e-9)
+        assert v == pytest.approx(exact * t, abs=1e-9)
+        if angle < limit:
+            assert not v.any() and not x.any() and not a.any()
+
+
+@pytest.mark.parametrize("solver", ["rk4", "rk45", "dop853", "radau"])
+def test_sliding_up_and_back_down_an_incline(solver):
+    """往上滑的減速度較大，到頂點後不停住，以較小的加速度滑回。"""
+    angle, v0 = Quantity(35, "deg"), 3.0
+    sine, cosine = math.sin(math.radians(35)), math.cos(math.radians(35))
+    net = Net()
+    params = {"signs": "", "incline": angle, "initial_speed": v0, "static": 0.4, "kinetic": 0.25}
+    body = net.add(MASS, "木塊", {"mass": 2, **params})
+    t, v, x = net.run(
+        (body, "v"), (body, "x"), stop=2, step="0.008", solver=solver, **tight(solver)
+    )
+    up, down = G * (sine + 0.25 * cosine), G * (sine - 0.25 * cosine)
+    top = v0 / up
+    late = np.maximum(t - top, 0)
+    early = np.minimum(t, top)
+    # 定步長時，剛越過頂點的那一筆還沒有修正。
+    use = (t < top) | (t > top + 0.0081)
+    assert v[use] == pytest.approx((v0 - up * early - down * late)[use], abs=1e-9)
+    assert x[use] == pytest.approx(
+        (v0 * early - up * early**2 / 2 - down * late**2 / 2)[use], abs=1e-9
+    )
+
+
+@bodies
+@pytest.mark.parametrize("solver", ["rk4", "rk45", "dop853", "radau"])
+def test_breaking_away_under_a_growing_force(kind, solver):
+    """力慢慢增加：超過靜摩擦才開始移動，之後的摩擦降為動摩擦。"""
+    net, body, port, speed, place, m = rubbing(kind, 2.0, 1.2)
+    unit = "N/s" if kind == "平移" else "N*m/s"
+    ramp = net.add("sources.ramp", "斜坡", {"slope": Quantity(1.6, unit)})
+    net.join(body, **{port: (ramp, "y")})
+    t, v, x = net.run(speed, place, stop=2.5, step="0.001", solver=solver, **tight(solver))
+    start = 2.0 / 1.6
+    s = np.maximum(t - start, 0)
+    assert len(t) <= 2501 + 1  # 只有起滑一次事件，沒有多餘的切換
+    near = 2e-3 if solver == "rk4" else 1e-7  # 起滑剛好在取樣點上，定步長可能晚一步
+    assert np.all(v[t < start - 1e-9] == 0) and np.all(x[t < start - 1e-9] == 0)
+    assert v == pytest.approx((0.8 * s + 0.8 * s**2) / m, abs=near)
+    assert x == pytest.approx((0.4 * s**2 + 0.8 * s**3 / 3) / m, abs=2 * near)
+
+
+def stick_slip(push, m, static, kinetic, viscous, times, state=(0.0, 0.0)):
+    """以 SciPy 分段積分作為比對：停住與每個滑動的方向各自是平滑的方程式。"""
+    now, (x, v), way = 0.0, state, None
+    found = np.empty((2, len(times)))
+    changes = 0
+    while now < times[-1]:
+        force = push(now, x, v)
+        way = np.sign(v) if v else (np.sign(force) if abs(force) >= static else 0)
+        if way:
+
+            def slope(s, y, way=way):
+                return [y[1], (push(s, *y) - way * kinetic - viscous * y[1]) / m]
+
+            def over(s, y, way=way, since=now):
+                return y[1] * way if s > since + 1e-7 else 1.0
+
+        else:
+
+            def slope(s, y):
+                return [0.0, 0.0]
+
+            def over(s, y):
+                return static - abs(push(s, *y))
+
+        over.terminal, over.direction = True, -1
+        part = solve_ivp(
+            slope,
+            (now, times[-1]),
+            [x, v],
+            "DOP853",
+            rtol=1e-12,
+            atol=1e-14,
+            events=over,
+            dense_output=True,
+            max_step=0.01,
+        )
+        inside = (times >= now - 1e-11) & (times <= part.t[-1])
+        found[:, inside] = part.sol(times[inside])
+        now, x, v = part.t[-1], part.y[0, -1], 0.0
+        if not way:  # 剛好在極限上，往前一點才確定往哪一邊滑
+            now += 1e-12
+        changes += 1
+    return found, changes
+
+
+@bodies
+@pytest.mark.parametrize("solver", ["rk4", "rk45", "dop853", "radau"])
+@pytest.mark.parametrize(("force", "count"), [(2.9, 14), (4, 8)])
+def test_reversing_force_follows_scipy(kind, solver, force, count):
+    """正弦的力使物體反覆停住與起滑；力較大時，反向時已超過靜摩擦，中間不停住。"""
+    net, body, port, speed, place, m = rubbing(kind, 2.4, 1.5, 0.3)
+    wave = net.add("sources.sine", "力", {"amplitude": force, "frequency": 0.7})
+    net.join(body, **{port: (wave, "y")})
+    t, v, x = net.run(speed, place, stop=5, step="0.0005", solver=solver, **tight(solver))
+    exact, changes = stick_slip(
+        lambda s, *_: force * math.sin(2 * math.pi * 0.7 * s), m, 2.4, 1.5, 0.3, t
+    )
+    assert changes >= count
+    assert len(t) <= 10001 + changes  # 變步長每次切換只停一次
+    near = 5e-3 if solver == "rk4" else 1e-6
+    assert np.array([x, v]) == pytest.approx(exact, abs=near)
+    assert np.mean(v == 0) == pytest.approx(np.mean(exact[1] == 0), abs=5e-3)
+
+
+@pytest.mark.parametrize("solver", ["rk4", "rk45", "radau"])
+def test_stick_slip_of_a_dragged_block(solver):
+    """以彈簧等速拖動木塊：反覆停住與滑動。第一次起滑的時刻是 靜摩擦 / (k V)。"""
+    net, body, port, speed, place, m = rubbing("平移", 6.0, 4.0)
+    puller = net.add("sources.ramp", "拖動端", {"slope": Quantity(0.2, "m/s")})
+    spring = net.add("mechanical.spring", "彈簧", {"stiffness": 60}, a=(puller, "y"), b=place)
+    net.join(body, **{port: (spring, "f")})
+    t, v, x = net.run(speed, place, stop=4, step="0.0005", solver=solver, **tight(solver))
+    first = t[np.flatnonzero(v)[0]]
+    assert first == pytest.approx(6.0 / (60 * 0.2), abs=1.1e-3)
+    exact, changes = stick_slip(lambda s, q, _: 60 * (0.2 * s - q), m, 6.0, 4.0, 0.0, t)
+    assert changes >= 8
+    near = 5e-3 if solver == "rk4" else 1e-6
+    assert np.array([x, v]) == pytest.approx(exact, abs=near)
+
+
+@bodies
+@pytest.mark.parametrize("solver", ["euler", "rk4", "rk45", "radau"])
+def test_no_events_or_drift_while_held(kind, solver):
+    """停住時沒有多餘的切換，受力但沒有超過靜摩擦時完全不動。"""
+    net, body, port, speed, place, _ = rubbing(kind, 2.0, 2.0, acceleration=True)
+    wave = net.add("sources.sine", "力", {"amplitude": 1.99, "frequency": 3})
+    net.join(body, **{port: (wave, "y")})
+    t, v, x, a = net.run(speed, place, (body, "acceleration"), stop=2, solver=solver)
+    assert len(t) == 201
+    assert not v.any() and not x.any() and not a.any()
+
+
+@pytest.mark.parametrize("solver", ["rk4", "rk45", "radau"])
+def test_friction_only_removes_energy(solver):
+    """彈簧與摩擦：能量一直減少，最後停在彈簧力小於靜摩擦的位置，不一定回到原點。"""
+    net, body, port, speed, place, m = rubbing("平移", 3.0, 2.0, signs="-", initial_position=0.5)
+    spring = net.add("mechanical.spring", "彈簧", {"stiffness": 40}, a=place)
+    net.join(body, **{port: (spring, "f")})
+    _, v, x = net.run(speed, place, stop=5, step="0.001", solver=solver, **tight(solver))
+    energy = m * v**2 / 2 + 40 * x**2 / 2
+    assert np.diff(energy).max() < (1e-4 if solver == "rk4" else 1e-9)
+    # 每半個週期的振幅減少 2 Fk / k = 0.1 m：0.5 → 0.4 → … → 0.1，這時 4 N 仍大於 3 N，再到 0。
+    peaks = [0.5]
+    while 40 * abs(peaks[-1]) >= 3.0:
+        peaks.append(-math.copysign(abs(peaks[-1]) - 0.1, peaks[-1]))
+    assert v[-1] == 0 and x[-1] == pytest.approx(peaks[-1], abs=1e-4)
+
+
+def test_force_that_jumps_while_reversing_does_not_move_the_body_far():
+    """力在越過 0 的那一步結束時跳變，使加速度接近 0：推算越過的時間時不可除以很小的數。"""
+    mass = Mass("物體", {"static": 0.2, "kinetic": 0.1, "gravity": 10})
+    u, xc, xd = (1.0 + 1e-9, 0.0), np.array([0.0, -0.01]), np.array([1.0])
+    x, v = mass.reset(1.0, u, xc, xd)
+    assert v == 0 and 0 <= x <= 0.01**2 / 2
+
+
+@pytest.mark.parametrize("solver", ["rk4", "rk45", "radau"])
+def test_friction_can_be_added_and_removed_while_running(solver):
+    """由 0 開始調整摩擦：零交越函數的個數跟著改變，另一個物體不受影響。"""
+    net = Net()
+    body = net.add(MASS, "物體", {"signs": "", "initial_speed": 2})
+    other = net.add(
+        INERTIA, "另一個", {"static": 1, "kinetic": 1, "signs": "", "initial_speed": 1.5}
+    )
+
+    def rub(simulation):
+        simulation.tune(body, {"static": 0.2, "kinetic": 0.1})
+        simulation.run(1.5)
+        simulation.tune(body, {"static": 0, "kinetic": 0})
+        simulation.run(1.75)
+        simulation.tune(body, {"static": 0.2, "kinetic": 0.1})
+
+    t, v, w = net.run((body, "v"), (other, "w"), stop=1, solver=solver, then=rub)
+    late = t > 1.75
+    slower = 2 - 0.1 * G * 0.5
+    assert v[t <= 1] == pytest.approx(2, abs=1e-12)
+    assert v[late] == pytest.approx(slower - 0.1 * G * (t[late] - 1.75), abs=1e-9)
+    assert np.all(w[late] == 0)
+
+
+def test_infinite_force_is_reported_even_while_held():
+    net, body, port, speed, _, _ = rubbing("平移", 2.0, 1.0)
+    ramp = net.add("sources.ramp", "斜坡", {"slope": -1, "initial_value": 1})
+    root = net.add("math.function", "函數", {"function": "log"}, u=(ramp, "y"))
+    net.join(body, **{port: (root, "y")})
+    with pytest.raises(LabControlError):
+        net.run(speed, stop=2, step="0.25")
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_held_body_does_not_hide_a_bad_force(bad):
+    """停住時加速度固定是 0，但輸入不是有限值時不可當成沒事。"""
+    mass = Mass("物體", {"static": 0.2, "kinetic": 0.1})
+    held = np.zeros(1)
+    assert np.isnan(mass.derivatives(0.0, (bad, 0.0), np.zeros(2), held)[1])
+    assert mass.derivatives(0.0, (1.0, 0.0), np.zeros(2), held).tolist() == [0, 0]
+
+
+def test_no_extra_work_without_friction():
+    """沒有乾摩擦時沒有零交越函數，離散狀態也不改變，因此不影響速度。"""
+    mass = Mass("物體", {"viscous": 0.5})
+    xc, xd, u = np.array([0.0, -1.0]), np.array([2.0]), (1.0, 0.0)
+    assert mass.zero_crossings(0.0, u, xc, xd).size == 0
+    assert mass.update(0.0, u, xc, xd) is xd and mass.reset(0.0, u, xc, xd) is xc
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "words"),
+    [
+        (Mass, {"static": 0.1, "kinetic": 0.2}, "靜摩擦係數.*小於.*動摩擦係數"),
+        (Mass, {"kinetic": 0.2}, "靜摩擦係數"),
+        (Mass, {"static": -0.1}, "靜摩擦係數"),
+        (Mass, {"preload": -1}, "固定的摩擦力"),
+        (Mass, {"viscous": -1}, "黏滯係數"),
+        (Mass, {"viscous": Quantity(1, "N")}, "黏滯係數"),
+        (Inertia, {"static": 0.1, "kinetic": 0.2}, "靜摩擦力矩.*小於.*動摩擦力矩"),
+        (Inertia, {"kinetic": Quantity(1, "N")}, "動摩擦力矩"),
+    ],
+)
+def test_wrong_friction(kind, params, words):
+    with pytest.raises(LabControlError, match=words) as caught:
+        kind("元件", params)
+    assert caught.value.fix
+
+
+def test_normal_force_depends_on_the_incline():
+    """垂直移動時沒有正向力，只剩固定的摩擦力。"""
+    mass = Mass("甲", {"mass": 2, "gravity": 10, "static": 0.5, "kinetic": 0.25, "preload": 3})
+    assert mass.dry_friction() == pytest.approx((13, 8))
+    mass.tune({"incline": Quantity(60, "deg")})
+    assert mass.dry_friction() == pytest.approx((8, 5.5))
+    mass.tune({"incline": Quantity(-90, "deg")})
+    assert mass.dry_friction() == pytest.approx((3, 3))
+
+
+@pytest.mark.parametrize(("torque", "moving"), [(1.3, True), (-5.0, True), (0.0, False)])
+def test_linearization_with_friction(torque, moving):
+    """滑動時乾摩擦是常數，只留下黏滯係數；停住時不受輸入影響，並且有說明。"""
+    start = math.copysign(1.0, torque) if moving else 0.0
+    net, body, port, speed, _, j = rubbing("轉動", 2.0, 1.0, 0.3, initial_speed=start)
+    push = net.add("sources.constant", "力矩", {"value": torque})
+    net.join(body, **{port: (push, "y")})
+    result = linearize(net.model, "力矩", [speed], operating_point(net.model, 0.5))
+    expected = [[0, 1], [0, -0.3 / j]] if moving else [[0, 1], [0, 0]]
+    assert result.system.a == pytest.approx(np.array(expected), abs=1e-9)
+    assert np.ravel(result.system.b) == pytest.approx([0, moving / j], abs=1e-9)
+    assert any("不影響任何狀態與輸出" in note for note in result.notes) is not moving
+
+
+def test_friction_file_round_trip_gives_the_same_result():
+    net, body, port, speed, place, _ = rubbing("平移", 2.4, 1.5, 0.3)
+    wave = net.add("sources.sine", "力", {"amplitude": 4, "frequency": 0.7})
+    net.join(body, **{port: (wave, "y")})
+    before = net.run(speed, place, stop=2)
+    text = dump_model(net.model)
+    net.model = parse_model(text, LIBRARY).model
+    assert dump_model(net.model) == text
+    assert np.array_equal(net.run(speed, place, stop=2), before)

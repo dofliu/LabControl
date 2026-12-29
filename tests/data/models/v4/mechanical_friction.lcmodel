@@ -1,0 +1,86 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.02",
+    "stop_time": "4",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 5,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "力",
+      "position": null,
+      "params": {
+        "amplitude": 4,
+        "frequency": 0.7
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.mechanical.mass",
+      "type_version": 1,
+      "name": "木塊",
+      "position": null,
+      "params": {
+        "acceleration": true,
+        "incline": {"value": 5, "unit": "deg"},
+        "kinetic": 0.08,
+        "mass": 1.5,
+        "preload": 0.2,
+        "static": 0.15,
+        "viscous": 0.3
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.mechanical.inertia",
+      "type_version": 1,
+      "name": "飛輪",
+      "position": null,
+      "params": {
+        "inertia": 0.4,
+        "initial_speed": 1.1,
+        "kinetic": 0.15,
+        "signs": "-",
+        "static": {"value": 20, "unit": "N*cm"},
+        "viscous": 0.02
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "常數",
+      "position": null,
+      "params": {
+        "value": 0.05
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "position": null,
+      "params": {
+        "inputs": 5
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b2", "f1"]},
+    {"from": ["b4", "y"], "to": ["b3", "t1"]},
+    {"from": ["b2", "v"], "to": ["b5", "u1"]},
+    {"from": ["b2", "x"], "to": ["b5", "u2"]},
+    {"from": ["b2", "acceleration"], "to": ["b5", "u3"]},
+    {"from": ["b3", "w"], "to": ["b5", "u4"]},
+    {"from": ["b3", "angle"], "to": ["b5", "u5"]}
+  ]
+}
