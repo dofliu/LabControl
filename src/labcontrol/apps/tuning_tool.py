@@ -34,6 +34,7 @@ from labcontrol.apps.workbench import (
     element,
     labelled,
     number,
+    unit_ratio,
 )
 from labcontrol.blocks.control import PID
 
@@ -208,25 +209,13 @@ def _tuned(
 def _model_rows(model: StepModel, source: Variable, command: Variable) -> Iterable[tuple[str, ...]]:
     before, after = number(model.before), number(model.before + model.change)
     text = f"輸入在 {number(model.begin)} 秒由 {before} 變成 {after}"
-    yield "受控體的倍率", number(model.gain), _ratio(source.unit, command.unit), text
+    yield "受控體的倍率", number(model.gain), unit_ratio(source.unit, command.unit), text
     late = model.begin + model.delay
     yield "受控體的延遲", number(model.delay), "s", f"輸出由 {number(late)} 秒開始改變"
     text = "輸出開始改變後，經過這段時間到達變化量的 63.2%"
     yield "受控體的時間常數", number(model.time_constant), "s", text
     text = f"均方根，和輸出的變化量相比；使用到 {number(model.end)} 秒"
     yield "模型和紀錄的差距", number(100 * model.residual), "%", text
-
-
-def _ratio(above: str | None, below: str | None) -> str:
-    """兩個單位相除的文字；沒有單位的部分省略。"""
-    above, below = ("" if unit in (None, "1") else unit for unit in (above, below))
-    if above == below:
-        return ""
-    if not below:
-        return above
-    if any(mark in below for mark in "*/· "):
-        below = f"({below})"
-    return f"{above or 1}/{below}"
 
 
 def _unit_notes(source: Variable, command: Variable) -> Iterable[str]:

@@ -1,0 +1,498 @@
+"""系統識別的介面：以滑鼠與鍵盤操作，結果和已知的系統及手算比對。資料都是程式產生的。"""
+
+import math
+
+import numpy as np
+import pytest
+import scipy.signal
+
+pytest.importorskip("PySide6")
+
+from test_main_window import errors  # noqa: F401
+from test_root_locus_gui import fill, named_rows
+from test_spectrum_gui import click, rows, settled, space  # noqa: F401
+from test_system_gui import pick
+from test_table_gui import during
+from test_time_response_gui import in_console
+
+from labcontrol.analysis.identification import (
+    identify_state_space,
+    identify_transfer_function,
+    validate,
+)
+from labcontrol.analysis.namedsystem import NamedSystem
+from labcontrol.analysis.systems import transfer_function
+from labcontrol.analysis.workspace import Variable
+from labcontrol.apps.identify_tool import (
+    Check,
+    IdentifySettings,
+    Shape,
+    analyse,
+    program,
+    usual_check,
+    usual_input,
+)
+from labcontrol.apps.workbench import Pick, SettingsError, picks
+from labcontrol.core.errors import LabControlError
+from labcontrol.core.units import Temperature
+from labcontrol.gui.identify_dialog import IdentifyDialog
+
+STEP, GAIN, SLOW, FAST = 0.02, 20.0, 0.5, 0.05  # 20 / ((0.5 s + 1)(0.05 s + 1))
+
+
+def motor(seed, count=900, noise=0.5, lag=0, start=0.0, names=("轉速", "電壓"), offset=0.0):
+    """馬達的轉速與電壓；離散的係數由部分分式手算，不使用被測的程式。"""
+    random = np.random.default_rng(seed)
+    voltage = np.repeat(random.choice([3.0, 6.0], count // 15), 15)
+    late = np.concatenate([np.zeros(lag), voltage[: count - lag]])
+    speed = np.full(count, offset)
+    for tau, share in ((SLOW, SLOW / (SLOW - FAST)), (FAST, -FAST / (SLOW - FAST))):
+        a = math.exp(-STEP / tau)
+        speed += scipy.signal.lfilter([0, GAIN * share * (1 - a)], [1, -a], late)
+    time = start + np.arange(count) * STEP
+    return (
+        Variable(names[0], speed + random.normal(0, noise, count), "rad/s", time),
+        Variable(names[1], voltage, "V", time),
+    )
+
+
+SPEED, VOLTAGE = motor(1)
+SPEED_2, VOLTAGE_2 = motor(2, 600, names=("轉速2", "電壓2"))
+GIVEN = {"command": Pick(VOLTAGE)}
+
+
+@pytest.fixture
+def opened(qtbot):
+    def make(*items, chosen=None, together=()):
+        dialog = IdentifyDialog(items, chosen, together=together)
+        qtbot.addWidget(dialog)
+        dialog.show()
+        settled(qtbot, dialog)
+        return dialog
+
+    return make
+
+
+def chart(outcome, title):
+    return next(c for c in outcome.charts if c.title == title)
+
+
+def curve(outcome, title, name):
+    return next(t for t in chart(outcome, title).traces if t.name == name)
+
+
+def cut(variable, inside):
+    return Variable(
+        variable.name, variable.values[inside], variable.unit, variable.time[inside],
+        variable.temperature,
+    )  # fmt: skip
+
+
+def bits(one, other):
+    assert np.array_equal(np.asarray(one), np.asarray(other))
+
+
+# --- 完整的流程 ---
+
+
+@pytest.mark.parametrize("check", [Check.LATER, Check.OTHER])
+def test_motor_is_identified_with_the_mouse_and_the_console(qtbot, space, check):  # noqa: F811
+    space.add_variables((VOLTAGE, SPEED, VOLTAGE_2, SPEED_2))
+    space.select({"轉速", "電壓"})
+
+    def act(dialog):
+        # 一起選取時，像命令的是輸入
+        assert (dialog.source.currentText(), dialog.command.currentText()) == ("轉速", "電壓")
+        assert dialog.check.currentData() is Check.LATER
+        if check is Check.OTHER:
+            pick(qtbot, dialog, dialog.check, check.value)
+            chosen = dialog.other_output.currentText(), dialog.other_input.currentText()
+            assert chosen == ("轉速2", "電壓2")
+        shown = {row[0]: row[1:] for row in rows(dialog)}
+        for name, tau in (("極點 1", SLOW), ("極點 2", FAST)):
+            value, spread = map(float, shown[name][:2])
+            assert abs(value + 1 / tau) < 4 * spread < 0.3 / tau
+            shared = float(shown[name][3].removeprefix("時間常數 ").split()[0])
+            assert shared == pytest.approx(-1 / value, rel=1e-4)
+        value, spread = map(float, shown["穩態增益"][:2])
+        assert abs(value - GAIN) < 4 * spread < 1 and shown["穩態增益"][2] == "rad/s/V"
+        assert float(shown["識別的殘差"][0]) == pytest.approx(0.5, rel=0.1)
+        assert float(shown["檢查的殘差"][0]) == pytest.approx(0.5, rel=0.15)
+        assert float(shown["1 階"][0]) > 3 * float(shown["2 階"][0])
+        click(qtbot, dialog.copy_button)
+        click(qtbot, dialog.add_button)
+
+    during(qtbot, space.identify_action, act)
+    kept = space.selected()
+    names = ["轉速_識別", "轉速_識別_連續", "轉速_模擬", "轉速_殘差", "轉速_檢查"]
+    assert [v.name for v in kept] == names
+    system = kept[1].system
+    assert kept[0].system.sample_time == STEP and system.continuous
+    assert np.sort(system.poles.real) == pytest.approx([-1 / FAST, -1 / SLOW], rel=0.1)
+    sources = {"轉速", "電壓"} | ({"轉速2", "電壓2"} if check is Check.OTHER else set())
+    in_console(qtbot, space, sources, kept)
+    assert space.shown == []
+
+
+def test_workspace_without_records_says_what_is_needed(qtbot, space):  # noqa: F811
+    space.add_variables((NamedSystem("G", transfer_function([1], [1, 1])),))
+    space.identify_action.trigger()
+    assert "有時間的實數資料" in space.shown[0]
+
+
+# --- 欄位 ---
+
+
+def test_fields_follow_the_model_and_the_check(qtbot, opened):
+    dialog = opened(SPEED, VOLTAGE)
+    every = ("zeros", "delay", "feedthrough", "until", "other_output", "other_input")
+
+    def visible():
+        return {name for name in every if getattr(dialog, name).isVisible()}
+
+    assert visible() == {"zeros", "delay", "until"}
+    fill(qtbot, dialog, dialog.delay, "abc")
+    assert "延遲" in dialog.message.text() and not dialog.add_button.isEnabled()
+    pick(qtbot, dialog, dialog.shape, "狀態空間")
+    # 沒有顯示的欄位不影響結果
+    assert visible() == {"feedthrough", "until"} and dialog.add_button.isEnabled()
+    fill(qtbot, dialog, dialog.until, "abc")
+    assert "識別使用到" in dialog.message.text() and not dialog.add_button.isEnabled()
+    pick(qtbot, dialog, dialog.check, "另一份紀錄")
+    assert visible() == {"feedthrough", "other_output", "other_input"}
+    assert "還沒有選擇檢查的輸出" in dialog.message.text()
+    pick(qtbot, dialog, dialog.check, "不檢查")
+    assert visible() == {"feedthrough"} and dialog.add_button.isEnabled()
+    assert "沒有以另一組資料檢查" in dialog.message.text()
+
+
+def test_every_field_is_used(qtbot, opened):
+    pair = np.column_stack([SPEED.values, SPEED.values + 5])
+    dialog = opened(Variable("紀錄", pair, "rad/s", SPEED.time), VOLTAGE)
+    pick(qtbot, dialog, dialog.element, "2")
+    dialog.order.setValue(3)
+    dialog.zeros.setValue(1)
+    settled(qtbot, dialog)
+    fill(qtbot, dialog, dialog.delay, "0.02")
+    fill(qtbot, dialog, dialog.until, "9.99")
+    click(qtbot, dialog.offset)
+    settled(qtbot, dialog)
+    settings = dialog.settings()
+    assert (settings.element, settings.order, settings.zeros) == ((1,), 3, 1)
+    assert (settings.delay, settings.until, settings.offset) == (0.02, 9.99, False)
+    first = SPEED.time < 9.99
+    second = Variable("紀錄_2", pair[:, 1], "rad/s", SPEED.time)
+    model = identify_transfer_function(
+        cut(second, first), cut(VOLTAGE, first), 3, 1, delay=0.02, offset=False
+    )
+    check = validate(model, cut(second, ~first), cut(VOLTAGE, ~first))
+    system, *_, checked = dialog._outcome.variables
+    bits(system.system.numerator, model.system.numerator)
+    bits(system.system.denominator, model.system.denominator)
+    bits(checked.values, check.simulated[0].values)
+    bits(checked.time, check.simulated[0].time)
+    assert "延遲 0.02 秒沒有包含" in system.note
+    assert not named_rows(dialog._outcome, "輸出的偏移")
+
+    pick(qtbot, dialog, dialog.shape, "狀態空間")
+    dialog.order.setValue(2)
+    click(qtbot, dialog.feedthrough)
+    settled(qtbot, dialog)
+    model = identify_state_space(
+        cut(second, first), cut(VOLTAGE, first), 2, feedthrough=True, offset=False
+    )
+    bits(dialog._outcome.variables[0].system.a, model.system.a)
+    bits(dialog._outcome.variables[0].system.d, model.system.d)
+    assert model.system.d.any()
+
+
+def test_records_for_checking_follow_the_input(qtbot, opened):
+    other = Variable("溫度", SPEED.values, "degC", SPEED.time, Temperature.ABSOLUTE)
+    dialog = opened(SPEED, other, VOLTAGE, SPEED_2, VOLTAGE_2, chosen=SPEED)
+    for box in (dialog.command, dialog.other_output, dialog.other_input):
+        box.setCurrentIndex(box.findText("還沒有選擇"))
+    assert "還沒有選擇輸入" in dialog.message.text()
+    assert dialog.other_output.currentText() == "還沒有選擇"
+    pick(qtbot, dialog, dialog.command, "電壓")
+    # 目前沒有選擇時才自動選擇
+    assert dialog.other_output.currentData().variable is SPEED_2
+    assert dialog.other_input.currentData().variable is VOLTAGE_2
+    dialog.other_output.setCurrentIndex(dialog.other_output.findText("溫度"))
+    pick(qtbot, dialog, dialog.command, "電壓2")
+    assert dialog.other_output.currentText() == "溫度"
+
+
+def test_input_that_is_not_a_command_is_selected(qtbot, opened):
+    sweep = Variable("掃頻", np.sin(SPEED.time**2), "V", SPEED.time)
+    assert opened(SPEED, sweep).command.currentText() == "掃頻"
+
+
+# --- 自動選擇變數 ---
+
+
+def test_usual_input():
+    noise = np.random.default_rng(3).normal(size=900)
+    sweep = Variable("掃頻", noise, "V", SPEED.time)
+    third = Variable("電流", noise, "A", SPEED.time)
+    away = Variable("別次", VOLTAGE.values, "V", SPEED.time + 1)
+    assert usual_input(SPEED, picks([away, sweep, VOLTAGE])) == 2
+    assert usual_input(SPEED, picks([away, sweep])) == 1  # 時刻相同的只有一個
+    assert usual_input(SPEED, picks([sweep, third])) is None
+    assert usual_input(SPEED, picks([sweep, third]), [third, SPEED]) == 1
+    assert usual_input(SPEED, picks([away])) is None
+
+
+def test_usual_check():
+    def chosen(*items, together=()):
+        found = usual_check(SPEED, VOLTAGE, picks(items), together)
+        return found and [p.variable.name for p in found]
+
+    assert chosen(SPEED, VOLTAGE, VOLTAGE_2, SPEED_2) == ["轉速2", "電壓2"]
+    assert chosen(SPEED, VOLTAGE, SPEED_2) is None
+    late = Variable("晚", VOLTAGE_2.values, "V", VOLTAGE_2.time + 1)
+    assert chosen(SPEED_2, late) is None
+    current = Variable("電流2", VOLTAGE_2.values, "A", VOLTAGE_2.time)
+    assert chosen(SPEED_2, current) is None  # 單位和識別的輸入不同
+    more = motor(3, 600, names=("轉速3", "電壓3"))
+    assert chosen(SPEED_2, VOLTAGE_2, *more) == ["轉速2", "電壓2"]
+    assert chosen(SPEED_2, VOLTAGE_2, *more, together=more) == ["轉速3", "電壓3"]
+    # 沒有單位時，由像命令的程度分辨
+    bare = [Variable(v.name, v.values, None, v.time) for v in (SPEED, VOLTAGE, VOLTAGE_2, SPEED_2)]
+    found = usual_check(bare[0], bare[1], picks(bare))
+    assert [p.variable.name for p in found] == ["轉速2", "電壓2"]
+
+
+# --- 切開紀錄 ---
+
+
+def test_record_is_split_without_overlap():
+    outcome = analyse(SPEED, IdentifySettings(**GIVEN))
+    used, checked = (curve(outcome, title, "轉速") for title in ("識別", "檢查"))
+    bits(np.concatenate([used.x, checked.x]), SPEED.time)
+    bits(np.concatenate([used.y, checked.y]), SPEED.values)
+    assert len(used.x) == 600
+    # 剛好在取樣的時刻時包含該筆，即使時間有捨入誤差
+    assert SPEED.time[301] > 6.02
+    for count, until in ((302, 6.02), (344, 6.86), (344, 6.87)):
+        outcome = analyse(SPEED, IdentifySettings(**GIVEN, until=until))
+        assert len(curve(outcome, "識別", "轉速").x) == count
+
+
+@pytest.mark.parametrize("until", [-1.0, 17.98, 100.0, math.nan, math.inf])
+def test_split_must_leave_both_parts(until):
+    for run in (analyse, program):
+        with pytest.raises(SettingsError, match="沒有把紀錄分成兩段"):
+            run(SPEED, IdentifySettings(**GIVEN, until=until))
+
+
+# --- 檢查 ---
+
+
+def test_changed_system_is_found_by_the_check():
+    changed = Variable("轉速2", 1.3 * SPEED_2.values, "rad/s", SPEED_2.time)
+    outcome = analyse(
+        SPEED,
+        IdentifySettings(
+            **GIVEN, check=Check.OTHER, other_output=Pick(changed), other_input=Pick(VOLTAGE_2)
+        ),
+    )
+    assert any(n.startswith("檢查的資料：") and "倍" in n for n in outcome.notes)
+    assert float(named_rows(outcome, "檢查的殘差")[0][0]) > 2
+
+
+def test_other_record_uses_its_own_unit():
+    volts = Variable("電壓2", 1000 * VOLTAGE_2.values, "mV", VOLTAGE_2.time)
+    results = [
+        analyse(
+            SPEED,
+            IdentifySettings(
+                **GIVEN, check=Check.OTHER, other_output=Pick(SPEED_2), other_input=Pick(given)
+            ),
+        )
+        for given in (VOLTAGE_2, volts)
+    ]
+    one, other = (r.variables[-1].values for r in results)
+    assert one == pytest.approx(other, rel=1e-12)
+
+
+def test_failed_check_keeps_the_model():
+    slow = [Variable(v.name, v.values, v.unit, 2 * v.time) for v in (SPEED_2, VOLTAGE_2)]
+    settings = IdentifySettings(
+        **GIVEN, check=Check.OTHER, other_output=Pick(slow[0]), other_input=Pick(slow[1])
+    )
+    outcome = analyse(SPEED, settings)
+    assert any("沒有完成檢查" in n and "取樣週期" in n for n in outcome.notes)
+    assert [v.name for v in outcome.variables][-1] == "轉速_殘差"
+    assert [t.name for t in chart(outcome, "檢查").traces] == ["轉速2"]
+    assert not outcome.problem and not named_rows(outcome, "檢查的殘差")
+
+
+def test_same_record_cannot_be_the_check():
+    settings = IdentifySettings(
+        **GIVEN, check=Check.OTHER, other_output=Pick(SPEED), other_input=Pick(VOLTAGE)
+    )
+    with pytest.raises(SettingsError, match="和識別的都是「轉速」"):
+        analyse(SPEED, settings)
+    settings = IdentifySettings(**GIVEN, check=Check.OTHER, other_output=Pick(SPEED_2))
+    with pytest.raises(SettingsError, match="檢查的輸入"):
+        analyse(SPEED, settings)
+
+
+# --- 表格與圖 ---
+
+
+def test_orders_are_compared():
+    outcome = analyse(SPEED, IdentifySettings(**GIVEN, order=3, zeros=2, check=Check.NOTHING))
+    marks = curve(outcome, "階數的比較", "識別")
+    bits(marks.x, [1, 2, 3])
+    # 零點不可多於極點，因此較低的階數使用較少的零點
+    trials = [identify_transfer_function(SPEED, VOLTAGE, n, z) for n, z in ((1, 1), (2, 2), (3, 2))]
+    bits(marks.y, [t.residual_std[0] for t in trials])
+    assert f"BIC {trials[0].criterion:.6g}" in named_rows(outcome, "1 階")[0][3]
+    assert any("2 階的 BIC 較小" in n for n in outcome.notes)
+    single = analyse(SPEED, IdentifySettings(**GIVEN, order=1))
+    assert "階數的比較" not in [c.title for c in single.charts]
+    assert not any("BIC 較小" in n for n in single.notes)
+
+
+def test_rows_of_an_oscillating_system():
+    a, w = 0.6, math.sqrt(4 - 0.36)  # 4 / (s² + 1.2 s + 4)
+    top, bottom, _ = scipy.signal.cont2discrete(([4.0], [1.0, 1.2, 4.0]), 0.1)
+    random = np.random.default_rng(5)
+    u = np.repeat(random.choice([-1.0, 1.0], 100), 6)
+    y = scipy.signal.lfilter(top.ravel(), bottom, u) + 7 + random.normal(0, 0.01, 600)
+    time = np.arange(600) * 0.1
+    given = Variable("u", u, time=time)
+    outcome = analyse(Variable("y", y, time=time), IdentifySettings(command=Pick(given)))
+    ((value, spread, unit, text),) = named_rows(outcome, "極點")  # 共軛的一對只列一次
+    real, imag = map(float, value.removesuffix("j").split(" ± "))
+    assert (real, imag) == pytest.approx((-a, w), rel=0.02) and unit == "rad/s"
+    assert spread.count("0.0") == 2 and "阻尼比 0.3" in text
+    assert float(named_rows(outcome, "輸出的偏移")[0][0]) == pytest.approx(7, abs=0.01)
+    found = [float(named_rows(outcome, f"分母{n}")[0][0]) for n in (" z^1 的係數", "的常數項")]
+    assert found == pytest.approx(bottom[1:], rel=0.01)
+    found = [float(named_rows(outcome, f"分子{n}")[0][0]) for n in (" z^1 的係數", "的常數項")]
+    assert found == pytest.approx(top.ravel()[1:], rel=0.1)
+    assert not named_rows(outcome, "分母 z^2 的係數")
+
+
+def test_alternating_pole_has_no_continuous_system():
+    random = np.random.default_rng(6)
+    u = random.choice([-1.0, 1.0], 600)
+    y = scipy.signal.lfilter([0, 1], [1, 0.5], u) + random.normal(0, 0.01, 600)
+    time = np.arange(600) * 0.1
+    given = Variable("u", u, time=time)
+    output = Variable("y", y, time=time)
+    outcome = analyse(output, IdentifySettings(command=Pick(given), order=1))
+    ((value, _, unit, text),) = named_rows(outcome, "極點")
+    assert float(value) == pytest.approx(-0.5, abs=0.01) and unit == ""
+    assert "正負交替" in text
+    assert [v.name for v in outcome.variables][:2] == ["y_識別", "y_模擬"]
+    assert any("沒有連續的系統" in n for n in outcome.notes)
+
+
+def test_frequency_response_includes_the_delay():
+    speed, voltage = motor(4, lag=5)
+    settings = IdentifySettings(command=Pick(voltage), delay=5 * STEP, check=Check.NOTHING)
+    outcome = analyse(speed, settings)
+    size, phase = curve(outcome, "倍率", "倍率"), curve(outcome, "相位", "相位")
+    # 零階保持在頻率不高時，相當於再延遲半個取樣週期
+    w = 2.0
+    true = GAIN / ((1j * w * SLOW + 1) * (1j * w * FAST + 1))
+    lag = math.degrees(w * (5.5 * STEP))
+    assert np.interp(w, size.x, size.y) == pytest.approx(20 * math.log10(abs(true)), abs=0.1)
+    wanted = math.degrees(np.angle(true)) - lag
+    assert np.interp(w, phase.x, phase.y) == pytest.approx(wanted, abs=1)
+    low, high = (t for t in chart(outcome, "倍率").traces if t.name == "± 標準差")
+    model = identify_transfer_function(speed, voltage, 2, delay=5 * STEP)
+    value, spread = (v.ravel() for v in model.frequency_response(size.x))
+    inside = np.isfinite(low.y)
+    assert inside.any() and high.joined
+    assert 10 ** (low.y[inside] / 20) == pytest.approx((abs(value) - spread)[inside])
+    assert 10 ** (high.y / 20) == pytest.approx(abs(value) + spread)
+
+
+# --- 不能識別 ---
+
+
+def test_records_that_cannot_be_used_are_still_shown():
+    flat = Variable("電壓", np.full(900, 3.0), "V", SPEED.time)
+    away = Variable("電壓", VOLTAGE.values, "V", SPEED.time + 0.01)
+    missing = Variable("電壓", np.where(SPEED.time == 1, np.nan, VOLTAGE.values), "V", SPEED.time)
+    short = Variable("電壓", VOLTAGE.values[:50], "V", SPEED.time[:50])
+    for given, reason in (
+        (flat, "激發不足"), (away, "時刻不同"), (missing, "NaN"), (short, "50 筆")
+    ):  # fmt: skip
+        outcome = analyse(SPEED, IdentifySettings(command=Pick(given)))
+        assert reason in outcome.problem and not outcome.variables and not outcome.rows
+        assert [c.title for c in outcome.charts] == ["識別", "輸入"]
+
+
+@pytest.mark.parametrize("delay", [-0.02, 0.013, math.nan, math.inf])
+def test_wrong_delay_is_explained(delay):
+    outcome = analyse(SPEED, IdentifySettings(**GIVEN, delay=delay))
+    assert "延遲" in outcome.problem
+
+
+def test_messages_do_not_use_python_names(qtbot, opened):
+    # 取樣比系統的變化快很多時，轉移函數的係數沒有足夠的有效位數
+    time = np.arange(3000) * 1e-4
+    random = np.random.default_rng(1)
+    u = np.repeat(random.choice([-1.0, 1.0], 30), 100)
+    y = u.copy()
+    for tau in (0.01, 0.02, 0.03, 0.04, 0.05):
+        a = math.exp(-1e-4 / tau)
+        y = scipy.signal.lfilter([0, 1 - a], [1, -a], y)
+    given = Variable("u", u, time=time)
+    settings = IdentifySettings(command=Pick(given), order=5)
+    outcome = analyse(Variable("y", y + random.normal(0, 1e-4, 3000), time=time), settings)
+    for text in (outcome.problem or "", *outcome.notes):
+        assert "identify_" not in text and "frequency_response" not in text
+
+
+# --- 對應的 Python 程式 ---
+
+
+def test_program_gives_the_same_result(capsys):
+    pair = Variable("紀錄", np.column_stack([VOLTAGE.values, SPEED.values]), None, SPEED.time)
+    other = {"check": Check.OTHER, "other_output": Pick(SPEED_2), "other_input": Pick(VOLTAGE_2)}
+    # 名稱和程式使用的函式與暫時的變數相同
+    named = [Variable(n, v.values, v.unit, v.time) for n, v in
+             (("model", SPEED), ("select_time", VOLTAGE))]  # fmt: skip
+    cases = [
+        (SPEED, IdentifySettings(**GIVEN, until=5.0, zeros=2, offset=False)),
+        (SPEED, IdentifySettings(**GIVEN, delay=0.04, order=1, check=Check.NOTHING)),
+        (SPEED, IdentifySettings(**GIVEN, shape=Shape.MATRICES, feedthrough=True, **other)),
+        (pair, IdentifySettings(element=(1,), command=Pick(pair, (0,)))),
+        (named[0], IdentifySettings(command=Pick(named[1]))),
+    ]
+    for output, settings in cases:
+        outcome = analyse(output, settings)
+        assert not outcome.problem
+        given = [output, settings.command.variable, SPEED_2, VOLTAGE_2]
+        scope = {v.name: v for v in given}
+        exec(program(output, settings), scope)
+        for item in outcome.variables:
+            got = scope[item.name]
+            if isinstance(item, NamedSystem):
+                assert got.sample_time == item.system.sample_time
+                for name in "abcd":
+                    bits(getattr(got, name), getattr(item.system, name))
+            else:
+                assert (got.name, got.unit) == (item.name, item.unit)
+                bits(got.values, item.values)
+                bits(got.time, item.time)
+    capsys.readouterr()
+
+
+def test_program_continues_when_a_part_fails(capsys):
+    slow = [Variable(v.name, v.values, v.unit, 2 * v.time) for v in (SPEED_2, VOLTAGE_2)]
+    settings = IdentifySettings(
+        **GIVEN, check=Check.OTHER, other_output=Pick(slow[0]), other_input=Pick(slow[1])
+    )
+    scope = {v.name: v for v in (SPEED, VOLTAGE, *slow)}
+    exec(program(SPEED, settings), scope)
+    assert "取樣週期" in capsys.readouterr().out
+    assert "轉速_識別" in scope and "轉速_檢查" not in scope
+    with pytest.raises(LabControlError):
+        program(SPEED, IdentifySettings())

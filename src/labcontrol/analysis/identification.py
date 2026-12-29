@@ -231,7 +231,7 @@ def validate(
     elif abs(system.sample_time / data.period - 1) > 1e-3:
         raise IdentificationError(
             f"模型的取樣週期是 {system.sample_time:.6g} 秒，資料的間隔是 {data.period:.6g} 秒",
-            fix="以 resample 換成相同的間隔，或使用連續的模型",
+            fix="以「時間整理」（resample）換成相同的間隔，或使用連續的模型",
         )
     n, p = system.order, system.outputs
     if data.count * p < 2 * (n + p):
@@ -507,7 +507,7 @@ def _identified(form: _Matrices, data: _Data, offset: bool) -> Identification:
     if data.count * p * len(form.kept) > _MOST:
         raise IdentificationError(
             f"資料有 {data.count} 筆，超過這個階數可以處理的 {_MOST // (p * len(form.kept))} 筆",
-            fix="以 resample 加長取樣間隔，或只取出一段資料",
+            fix="以「時間整理」（resample）加長取樣間隔，或只取出一段資料",
         )
     kinds = data.excitation(form.rows, offset, _NONE)
     if kinds < form.needed:
@@ -821,7 +821,7 @@ def _summary(
         except LinearSystemError:
             raise IdentificationError(
                 "轉移函數的係數沒有足夠的有效位數：階數太高，或取樣比系統的變化快很多",
-                fix="降低階數、以 resample 加長取樣間隔，或改用 identify_state_space",
+                fix="降低階數、以「時間整理」（resample）加長取樣間隔，或改用狀態空間",
             ) from None
         # 有任何係數不能決定時，換算後的係數互相影響，全部不能決定。
         part = lost[:, : form.n + form.zeros + 1]
@@ -897,9 +897,7 @@ def _reliability(
             "先降低階數，再以另一組資料比較"
         )
     if (vague & crowded).any():
-        notes.append(
-            "有些極點太接近，個別的位置與不確定度不可靠；以 frequency_response 檢查整體的作用"
-        )
+        notes.append("有些極點太接近，個別的位置與不確定度不可靠；由頻率響應檢查整體的作用")
     if (np.abs(1 - poles) <= 3 * size).any():
         notes.append(
             "有極點和 1 無法分辨，可能有積分作用：穩態增益沒有意義；"

@@ -118,6 +118,18 @@ def number(value: Any) -> str:
     return "—" if np.isnan(value) else f"{float(value):.6g}"
 
 
+def unit_ratio(above: str | None, below: str | None) -> str:
+    """兩個單位相除的文字；沒有單位的部分省略。"""
+    above, below = ("" if unit in (None, "1") else unit for unit in (above, below))
+    if above == below:
+        return ""
+    if not below:
+        return above
+    if any(mark in below for mark in "*/· "):
+        below = f"({below})"
+    return f"{above or 1}/{below}"
+
+
 def value_row(name: str, variable: Variable) -> tuple[str, str, str]:
     """純量變數在（項目、數值、單位）表格中的一列。"""
     return name, number(variable.values), variable.unit or ""

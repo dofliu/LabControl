@@ -279,6 +279,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.analyse_response,
             "系統的步階與脈衝響應，或由模擬與量測的資料求上升時間、超越量與安定時間",
         )
+        self.identify_action = action(
+            "系統識別…",
+            "系統識別",
+            "Ctrl+Shift+I",
+            self.identify_system,
+            "由輸入與輸出的紀錄估計轉移函數或狀態空間，並以沒有參與識別的資料檢查",
+        )
         self.locus_action = action(
             "根軌跡…",
             "根軌跡",
@@ -365,6 +372,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._designs = [
             self.system_action,
             self.linearize_action,
+            self.identify_action,
             self.compose_action,
             self.frequency_action,
             self.response_action,
@@ -633,6 +641,19 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         added = self._add_from(dialog)
         self._linearization = dialog.entries  # 修改模型後再次開啟時，由上次的選擇開始
         return added
+
+    def identify_system(self) -> bool:
+        """開啟系統識別，由選取的輸出與輸入開始；回傳是否加入了結果。"""
+        # 會載入 scipy.stats，因此使用時才載入。
+        from labcontrol.apps.time_response_tool import looks_like_command
+        from labcontrol.gui.identify_dialog import IdentifyDialog
+
+        return self._analyse(
+            "無法識別系統",
+            "系統識別",
+            partial(IdentifyDialog, together=self.selected_variables()),
+            order=looks_like_command,  # 一起選取時，輸入不是輸出
+        )
 
     def _add_from(self, dialog: EntryDialog | ImportDialog | AnalysisDialog) -> bool:
         """名稱重複而取消時回到對話框，不必重新設定。"""
