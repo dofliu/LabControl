@@ -6,6 +6,7 @@ import enum
 import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
+from itertools import product
 from typing import Any
 
 import numpy as np
@@ -34,12 +35,12 @@ from labcontrol.apps.workbench import (
     Script,
     SettingsError,
     Trace,
-    element,
     labelled,
     number,
     unit_ratio,
 )
 from labcontrol.core.errors import LabControlError
+from labcontrol.core.units import Temperature
 
 TITLES = ("項目", "數值", "標準差", "單位", "說明")
 # 加入工作區時接在輸出名稱後面的文字
@@ -68,6 +69,9 @@ class IdentifySettings:
     ``zeros`` 是 None 時比極點少一個；它和 ``delay``（秒）只用於轉移函數，``feedthrough`` 只用於
     狀態空間。``until`` 是識別使用到幾秒，之後的資料用於檢查；``other_output`` 與 ``other_input``
     是另一份紀錄。
+
+    ``more_outputs`` 與 ``more_inputs`` 是其他的輸出與輸入，只用於狀態空間；``more_checks`` 依序是
+    它們在另一份紀錄中的對應，先輸出、後輸入，None 表示還沒有選擇。
     """
 
     element: tuple[int, ...] = ()
@@ -82,6 +86,9 @@ class IdentifySettings:
     until: float | None = None
     other_output: Pick | None = None
     other_input: Pick | None = None
+    more_outputs: tuple[Pick, ...] = ()
+    more_inputs: tuple[Pick, ...] = ()
+    more_checks: tuple[Pick | None, ...] = ()
 
 
 # --- 自動選擇變數 ---
@@ -102,34 +109,53 @@ def usual_input(
     return others[0] if len(others) == 1 else None
 
 
-def usual_check(
-    output: Variable,
-    command: Variable | None,
+def recorded_with(output: Variable, every: Sequence[Pick]) -> list[Pick]:
+    """和輸出一起記錄的資料：時刻相同。"""
+    return [pick for pick in every if _same_time(pick.variable, output)]
+
+
+def usual_checks(
+    outputs: Sequence[Pick],
+    inputs: Sequence[Pick],
     every: Sequence[Pick],
     together: Sequence[Variable] = (),
-) -> tuple[Pick, Pick] | None:
-    """另一份紀錄的輸出與輸入：單位和識別的相同，兩者的時刻也相同；沒有時是 None。"""
-    if command is None:
-        return None
-    left = [p for p in every if p.variable is not output and p.variable is not command]
-    pairs = [
-        (one, other)
-        for one in left
-        if _same_kind(one.variable, output)
-        for other in left
-        if other is not one
-        and _same_kind(other.variable, command)
-        and _same_time(other.variable, one.variable)
-    ]
-    if not pairs:
-        return None
-    acts = {id(p): looks_like_command(p.value) for pair in pairs for p in pair}
+) -> tuple[Pick, ...] | None:
+    """另一份紀錄中對應的輸出與輸入，先輸出、後輸入：單位須相同，全部的時刻也相同；沒有時是 None。
 
-    def doubt(pair: tuple[Pick, Pick]) -> tuple[int, int]:
-        chosen = sum(any(p.variable is v for v in together) for p in pair)
-        return -chosen, acts[id(pair[0])] + (not acts[id(pair[1])])
+    單位相同的有好幾個時，依 ``every`` 的順序對應，因為兩次記錄的順序通常相同。
+    """
+    wanted = [*outputs, *inputs]
+    if not outputs or not inputs:
+        return None
+    left = [p for p in every if not any(p.variable is w.variable for w in wanted)]
+    acts = {id(p): looks_like_command(p.value) for p in left}
+    places = {(id(p.variable), p.index): i for i, p in enumerate(every)}
 
-    return min(pairs, key=doubt)
+    def doubt(role: int, pick: Pick) -> tuple[bool, bool]:
+        is_input = role >= len(outputs)
+        chosen = any(pick.variable is v for v in together)
+        return not chosen, acts[id(pick)] is not is_input
+
+    order = sorted(
+        range(len(wanted)), key=lambda i: places.get((id(wanted[i].variable), wanted[i].index), i)
+    )
+    best: tuple[tuple[int, int], tuple[Pick, ...]] | None = None
+    while left:
+        record = recorded_with(left[0].variable, left)
+        left = [p for p in left if not any(p is r for r in record)]
+        found: dict[int, Pick] = {}
+        for i in order:
+            fitting = [p for p in record if _same_kind(p.variable, wanted[i].variable)]
+            if not fitting:
+                break
+            found[i] = min(fitting, key=lambda p: (*doubt(i, p), p.index != wanted[i].index))
+            record = [p for p in record if p is not found[i]]
+        else:
+            doubts = [doubt(i, p) for i, p in found.items()]
+            total = sum(d[0] for d in doubts), sum(d[1] for d in doubts)
+            if best is None or total < best[0]:
+                best = total, tuple(found[i] for i in range(len(wanted)))
+    return None if best is None else best[1]
 
 
 def _same_time(one: Variable, other: Variable) -> bool:
@@ -144,26 +170,31 @@ def _same_kind(one: Variable, other: Variable) -> bool:
 
 
 def analyse(output: Variable, settings: IdentifySettings) -> Outcome:
-    source, command = element(output, settings.element), _command(settings).value
-    checked = _other(output, settings)
+    outs, ins = _signals(output, settings)
+    record = _Record(tuple(p.value for p in outs), tuple(p.value for p in ins))
+    others = _other(outs, settings)
+    checked = None
+    if others is not None:
+        checked = _Record(*(tuple(p.value for p in part) for part in others))
+    source = record.outputs[0]
     if settings.check is Check.LATER:
         stop, start = _split(source, settings.until)
     try:
-        aligned([source, command])  # 時刻不同時，不可用輸出的時刻切開輸入
-        used = (source, command)
+        aligned([*record.outputs, *record.inputs])  # 時刻不同時，不可用輸出的時刻切開輸入
+        used = record
         if settings.check is Check.LATER:
-            used = tuple(_section(v, source.time <= stop) for v in used)
-            checked = tuple(_section(v, source.time >= start) for v in (source, command))
-        found = _identify(settings, settings.order, *used)
+            used = record.section(source.time <= stop)
+            checked = record.section(source.time >= start)
+        found = _identify(settings, settings.order, used)
     except LabControlError as error:  # 仍可查看資料，才知道如何修改設定
-        charts = (_overlay(_MODEL, source), _input_chart(command))
+        charts = (*_overlays(_MODEL, record.outputs), *_input_charts(record.inputs))
         return Outcome((), charts, TITLES, (), problem=str(error))
     check, notes = None, [*found.notes]
     if checked is None:
         notes.append("沒有以另一組資料檢查：階數太高時，識別所用的資料仍然會符合得很好")
     else:
         try:
-            check = validate(found, *checked)
+            check = validate(found, checked.outputs, checked.inputs)
         except LabControlError as error:
             notes.append(f"沒有完成檢查：{error.reason}")
         else:
@@ -173,46 +204,93 @@ def analyse(output: Variable, settings: IdentifySettings) -> Outcome:
     best = min((t for t in trials if t[1] is not None), key=lambda t: t[1].criterion)
     if best[0] < settings.order:
         notes.append(f"{best[0]} 階的 BIC 較小，較簡單的模型可能已經足夠")
-    systems, more = _systems(source, command, found, settings)
+    systems, more = _systems(record, found, settings)
     return Outcome(
-        (*systems, *_variables(source.name, found, check)),
-        _charts(source, command, used, checked, found, check, trials),
+        (*systems, *_variables(record, found, check)),
+        _charts(record, used, checked, found, check, trials),
         TITLES,
-        tuple(_rows(source, command, found, check, trials, settings)),
+        tuple(_rows(record, found, check, trials, settings)),
         tuple([*notes, *more]),
     )
+
+
+@dataclass(frozen=True, eq=False)
+class _Record:
+    """一起記錄的輸出與輸入，都已經取出一個元素。"""
+
+    outputs: tuple[Variable, ...]
+    inputs: tuple[Variable, ...]
+
+    @property
+    def single(self) -> bool:
+        return len(self.outputs) == len(self.inputs) == 1
+
+    def section(self, inside: np.ndarray) -> _Record:
+        return _Record(
+            tuple(_section(v, inside) for v in self.outputs),
+            tuple(_section(v, inside) for v in self.inputs),
+        )
 
 
 # 階數、結果與檢查；不能識別時是 None，並附上原因
 _Trial = tuple[int, Identification | None, Validation | None, str]
 
 
-def _command(settings: IdentifySettings) -> Pick:
+def _signals(output: Variable, settings: IdentifySettings) -> tuple[list[Pick], list[Pick]]:
+    """全部的輸出與輸入，第一個是主要的；轉移函數只有各一個。"""
     if settings.command is None:
         raise SettingsError(
             "還沒有選擇輸入",
             fix="選擇和輸出一起記錄的輸入，例如馬達的電壓或加熱器的功率；兩者的時刻須相同",
         )
-    return settings.command
+    outs, ins = [Pick(output, settings.element)], [settings.command]
+    if settings.shape is Shape.MATRICES:
+        outs += settings.more_outputs
+        ins += settings.more_inputs
+    _distinct([*outs, *ins], "只勾選一次，並分清楚它是輸出還是輸入")
+    names = [p.value.name for p in outs]
+    for name in names:
+        if names.count(name) > 1:
+            raise SettingsError(f"有兩個輸出的名稱都是「{name}」", fix="在工作區修改其中一個的名稱")
+    return outs, ins
 
 
-def _other(output: Variable, settings: IdentifySettings) -> tuple[Variable, Variable] | None:
-    """用於檢查的另一份紀錄。"""
+def _distinct(picks: Sequence[Pick], fix: str) -> None:
+    seen = set()
+    for pick in picks:
+        key = id(pick.variable), pick.index
+        if key in seen:
+            raise SettingsError(f"「{pick.value.name}」選擇了兩次", fix=fix)
+        seen.add(key)
+
+
+def _other(
+    outs: Sequence[Pick], settings: IdentifySettings
+) -> tuple[list[Pick], list[Pick]] | None:
+    """用於檢查的另一份紀錄，順序和識別的相同。"""
     if settings.check is not Check.OTHER:
         return None
-    one, other = settings.other_output, settings.other_input
-    if one is None or other is None:
-        what = "輸出" if one is None else "輸入"
+    more: list[Pick | None] = []
+    if settings.shape is Shape.MATRICES:
+        count = len(settings.more_outputs) + len(settings.more_inputs)
+        more = [*settings.more_checks, *[None] * count][:count]
+    split = len(outs) - 1
+    chosen = [settings.other_output, *more[:split], settings.other_input, *more[split:]]
+    known = [p for p in chosen if p is not None]
+    if len(known) < len(chosen):
+        what = "輸出" if None in chosen[: len(outs)] else "輸入"
         raise SettingsError(
             f"還沒有選擇檢查的{what}",
             fix="選擇另外一次記錄的輸出與輸入；只有一份紀錄時，改用「同一份紀錄的後段」",
         )
-    if one.variable is output and one.index == settings.element:
-        raise SettingsError(
-            f"檢查的輸出和識別的都是「{one.value.name}」",
-            fix="選擇沒有參與識別的紀錄；只有一份紀錄時，改用「同一份紀錄的後段」",
-        )
-    return one.value, other.value
+    for one in known[: len(outs)]:
+        if any(one.variable is p.variable and one.index == p.index for p in outs):
+            raise SettingsError(
+                f"檢查的輸出和識別的都是「{one.value.name}」",
+                fix="選擇沒有參與識別的紀錄；只有一份紀錄時，改用「同一份紀錄的後段」",
+            )
+    _distinct(known, "檢查的每一項各選擇不同的資料")
+    return known[: len(outs)], known[len(outs) :]
 
 
 def _split(source: Variable, until: float | None) -> tuple[float, float]:
@@ -254,25 +332,24 @@ def _call(settings: IdentifySettings, order: int) -> tuple[Callable[..., Identif
     return identify_transfer_function, options
 
 
-def _identify(
-    settings: IdentifySettings, order: int, source: Variable, command: Variable
-) -> Identification:
+def _identify(settings: IdentifySettings, order: int, record: _Record) -> Identification:
     function, options = _call(settings, order)
-    return function(source, command, order, **options)
+    if settings.shape is Shape.TRANSFER:
+        return function(record.outputs[0], record.inputs[0], order, **options)
+    return function(record.outputs, record.inputs, order, **options)
 
 
 def _trial(
-    settings: IdentifySettings,
-    order: int,
-    used: tuple[Variable, Variable],
-    checked: tuple[Variable, Variable] | None,
+    settings: IdentifySettings, order: int, used: _Record, checked: _Record | None
 ) -> _Trial:
     try:
-        found = _identify(settings, order, *used)
+        found = _identify(settings, order, used)
     except LabControlError as error:
         return order, None, None, error.reason
+    if checked is None:
+        return order, found, None, ""
     try:
-        return order, found, None if checked is None else validate(found, *checked), ""
+        return order, found, validate(found, checked.outputs, checked.inputs), ""
     except LabControlError:  # 選擇的階數已經說明原因
         return order, found, None, ""
 
@@ -281,75 +358,98 @@ def _trial(
 
 
 def _systems(
-    source: Variable, command: Variable, found: Identification, settings: IdentifySettings
+    record: _Record, found: Identification, settings: IdentifySettings
 ) -> tuple[tuple[NamedSystem, ...], list[str]]:
-    note = f"由「{command.name}」到「{source.name}」識別，{settings.order} 階"
+    given, taken = (_listed(part) for part in (record.inputs, record.outputs))
+    note = f"由{given}到{taken}識別，{settings.order} 階"
     notes = []
+    if not record.single:
+        notes.append(f"系統的輸入依序是{given}，輸出依序是{taken}")
     if found.delay:
         text = f"延遲 {found.delay:.6g} 秒沒有包含在系統內"
         note += f"，另有{text}"
         notes.append(f"{text}，用於整定或模擬時須另外加入")
-    name = f"{source.name}_{_MODEL}"
-    systems = [NamedSystem(name, found.system, note)]
+    base = record.outputs[0].name
+    systems = [NamedSystem(f"{base}_{_MODEL}", found.system, note)]
     try:
-        same = NamedSystem(f"{source.name}_{_CONTINUOUS}", found.continuous(), f"{note}，換成連續")
+        same = NamedSystem(f"{base}_{_CONTINUOUS}", found.continuous(), f"{note}，換成連續")
         systems.append(same)
     except LabControlError as error:
         notes.append(f"沒有連續的系統：{error.reason}")
-    units = [unit for unit in (command.unit, source.unit) if unit not in (None, "1")]
+    units = [v.unit for v in (*record.inputs, *record.outputs) if v.unit not in (None, "1")]
     if units:
         listed = "、".join(dict.fromkeys(units))
         notes.append(f"係數使用紀錄的單位（{listed}），和其他系統或模組一起使用時須一致")
     return tuple(systems), notes
 
 
-def _variables(base: str, found: Identification, check: Validation | None) -> Iterable[Variable]:
-    text = "只由輸入計算的輸出"
-    yield replace(found.simulated[0], name=f"{base}_{_SIMULATED}", note=f"識別的系統{text}")
-    text = "量測減去模擬"
-    yield replace(found.residual[0], name=f"{base}_{_RESIDUAL}", note=f"識別所用的資料，{text}")
-    if check is not None:
-        text = "以沒有參與識別的輸入計算的輸出"
-        yield replace(check.simulated[0], name=f"{base}_{_CHECKED}", note=f"識別的系統{text}")
+def _listed(variables: Sequence[Variable]) -> str:
+    return "、".join(f"「{v.name}」" for v in variables)
+
+
+def _variables(
+    record: _Record, found: Identification, check: Validation | None
+) -> Iterable[Variable]:
+    for i, source in enumerate(record.outputs):
+        base, text = source.name, "只由輸入計算的輸出"
+        yield replace(found.simulated[i], name=f"{base}_{_SIMULATED}", note=f"識別的系統{text}")
+        text = "量測減去模擬"
+        note = f"識別所用的資料，{text}"
+        yield replace(found.residual[i], name=f"{base}_{_RESIDUAL}", note=note)
+        if check is not None:
+            text = "以沒有參與識別的輸入計算的輸出"
+            yield replace(check.simulated[i], name=f"{base}_{_CHECKED}", note=f"識別的系統{text}")
 
 
 # --- 表格 ---
 
 
 def _rows(
-    source: Variable,
-    command: Variable,
+    record: _Record,
     found: Identification,
     check: Validation | None,
     trials: Sequence[_Trial],
     settings: IdentifySettings,
 ) -> Iterable[tuple[str, ...]]:
-    unit, ratio = source.unit or "", unit_ratio(source.unit, command.unit)
     # 共軛的一對只列一次；最慢的在最前面
     poles = [p for p in found.poles if p.pole.imag >= 0]
     poles.sort(key=lambda p: -abs(p.pole))
     for i, pole in enumerate(poles):
         yield f"極點 {i + 1}" if len(poles) > 1 else "極點", *_pole(pole)
-    gain, spread = found.steady_gain[0, 0], found.steady_gain_deviation[0, 0]
     text = "輸入固定不變時，輸出的變化和輸入的比值"
-    yield "穩態增益", _shown(gain), _spread(spread), ratio, text
+    if not record.single:
+        text += "，其他的輸入不變"
+    for (o, source), (i, command) in product(enumerate(record.outputs), enumerate(record.inputs)):
+        gain, spread = found.steady_gain[o, i], found.steady_gain_deviation[o, i]
+        name = "穩態增益" if record.single else f"穩態增益：{command.name} → {source.name}"
+        yield name, _shown(gain), _spread(spread), unit_ratio(source.unit, command.unit), text
+    # 有多個輸出時，各列加上輸出的名稱
+    outputs = [
+        (i, v.unit or "", "" if len(record.outputs) == 1 else f"：{v.name}")
+        for i, v in enumerate(record.outputs)
+    ]
     if settings.offset:
-        yield "輸出的偏移", number(found.offset[0]), "", unit, "輸入是 0 而且穩定時的輸出"
-    text = f"識別所用的資料，符合 {number(found.fit[0])}%；100% 是完全相同，0% 和平均值一樣"
-    yield "識別的殘差", number(found.residual_std[0]), "", unit, text
+        for i, unit, of in outputs:
+            text = "輸入是 0 而且穩定時的輸出"
+            yield f"輸出的偏移{of}", number(found.offset[i]), "", unit, text
+    for i, unit, of in outputs:
+        text = f"識別所用的資料，符合 {number(found.fit[i])}%；100% 是完全相同，0% 和平均值一樣"
+        yield f"識別的殘差{of}", number(found.residual_std[i]), "", unit, text
     if check is not None:
-        text = f"沒有參與識別的資料，符合 {number(check.fit[0])}%；和識別的殘差相近時較可靠"
-        yield "檢查的殘差", number(check.residual_std[0]), "", unit, text
+        for i, unit, of in outputs:
+            text = f"沒有參與識別的資料，符合 {number(check.fit[i])}%；和識別的殘差相近時較可靠"
+            yield f"檢查的殘差{of}", number(check.residual_std[i]), "", unit, text
     for order, trial, again, reason in trials:
-        name = f"{order} 階"
         if trial is None:
-            yield name, "—", "", "", reason
+            yield f"{order} 階", "—", "", "", reason
             continue
-        text = f"識別的殘差；BIC {number(trial.criterion)}，較小的較適合"
-        if again is not None:
-            text += f"；檢查的殘差 {number(again.residual_std[0])}"
-        yield name, number(trial.residual_std[0]), "", unit, text
+        for i, unit, of in outputs:
+            text = f"識別的殘差；BIC {number(trial.criterion)}，較小的較適合"
+            if again is not None:
+                text += f"；檢查的殘差 {number(again.residual_std[i])}"
+            yield f"{order} 階{of}", number(trial.residual_std[i]), "", unit, text
     if found.numerator_deviation is not None and found.denominator_deviation is not None:
+        ratio = unit_ratio(record.outputs[0].unit, record.inputs[0].unit)
         yield from _coefficients("分子", found.system.numerator, found.numerator_deviation, ratio)
         bottom = _coefficients("分母", found.system.denominator, found.denominator_deviation, "")
         yield from list(bottom)[1:]  # 第一個固定是 1
@@ -394,77 +494,140 @@ def _shown(value: float) -> str:
 
 
 def _charts(
-    source: Variable,
-    command: Variable,
-    used: tuple[Variable, Variable],
-    checked: tuple[Variable, Variable] | None,
+    record: _Record,
+    used: _Record,
+    checked: _Record | None,
     found: Identification,
     check: Validation | None,
     trials: Sequence[_Trial],
 ) -> tuple[Chart, ...]:
-    charts = [_overlay(_MODEL, used[0], found)]
-    rest = [Trace(_MODEL, found.residual[0].time, found.residual[0].values)]
+    charts = _overlays(_MODEL, used.outputs, found)
     if checked is not None:
-        charts.append(_overlay(_CHECKED, checked[0], check))
-    if check is not None:
-        rest.append(Trace(_CHECKED, check.residual[0].time, check.residual[0].values))
-    charts.append(Chart(tuple(rest), _TIME, labelled(_RESIDUAL, source.unit), title=_RESIDUAL))
+        charts += _overlays(_CHECKED, checked.outputs, check)
+    for unit, places in _by_unit(record.outputs):
+        rest = []
+        for i in places:
+            of = "" if len(record.outputs) == 1 else f"：{record.outputs[i].name}"
+            for name, result in ((_MODEL, found), (_CHECKED, check)):
+                if result is not None:
+                    part = result.residual[i]
+                    rest.append(Trace(f"{name}{of}", part.time, part.values))
+        title = _title(_RESIDUAL, record.outputs, places)
+        charts.append(Chart(tuple(rest), _TIME, labelled(_RESIDUAL, unit), title=title))
     if len(trials) > 1:
-        charts.append(_order_chart(trials, source.unit))
-    charts += _frequency_charts(found)
-    charts.append(_input_chart(command))
+        charts.append(_order_chart(trials, record.outputs))
+    charts += _frequency_charts(found, record)
+    charts += _input_charts(record.inputs)
     return tuple(charts)
 
 
-def _overlay(title: str, source: Variable, found: Validation | None = None) -> Chart:
-    traces = [Trace(source.name, source.time, _finite(source))]
-    if found is not None:
-        simulated = found.simulated[0]
-        traces.append(Trace(_SIMULATED, simulated.time, simulated.values, layer=1))
-    return Chart(tuple(traces), _TIME, labelled(source.name, source.unit), title=title)
+def _by_unit(variables: Sequence[Variable]) -> list[tuple[str | None, list[int]]]:
+    """單位相同的畫在同一張圖：單位，以及各變數的編號。"""
+    found: dict[tuple[str, Temperature | None], list[int]] = {}
+    for i, v in enumerate(variables):
+        found.setdefault((v.unit or "1", v.temperature), []).append(i)
+    return [(variables[places[0]].unit, places) for places in found.values()]
 
 
-def _input_chart(command: Variable) -> Chart:
-    given = Trace(command.name, *held(command.time, _finite(command)))
-    return Chart((given,), _TIME, labelled(command.name, command.unit), title="輸入")
+def _title(title: str, variables: Sequence[Variable], places: Sequence[int]) -> str:
+    """分成好幾張圖時，加上變數的名稱。"""
+    if len(places) == len(variables):
+        return title
+    return f"{title}：{'、'.join(variables[i].name for i in places)}"
+
+
+def _axis(variables: Sequence[Variable], places: Sequence[int]) -> str:
+    return labelled("、".join(variables[i].name for i in places), variables[places[0]].unit)
+
+
+def _overlays(
+    title: str, sources: Sequence[Variable], found: Validation | None = None
+) -> list[Chart]:
+    charts = []
+    for _, places in _by_unit(sources):
+        traces = []
+        for i in places:
+            traces.append(Trace(sources[i].name, sources[i].time, _finite(sources[i])))
+            if found is not None:
+                name = _SIMULATED if len(sources) == 1 else f"{_SIMULATED}：{sources[i].name}"
+                simulated = found.simulated[i]
+                traces.append(Trace(name, simulated.time, simulated.values, layer=1))
+        shown = _title(title, sources, places)
+        charts.append(Chart(tuple(traces), _TIME, _axis(sources, places), title=shown))
+    return charts
+
+
+def _input_charts(commands: Sequence[Variable]) -> list[Chart]:
+    charts = []
+    for _, places in _by_unit(commands):
+        given = [Trace(v.name, *held(v.time, _finite(v))) for v in (commands[i] for i in places)]
+        shown = _title("輸入", commands, places)
+        charts.append(Chart(tuple(given), _TIME, _axis(commands, places), title=shown))
+    return charts
 
 
 def _finite(variable: Variable) -> np.ndarray:
     return np.where(np.isfinite(variable.values), variable.values, np.nan)
 
 
-def _order_chart(trials: Sequence[_Trial], unit: str | None) -> Chart:
-    def marks(name: str, found: list[tuple[int, Validation | None]]) -> list[Trace]:
-        known = [(order, v.residual_std[0]) for order, v in found if v is not None]
+def _order_chart(trials: Sequence[_Trial], outputs: Sequence[Variable]) -> Chart:
+    """有多個輸出時單位可能不同，因此改為和各輸出的變化相比。"""
+    single = len(outputs) == 1
+
+    def marks(name: str, output: int, found: list[tuple[int, Validation | None]]) -> list[Trace]:
+        known = [
+            (order, v.residual_std[0] if single else 100 - v.fit[output])
+            for order, v in found
+            if v is not None
+        ]
         x, y = np.array(known, float).reshape(-1, 2).T
+        name = name if single else f"{name}：{outputs[output].name}"
         return [Trace(name, x, y, marks=True)] if len(x) else []
 
-    traces = marks(_MODEL, [(t[0], t[1]) for t in trials])
-    traces += marks(_CHECKED, [(t[0], t[2]) for t in trials])
-    label = labelled("殘差的標準差", unit)
+    traces = []
+    for i in range(len(outputs)):
+        traces += marks(_MODEL, i, [(t[0], t[1]) for t in trials])
+        traces += marks(_CHECKED, i, [(t[0], t[2]) for t in trials])
+    label = labelled("殘差的標準差", outputs[0].unit) if single else "殘差和輸出變化的比值 (%)"
     return Chart(tuple(traces), "階數", label, logarithmic=False, title="階數的比較")
 
 
-def _frequency_charts(found: Identification) -> tuple[Chart, ...]:
-    """包含延遲的頻率響應；倍率另外畫出加減一倍標準差的範圍。"""
-    try:
-        response = frequency_response(found.system)
-    except LinearSystemError:
-        return ()
-    w, size = response.frequency, np.abs(response.values)
-    spread = found.frequency_response(w)[1].ravel()
-    with np.errstate(all="ignore"):
-        low, high = (
-            20 * np.log10(np.where(v > 0, v, np.nan)) for v in (size - spread, size + spread)
+def _frequency_charts(found: Identification, record: _Record) -> tuple[Chart, ...]:
+    """包含延遲的頻率響應；倍率另外畫出加減一倍標準差的範圍。每一對輸入與輸出各一組曲線。"""
+    pairs = []
+    for (o, source), (i, command) in product(enumerate(record.outputs), enumerate(record.inputs)):
+        try:
+            response = frequency_response(found.system.channel(o, i))
+        except LinearSystemError:
+            continue
+        w, size = response.frequency, np.abs(response.values)
+        spread = found.frequency_response(w)[1][:, o, i]
+        with np.errstate(all="ignore"):
+            low, high = (
+                20 * np.log10(np.where(v > 0, v, np.nan)) for v in (size - spread, size + spread)
+            )
+        low, high = (np.where(np.isfinite(v), v, np.nan) for v in (low, high))
+        band = "± 標準差"
+        # 有多對時，範圍和自己的曲線使用相同的顏色
+        extra = (
+            Trace(band, w, low, joined=not record.single, layer=-1),
+            Trace(band, w, high, joined=True, layer=-1),
         )
-    low, high = (np.where(np.isfinite(v), v, np.nan) for v in (low, high))
-    band = "± 標準差"
-    extra = (Trace(band, w, low, layer=-1), Trace(band, w, high, joined=True, layer=-1))
-    lag = w * found.delay
-    late = FrequencyResponse(
-        w, response.values * np.exp(-1j * lag), response.phase - np.degrees(lag)
+        lag = w * found.delay
+        late = FrequencyResponse(
+            w, response.values * np.exp(-1j * lag), response.phase - np.degrees(lag)
+        )
+        charts = bode(late, FrequencySettings(), extra=extra)
+        if record.single:
+            return charts
+        name = f"{command.name} → {source.name}"
+        pairs.append(
+            [replace(c, traces=(replace(c.traces[0], name=name), *c.traces[1:])) for c in charts]
+        )
+    return tuple(
+        replace(same[0], traces=tuple(t for c in same for t in c.traces))
+        for same in zip(*pairs, strict=True)
     )
-    return bode(late, FrequencySettings(), extra=extra)
 
 
 # --- 對應的 Python 程式 ---
@@ -472,34 +635,50 @@ def _frequency_charts(found: Identification) -> tuple[Chart, ...]:
 
 def program(output: Variable, settings: IdentifySettings) -> str:
     """和 ``analyse`` 得到相同變數的程式。"""
-    source, command = element(output, settings.element), _command(settings)
-    other = _other(output, settings)
-    base = source.name
-    names = [f"{base}_{last}" for last in (_MODEL, _CONTINUOUS, _SIMULATED, _RESIDUAL, _CHECKED)]
-    picks = [command]
-    if other is not None:
-        picks += [p for p in (settings.other_output, settings.other_input) if p is not None]
-    script = Script(output, names, [p.variable for p in picks])
-    pair = f"{script.element(settings.element)}, "
-    pair += script.element(command.index, command.variable)
-    used, checked = pair, None
+    outs, ins = _signals(output, settings)
+    other = _other(outs, settings)
+    source, bases = outs[0].value, [p.value.name for p in outs]
+    system, continuous = (f"{source.name}_{last}" for last in (_MODEL, _CONTINUOUS))
+    lasts = (_SIMULATED, _RESIDUAL, _CHECKED)
+    results = [system, continuous, *(f"{base}_{last}" for base in bases for last in lasts)]
+    given = [*outs, *ins]
+    again = [] if other is None else [*other[0], *other[1]]
+    script = Script(output, results, [p.variable for p in [*given[1:], *again]])
+    single = len(given) == 2
+
+    def arguments(names: Sequence[str]) -> str:
+        if single:
+            return ", ".join(names)
+        return f"[{', '.join(names[: len(outs)])}], [{', '.join(names[len(outs) :])}]"
+
+    names = [script.element(p.index, p.variable) for p in given]
+    used, checked = arguments(names), None
     if settings.check is Check.LATER:
         stop, start = _split(source, settings.until)
         first, rest = script.temporary("first"), script.temporary("rest")
-        script.add(f"{first} = {script.call(select_time, f'[{pair}]', stop=stop)}.variables")
-        script.add(f"{rest} = {script.call(select_time, f'[{pair}]', start=start)}.variables")
-        used, checked = f"*{first}", f"*{rest}"
+        listed = f"[{', '.join(names)}]"
+        script.add(f"{first} = {script.call(select_time, listed, stop=stop)}.variables")
+        script.add(f"{rest} = {script.call(select_time, listed, start=start)}.variables")
+        used, checked = (
+            f"*{part}" if single else f"{part}[:{len(outs)}], {part}[{len(outs)}:]"
+            for part in (first, rest)
+        )
     elif other is not None:
-        checked = ", ".join(script.element(p.index, p.variable) for p in picks[1:])
+        checked = arguments([script.element(p.index, p.variable) for p in again])
     model, change = script.temporary("model"), script.use(replace)
     problem = script.temporary("problem")
     function, options = _call(settings, settings.order)
     script.add(f"{model} = {script.call(function, used, str(settings.order), **options)}")
-    system, continuous, simulated, residual, check = names
-    script.add(f"{system} = {model}.system" + ("  # 不包含延遲" if settings.delay else ""))
-    script.add(f"{simulated} = {change}({model}.simulated[0], name={simulated!r})")
-    script.add(f"{residual} = {change}({model}.residual[0], name={residual!r})")
-    script.add(f'print("穩態增益", {model}.steady_gain[0, 0], "殘差", {model}.residual_std[0])')
+    script.add(f"{system} = {model}.system" + ("  # 不包含延遲" if "delay" in options else ""))
+    for i, base in enumerate(bases):
+        for last, field in ((_SIMULATED, "simulated"), (_RESIDUAL, "residual")):
+            name = f"{base}_{last}"
+            script.add(f"{name} = {change}({model}.{field}[{i}], name={name!r})")
+    if single:
+        script.add(f'print("穩態增益", {model}.steady_gain[0, 0], "殘差", {model}.residual_std[0])')
+    else:
+        script.add(f'print("穩態增益（每列一個輸出）", {model}.steady_gain, sep="\\n")')
+        script.add(f'print("殘差", *{model}.residual_std)')
     script.add(f'print("極點（rad/s）", *(p.equivalent for p in {model}.poles))')
     script.add(f'print(*{model}.notes, sep="\\n")')
     failed = script.use(LabControlError)
@@ -511,8 +690,10 @@ def program(output: Variable, settings: IdentifySettings) -> str:
         found = script.temporary("found")
         script.add("try:")
         script.add(f"    {found} = {script.call(validate, model, checked)}")
-        script.add(f"    {check} = {change}({found}.simulated[0], name={check!r})")
-        script.add(f'    print("檢查的殘差", {found}.residual_std[0], "符合（%）", {found}.fit[0])')
+        for i, base in enumerate(bases):
+            name = f"{base}_{_CHECKED}"
+            script.add(f"    {name} = {change}({found}.simulated[{i}], name={name!r})")
+        script.add(f'    print("檢查的殘差", *{found}.residual_std, "符合（%）", *{found}.fit)')
         script.add(f'    print(*{found}.notes, sep="\\n")')
         script.add(f"except {failed} as {problem}:")
         script.add(f"    print({problem})")

@@ -540,7 +540,8 @@ def _identified(form: _Matrices, data: _Data, offset: bool) -> Identification:
         deviation = new
         if settled:
             break
-        theta = _refined(form, theta, data, deviation)[0]
+        # 比重只改變一點，幾步就足夠；階數太高時沒有明確的最小值，每次都算到收斂會很久
+        theta = _refined(form, theta, data, deviation, 20)[0]
     return _summary(form, theta, data, deviation, offset)
 
 
