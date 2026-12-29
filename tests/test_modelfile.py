@@ -232,6 +232,35 @@ CASES = [
             "acceleration": True,
         },
     ),
+    ("mechanical.spring", {"stiffness": Quantity(1.7, "N/mm"), "rest": Quantity(-35, "mm")}),
+    (
+        "mechanical.torsion_spring",
+        {"stiffness": Quantity(230, "N*cm/rad"), "rest": Quantity(-8, "deg")},
+    ),
+    ("mechanical.damper", {"damping": Quantity(4.3, "N*s/m")}),
+    ("mechanical.rotary_damper", {"damping": Quantity(70, "N*mm*s/rad")}),
+    (
+        "mechanical.stop",
+        {
+            "limit": "upper",
+            "lower": Quantity(-70, "cm"),
+            "upper": Quantity(45, "cm"),
+            "stiffness": Quantity(3, "N/mm"),
+            "damping": 6.5,
+            "between": True,
+        },
+    ),
+    (
+        "mechanical.angle_stop",
+        {
+            "limit": "lower",
+            "lower": Quantity(-25, "deg"),
+            "upper": Quantity(50, "deg"),
+            "stiffness": 340,
+            "damping": Quantity(0.7, "N*m*s/rad"),
+            "between": True,
+        },
+    ),
     (
         "custom.python_function",
         {

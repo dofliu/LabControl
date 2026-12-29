@@ -1,7 +1,7 @@
 {
   "format": "labcontrol-model",
   "format_version": 4,
-  "app_version": "0.2.0",
+  "app_version": "0.5.0",
   "simulation": {
     "solver": "rk4",
     "step": "0.001",
@@ -9,7 +9,7 @@
     "rtol": 1e-06,
     "atol": 1e-09
   },
-  "last_id": 11,
+  "last_id": 14,
   "blocks": [
     {
       "id": "b1",
@@ -44,100 +44,57 @@
       }
     },
     {
-      "id": "b4",
-      "type": "labcontrol.sources.constant",
-      "type_version": 1,
-      "name": "質量",
-      "position": [360, 170],
-      "params": {
-        "value": {"value": 1, "unit": "kg"}
-      }
-    },
-    {
-      "id": "b5",
-      "type": "labcontrol.math.gain",
-      "type_version": 1,
-      "name": "阻尼力",
-      "position": [900, 60],
-      "params": {
-        "gain": {"value": 2, "unit": "N*s/m"}
-      }
-    },
-    {
-      "id": "b6",
-      "type": "labcontrol.math.gain",
-      "type_version": 1,
-      "name": "彈簧力",
-      "position": [1080, 210],
-      "params": {
-        "gain": {"value": 100, "unit": "N/m"}
-      }
-    },
-    {
-      "id": "b7",
-      "type": "labcontrol.math.sum",
-      "type_version": 1,
-      "name": "合力",
-      "position": [360, 50],
-      "params": {
-        "signs": "+--"
-      }
-    },
-    {
-      "id": "b8",
-      "type": "labcontrol.math.product",
-      "type_version": 1,
-      "name": "加速度",
-      "position": [540, 110],
-      "params": {
-        "operations": "*/"
-      }
-    },
-    {
-      "id": "b9",
-      "type": "labcontrol.continuous.integrator",
-      "type_version": 1,
-      "name": "速度",
-      "position": [720, 110],
-      "params": {
-        "initial_value": {"value": 0, "unit": "m/s"}
-      }
-    },
-    {
-      "id": "b10",
-      "type": "labcontrol.continuous.integrator",
-      "type_version": 1,
-      "name": "位移",
-      "position": [900, 160],
-      "params": {
-        "initial_value": {"value": 0, "unit": "m"}
-      }
-    },
-    {
       "id": "b11",
       "type": "labcontrol.output.scope",
       "type_version": 1,
       "name": "示波器",
-      "position": [1080, 90],
+      "position": [640, 40],
       "params": {
         "inputs": 3
+      }
+    },
+    {
+      "id": "b12",
+      "type": "labcontrol.mechanical.mass",
+      "type_version": 1,
+      "name": "滑車",
+      "position": [380, 80],
+      "params": {
+        "mass": {"value": 1, "unit": "kg"},
+        "signs": "+--"
+      }
+    },
+    {
+      "id": "b13",
+      "type": "labcontrol.mechanical.damper",
+      "type_version": 1,
+      "name": "阻尼",
+      "position": [640, 180],
+      "params": {
+        "damping": {"value": 2, "unit": "N*s/m"}
+      }
+    },
+    {
+      "id": "b14",
+      "type": "labcontrol.mechanical.spring",
+      "type_version": 1,
+      "name": "彈簧",
+      "position": [640, 280],
+      "params": {
+        "stiffness": {"value": 100, "unit": "N/m"}
       }
     }
   ],
   "connections": [
     {"from": ["b1", "y"], "to": ["b3", "u1"]},
     {"from": ["b2", "y"], "to": ["b3", "u2"]},
-    {"from": ["b9", "y"], "to": ["b5", "u"]},
-    {"from": ["b10", "y"], "to": ["b6", "u"]},
-    {"from": ["b3", "y"], "to": ["b7", "u1"]},
-    {"from": ["b5", "y"], "to": ["b7", "u2"]},
-    {"from": ["b6", "y"], "to": ["b7", "u3"]},
-    {"from": ["b7", "y"], "to": ["b8", "u1"]},
-    {"from": ["b4", "y"], "to": ["b8", "u2"]},
-    {"from": ["b8", "y"], "to": ["b9", "u"]},
-    {"from": ["b9", "y"], "to": ["b10", "u"]},
     {"from": ["b3", "y"], "to": ["b11", "u1"]},
-    {"from": ["b10", "y"], "to": ["b11", "u2"]},
-    {"from": ["b9", "y"], "to": ["b11", "u3"]}
+    {"from": ["b12", "x"], "to": ["b11", "u2"]},
+    {"from": ["b12", "v"], "to": ["b11", "u3"]},
+    {"from": ["b3", "y"], "to": ["b12", "f1"]},
+    {"from": ["b13", "f"], "to": ["b12", "f2"]},
+    {"from": ["b14", "f"], "to": ["b12", "f3"]},
+    {"from": ["b12", "v"], "to": ["b13", "a"]},
+    {"from": ["b12", "x"], "to": ["b14", "a"]}
   ]
 }

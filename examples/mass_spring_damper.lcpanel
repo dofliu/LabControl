@@ -4,13 +4,11 @@
   "app_version": "0.2.0",
   "blocks": {
     "b1": "步階力",
-    "b10": "位移",
+    "b12": "滑車",
+    "b13": "阻尼",
+    "b14": "彈簧",
     "b2": "正弦力",
-    "b3": "外力",
-    "b4": "質量",
-    "b5": "阻尼力",
-    "b6": "彈簧力",
-    "b9": "速度"
+    "b3": "外力"
   },
   "items": [
     {
@@ -19,8 +17,8 @@
       "binding": {
         "signals": {
           "x": {
-            "block": "b10",
-            "port": "y"
+            "block": "b12",
+            "port": "x"
           },
           "f": {
             "block": "b3",
@@ -55,8 +53,8 @@
       "type": "slider",
       "place": [240, 250, 220, 120],
       "binding": {
-        "block": "b4",
-        "param": "value",
+        "block": "b12",
+        "param": "mass",
         "unit": "kg"
       },
       "properties": {
@@ -71,8 +69,8 @@
       "type": "slider",
       "place": [10, 380, 220, 120],
       "binding": {
-        "block": "b5",
-        "param": "gain",
+        "block": "b13",
+        "param": "damping",
         "unit": "N*s/m"
       },
       "properties": {
@@ -87,8 +85,8 @@
       "type": "slider",
       "place": [240, 380, 220, 120],
       "binding": {
-        "block": "b6",
-        "param": "gain",
+        "block": "b14",
+        "param": "stiffness",
         "unit": "N/m"
       },
       "properties": {
@@ -133,8 +131,8 @@
       "type": "number_display",
       "place": [10, 640, 220, 100],
       "binding": {
-        "block": "b10",
-        "port": "y"
+        "block": "b12",
+        "port": "x"
       },
       "properties": {
         "digits": 3,
@@ -146,8 +144,8 @@
       "type": "number_display",
       "place": [240, 640, 220, 100],
       "binding": {
-        "block": "b9",
-        "port": "y"
+        "block": "b12",
+        "port": "v"
       },
       "properties": {
         "digits": 3,

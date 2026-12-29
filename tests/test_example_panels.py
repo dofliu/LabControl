@@ -101,11 +101,11 @@ def test_panel_loads_with_the_model_without_problems(window, path):
 
 
 def assert_displays_match(window, signals, blocks):
-    """顯示元件和波形的最後一筆相同。``blocks`` 是「模組識別碼 → 曲線名稱」。"""
+    """顯示元件和波形的最後一筆相同。``blocks`` 是「（模組識別碼，埠）→ 曲線名稱」。"""
     seen = 0
     for item in window.panel.panel.items:
         if isinstance(item.binding, SignalBinding):
-            assert item.item.value == signals[blocks[item.binding.block_id]][-1]
+            assert item.item.value == signals[blocks[item.binding.block_id, item.binding.port]][-1]
             seen += 1
     assert seen >= 2
 
@@ -126,15 +126,17 @@ def test_dragging_the_force_moves_the_mass_as_the_exact_solution(window, qtbot):
     first, first_speed = second_order(t - 0.5, wn, zeta)
     second, second_speed = second_order(t - changed, wn, zeta)
     more = force.value - 10
-    np.testing.assert_allclose(y["位移"], (10 * first + more * second) / 100, rtol=0, atol=1e-7)
     np.testing.assert_allclose(
-        y["速度"], (10 * first_speed + more * second_speed) / 100, rtol=0, atol=1e-6
+        y["滑車：位置"], (10 * first + more * second) / 100, rtol=0, atol=1e-7
     )
-    assert y["位移"].max() > 0.15 and y["位移"].min() < -0.05  # 曲線確實改變方向
-    qtbot.waitUntil(lambda: find(window, "位移").value == y["位移"][-1], timeout=WAIT)
-    assert_displays_match(window, y, {"b9": "速度", "b10": "位移"})
+    np.testing.assert_allclose(
+        y["滑車：速度"], (10 * first_speed + more * second_speed) / 100, rtol=0, atol=1e-6
+    )
+    assert y["滑車：位置"].max() > 0.15 and y["滑車：位置"].min() < -0.05  # 曲線確實改變方向
+    qtbot.waitUntil(lambda: find(window, "位移").value == y["滑車：位置"][-1], timeout=WAIT)
+    assert_displays_match(window, y, {("b12", "v"): "滑車：速度", ("b12", "x"): "滑車：位置"})
     # 動畫的滑車位置與箭頭也是同一時刻的值。
-    assert find(window, "滑車")._value == {"x": y["位移"][-1], "f": force.value}
+    assert find(window, "滑車")._value == {"x": y["滑車：位置"][-1], "f": force.value}
 
 
 def test_dragging_the_target_changes_the_motor_speed_as_the_exact_solution(window, qtbot):
@@ -167,4 +169,6 @@ def test_dragging_the_target_changes_the_motor_speed_as_the_exact_solution(windo
     np.testing.assert_allclose(samples["速度控制器"], volts, rtol=0, atol=24 * 1e-5)
     assert speed.max() > 180 and speed[-1] < 130
     qtbot.waitUntil(lambda: find(window, "轉速").value == y["轉速"][-1], timeout=WAIT)
-    assert_displays_match(window, y, {"b3": "速度控制器", "b9": "電流", "b15": "轉速"})
+    assert_displays_match(
+        window, y, {("b3", "y"): "速度控制器", ("b9", "y"): "電流", ("b15", "y"): "轉速"}
+    )

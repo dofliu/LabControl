@@ -25,6 +25,7 @@ from labcontrol.engine.simulation import Simulation
 
 LIBRARY = load_library()
 EXAMPLES = Path(__file__).parents[1] / "examples"
+BASIC = Path(__file__).parent / "data" / "examples"  # 只由基本模組組成的寫法
 ABSOLUTE, DIFFERENCE = Temperature.ABSOLUTE, Temperature.DIFFERENCE
 Q = Quantity
 
@@ -554,12 +555,17 @@ def test_helpers():
 
 # --- 範例 ---
 
-CHECKED = ("rc_circuit", "rlc_circuit", "dc_motor_speed", "mass_spring_damper")
+CHECKED = {
+    "rc_circuit": EXAMPLES,
+    "rlc_circuit": EXAMPLES,
+    "dc_motor_speed": EXAMPLES,
+    "mass_spring_damper_basic": BASIC,
+}
 
 
 def _free_parameters(name):
     """填有單位，而規格沒有指定單位的參數。"""
-    model = load_model(EXAMPLES / f"{name}.lcmodel", LIBRARY).model
+    model = load_model(CHECKED[name] / f"{name}.lcmodel", LIBRARY).model
     return [
         (name, node.name, spec.name)
         for node in model.nodes
@@ -574,7 +580,7 @@ CASES = [case for name in CHECKED for case in _free_parameters(name)]
 @pytest.mark.parametrize(("name", "block", "param"), CASES)
 @pytest.mark.parametrize("extra", ["m", "s", "A"])
 def test_every_wrong_unit_in_an_example_is_reported(name, block, param, extra):
-    model = load_model(EXAMPLES / f"{name}.lcmodel", LIBRARY).model
+    model = load_model(CHECKED[name] / f"{name}.lcmodel", LIBRARY).model
     assert not model.check().problems
     node = next(n for n in model.nodes if n.name == block)
     old = node.params[param]
@@ -586,7 +592,7 @@ def test_every_wrong_unit_in_an_example_is_reported(name, block, param, extra):
 
 def test_all_blocks_in_the_examples_have_a_unit():
     for name in CHECKED:
-        model = load_model(EXAMPLES / f"{name}.lcmodel", LIBRARY).model
+        model = load_model(CHECKED[name] / f"{name}.lcmodel", LIBRARY).model
         units = model.check().units
         missing = [
             node.name

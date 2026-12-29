@@ -28,7 +28,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 
 ## 質量－彈簧－阻尼 `mass_spring_damper.lcmodel`
 
-`m a = F − c v − k x`。質量 1 kg、阻尼 2 N·s/m、彈簧 100 N/m，0.5 s 時施加 10 N。位移最大 0.173 m，最後停在 0.1 m。
+`m a = F − c v − k x`。質量 1 kg、阻尼 2 N·s/m、彈簧 100 N/m，0.5 s 時施加 10 N。位移最大 0.173 m，最後停在 0.1 m。由「機械」類別的質量、彈簧與阻尼組成，每個元件對應一個實際的零件。
 
 要觀察頻率響應時，把「步階力」的 `final_value` 改成 0，再把「正弦力」的 `amplitude` 改成 1，並調整 `frequency`；面板上有這三個滑桿。共振約在 1.6 Hz。
 

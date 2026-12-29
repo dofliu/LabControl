@@ -26,6 +26,7 @@ from labcontrol.engine.simulation import Simulation
 
 LIBRARY = load_library()
 FOLDER = Path(__file__).parents[1] / "examples"
+BASIC = Path(__file__).parent / "data" / "examples"  # 改寫前的範例
 FILES = sorted(FOLDER.glob("*.lcmodel"))
 NAMES = {
     "rc_circuit",
@@ -40,12 +41,12 @@ NAMES = {
 }
 
 
-def simulate(name, changes=None, **settings):
+def simulate(name, changes=None, folder=FOLDER, **settings):
     """執行範例，回傳時間與「訊號名稱 → 數值」。
 
     ``changes`` 是「模組名稱 → 要改的參數」，子系統內的寫成「外層 › 內層」。
     """
-    opened = load_model(FOLDER / f"{name}.lcmodel", LIBRARY)
+    opened = load_model(folder / f"{name}.lcmodel", LIBRARY)
     model, s = opened.model, opened.settings
     ids = {node.name: node.id for node in model.nodes}
     for block, params in (changes or {}).items():
@@ -170,8 +171,8 @@ def test_mass_spring_damper_step_response(settings):
     wn = np.sqrt(stiffness / mass)
     t, found = simulate("mass_spring_damper", **settings)
     y, slope = second_order(t - start, wn, damping / (2 * np.sqrt(stiffness * mass)))
-    np.testing.assert_allclose(found["位移"], force / stiffness * y, rtol=0, atol=0.1 * 1e-7)
-    np.testing.assert_allclose(found["速度"], force / stiffness * slope, rtol=0, atol=1e-7)
+    np.testing.assert_allclose(found["滑車：位置"], force / stiffness * y, rtol=0, atol=0.1 * 1e-7)
+    np.testing.assert_allclose(found["滑車：速度"], force / stiffness * slope, rtol=0, atol=1e-7)
 
 
 @pytest.mark.parametrize("hertz", [0.2, 1.0, 10 / (2 * np.pi), 2.0, 5.0])
@@ -182,10 +183,19 @@ def test_mass_spring_damper_frequency_response(hertz):
     late = t >= 20
     angle = 2 * np.pi * hertz * t[late]
     basis = np.column_stack([np.sin(angle), np.cos(angle)])
-    real, imaginary = np.linalg.lstsq(basis, found["位移"][late], rcond=None)[0]
+    real, imaginary = np.linalg.lstsq(basis, found["滑車：位置"][late], rcond=None)[0]
     s = 2j * np.pi * hertz
     expected = 1 / (s**2 + 2 * s + 100)
     assert abs(real + 1j * imaginary - expected) < 1e-5 * abs(expected)
+
+
+@solvers
+def test_mass_spring_damper_matches_the_basic_blocks(settings):
+    """機械元件和先前以加減、增益、除法與積分組成的寫法，結果相同。"""
+    _, found = simulate("mass_spring_damper", **settings)
+    _, expected = simulate("mass_spring_damper_basic", folder=BASIC, **settings)
+    for name, before in (("滑車：位置", "位移"), ("滑車：速度", "速度"), ("外力", "外力")):
+        np.testing.assert_allclose(found[name], expected[before], rtol=0, atol=1e-12)
 
 
 # --- 直流馬達速度控制 ---

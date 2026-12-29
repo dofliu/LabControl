@@ -404,7 +404,7 @@
 以線、矩形、圓等基本圖形組成畫面，位置與大小隨訊號改變。`examples/mass_spring_damper.lcmodel` 的面板已有一個滑車，也可以自己加入一個：
 
 1. 按「加入元件…」，元件選「顯示：機構動畫」。
-2. 「訊號」已有一列，名稱是 `x`，輸出改選「位移 輸出」。算式以這個名稱使用訊號；需要更多訊號時，按「加入訊號」。
+2. 「訊號」已有一列，名稱是 `x`，輸出改選「滑車 位置」。算式以這個名稱使用訊號；需要更多訊號時，按「加入訊號」。
 3. 「圖形」改成下列內容，左、右、下、上邊界填 -1.1、1.1、-0.1、0.9。
 
    ```text
@@ -533,7 +533,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [控制器](blocks/control.md)：PID、狀態回授、狀態估計（觀測器與卡爾曼濾波）。
 - [訊號處理](blocks/signal.md)：濾波器、二階區段濾波器、FIR 濾波器、移動平均、RMS、峰值。
 - [感測與致動](blocks/actuators.md)：位置伺服。
-- [機械](blocks/mechanical.md)：質量、慣量。
+- [機械](blocks/mechanical.md)：質量、慣量、彈簧、扭轉彈簧、阻尼、旋轉阻尼、行程擋塊、角度擋塊。
 - [自訂](blocks/custom.md)：Python 函數。
 - [硬體 I/O](blocks/hardware.md)：類比、數位、PWM 與伺服；可以使用模擬值、模擬裝置或控制板，尚未實機驗證。
 
