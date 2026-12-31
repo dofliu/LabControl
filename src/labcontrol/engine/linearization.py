@@ -276,13 +276,17 @@ class _Entry:
 
     @property
     def timed(self) -> bool:
-        """輸入只在模組自行決定的時刻使用，例如每 20 ms 更新一次的伺服機。"""
+        """輸入只在模組自行決定的時刻使用，例如每 20 ms 更新一次的伺服機。
+
+        只要有一個輸入隨時影響輸出（例如步進馬達驅動器的電流），就可以用該輸入計算斜率。
+        """
         ports = self.block.input_ports
         return bool(
             self.continuous
             and self.xd.size
             and not self.xc.size
-            and any(not port.feedthrough for port in ports)
+            and ports
+            and not any(port.feedthrough for port in ports)
         )
 
     def sources_of(self, i: int) -> tuple[int | None, ...]:
