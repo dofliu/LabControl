@@ -1,7 +1,7 @@
-"""流體元件：水槽、管路與閥，用於水等不可壓縮的液體。
+"""流體元件：水槽、管路、閥與泵，用於水等不可壓縮的液體。
 
 元件的正負號與連接方式見 docs/ARCHITECTURE.md「物理元件的介面」。水槽輸入流量，輸出底部的壓力與
-水位；管路與閥輸入兩端的壓力，輸出由 a 到 b 的體積流量。壓力都是表壓（和大氣的差）。參數的預設值
+水位；管路、閥與泵輸入兩端的壓力，輸出由 a 到 b 的體積流量。壓力都是表壓（和大氣的差）。參數的預設值
 不是特定產品的規格。
 """
 
@@ -346,4 +346,124 @@ class Valve(_Link):
         return np.array([u[2], u[2] - 1])  # 開度在此停住，斜率改變
 
 
-BLOCKS: tuple[type[Block], ...] = (Tank, Pipe, Valve)
+class Pump(_Link):
+    """離心泵：揚程隨流量下降的曲線，轉速不同時依相似定律縮放。
+
+    令 ``s`` 是轉速比，``x`` 是流量與額定轉速時最大流量的比，則揚程與最大揚程的比是
+    ``s² - α s x - (1 - α) x²``；管路的損失和 ``x²`` 成正比，直接併入，因此流量是二次方程式的解，
+    不必疊代。``α`` 是 0 時為拋物線，愈接近 1 愈像直線。流量反向時使用相同的阻力。
+    """
+
+    spec = BlockSpec(
+        "labcontrol.fluid.pump",
+        "泵",
+        CATEGORY,
+        "由電壓或轉速與兩端的壓力計算離心泵的流量，出口壓力愈大流量愈小；b 不接時通往大氣",
+        (*_ENDS, PortSpec("drive", "電壓", unit="V")),
+        (_FLOW,),
+        (
+            ParamSpec(
+                "drive",
+                "驅動的方式",
+                "voltage",
+                ParamKind.CHOICE,
+                choices={"voltage": "電壓", "speed": "轉速", "ratio": "和額定轉速的比例"},
+                description="決定第三個輸入的內容；以電壓驅動時，假設轉速和電壓成正比",
+            ),
+            _amount("rated_voltage", "額定電壓", 12.0, "V", "性能曲線的電壓；以電壓驅動時使用"),
+            _amount("rated_speed", "額定轉速", 300.0, "rad/s", "性能曲線的轉速；以轉速驅動時使用"),
+            _amount("max_head", "最大揚程", 3.0, "m", "額定轉速、流量是 0 時的揚程"),
+            _amount("max_flow", "最大流量", 1e-4, "m**3/s", "額定轉速、兩端沒有壓力差時的流量"),
+            ParamSpec(
+                "half_head",
+                "一半流量時的揚程比例",
+                0.75,
+                unit="1",
+                minimum=0.55,
+                maximum=0.75,
+                tunable=True,
+                description="流量是最大流量的一半時，揚程是最大揚程的幾倍；"
+                "0.75 是拋物線，0.55 接近直線",
+            ),
+            _amount(
+                "line_loss",
+                "管路的損失",
+                0.0,
+                "m",
+                "和泵串聯的管路在最大流量時損失的揚程，和流量的平方成正比",
+                zero=True,
+            ),
+            ParamSpec(
+                "rise",
+                "b 比 a 高",
+                0.0,
+                unit="m",
+                tunable=True,
+                description="兩端的高度差，b 較低時填負值",
+            ),
+            ParamSpec(
+                "check_valve",
+                "逆止閥",
+                False,
+                ParamKind.BOOLEAN,
+                description="開啟後流量不會反向；關閉時，停止的泵會讓液體流回來",
+            ),
+            _DENSITY,
+            _GRAVITY,
+            _amount(
+                "transition",
+                "轉換壓差",
+                10.0,
+                "Pa",
+                "流量接近 0 時改為和壓差成正比的範圍；0 是理想的曲線",
+                zero=True,
+            ),
+        ),
+    )
+
+    def prepare(self) -> None:
+        p = self.params
+        rated = {"voltage": p["rated_voltage"], "speed": p["rated_speed"], "ratio": 1.0}
+        self._rated = rated[p["drive"]]
+        weight = p["density"] * p["gravity"]
+        self._shutoff = weight * p["max_head"]
+        self._static = weight * p["rise"]
+        self._linear = 3 - 4 * p["half_head"]
+        self._square = 1 - self._linear + p["line_loss"] / p["max_head"]
+        self._transition = p["transition"] / self._shutoff
+        self._most = p["max_flow"]
+        self._one_way = p["check_valve"]
+
+    def define_inputs(self) -> tuple[PortSpec, ...]:
+        label, unit = {
+            "voltage": ("電壓", "V"),
+            "speed": ("轉速", "rad/s"),
+            "ratio": ("和額定轉速的比例", "1"),
+        }[self.params["drive"]]
+        return *_ENDS, PortSpec("drive", label, unit=unit)
+
+    def port_mark(self, port: str) -> str:
+        if port == "drive":
+            return {"voltage": "電壓", "speed": "轉速", "ratio": "比例"}[self.params["drive"]]
+        return super().port_mark(port)
+
+    def _excess(self, u: Signals) -> tuple[float, float]:
+        """轉速比，以及流量是 0 時多出的揚程（和最大揚程的比）；後者是負的時候流量反向。"""
+        speed = max(u[2], 0.0) / self._rated
+        return speed, speed * speed - (u[1] - u[0] + self._static) / self._shutoff
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        speed, excess = self._excess(u)
+        if self._one_way and excess < 0:
+            return (np.float64(0.0),)
+        first = self._linear * speed
+        size = math.hypot(excess, self._transition)
+        below = first + math.sqrt(first * first + 4 * self._square * size)
+        return (np.float64(self._most * 2 * excess / below if below > 0 else 0.0),)
+
+    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        # 反轉的命令視為停止；有逆止閥時，流量在 0 停住。
+        return np.array([u[2], self._excess(u)[1]] if self._one_way else [u[2]])
+
+
+BLOCKS: tuple[type[Block], ...] = (Tank, Pipe, Valve, Pump)

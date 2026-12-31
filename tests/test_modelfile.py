@@ -520,6 +520,23 @@ CASES = [
         },
     ),
     (
+        "fluid.pump",
+        {
+            "drive": "speed",
+            "rated_voltage": 24.0,
+            "rated_speed": Quantity(2900, "rpm"),
+            "max_head": 7.7,
+            "max_flow": Quantity(33, "L/min"),
+            "half_head": Quantity(66, "%"),
+            "line_loss": Quantity(70, "cm"),
+            "rise": Quantity(110, "cm"),
+            "check_valve": True,
+            "density": 870.0,
+            "gravity": 9.79,
+            "transition": Quantity(0.3, "mbar"),
+        },
+    ),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",

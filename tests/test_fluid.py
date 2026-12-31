@@ -1,4 +1,4 @@
-"""水槽、管路與閥。
+"""水槽、管路、閥與泵。
 
 預期值由解析解、手算、以流量反求壓差的公式或 SciPy 獨立積分取得，不使用被測的算式。"""
 
@@ -11,7 +11,7 @@ from scipy.integrate import cumulative_simpson, solve_ivp
 from scipy.optimize import brentq
 from test_mechanical import SOLVERS, Net, tight
 
-from labcontrol.blocks.fluid import Pipe, Tank, Valve
+from labcontrol.blocks.fluid import Pipe, Pump, Tank, Valve
 from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Severity
@@ -22,7 +22,7 @@ from labcontrol.engine.linearization import equilibrium, linearize
 from labcontrol.engine.simulation import Simulation
 
 LIBRARY = load_library()
-TANK, PIPE, VALVE = (f"fluid.{x}" for x in ("tank", "pipe", "valve"))
+TANK, PIPE, VALVE, PUMP = (f"fluid.{x}" for x in ("tank", "pipe", "valve", "pump"))
 G = 9.80665
 NONE = np.zeros(0)
 
@@ -406,6 +406,232 @@ def test_turbulent_draining_matches_an_independent_integration():
     assert h[::100] == pytest.approx(exact, abs=1e-6)
 
 
+# --- 泵 ---
+
+RATIO = {"drive": "ratio", "transition": 0}
+
+
+def test_datasheet_points():
+    """額定轉速時通過資料手冊的三個點：流量是 0、一半與最大。"""
+    for half in (0.75, 0.65, 0.55):
+        params = {"max_head": 4, "max_flow": 2e-4, "half_head": half, "density": 900, **RATIO}
+        pump, head = Pump("泵", params), 900 * G
+        assert flow(pump, 0, 4 * head * (1 - 1e-12), 1) == pytest.approx(0, abs=1e-9)
+        assert flow(pump, 0, 4 * half * head, 1) == pytest.approx(1e-4, rel=1e-12)
+        assert flow(pump, 0, 0, 1) == pytest.approx(2e-4, rel=1e-12)
+        # 只和壓力差有關。
+        assert flow(pump, 5e4, 5e4 + 4 * half * head, 1) == pytest.approx(1e-4, rel=1e-12)
+
+
+@pytest.mark.parametrize("ratio", [0.3, 0.8, 1.2])
+def test_affinity_laws(ratio):
+    """相似定律：轉速是 s 倍時，流量是 s 倍、揚程是 s² 倍。"""
+    pump = Pump("泵", {"half_head": 0.6, **RATIO})
+    for pressure in (0, 5e3, 1.5e4, 2.9e4):
+        assert flow(pump, 0, pressure * ratio**2, ratio) == pytest.approx(
+            ratio * flow(pump, 0, pressure, 1), rel=1e-12
+        )
+
+
+def test_voltage_and_speed_give_the_same_ratio():
+    wanted = flow(Pump("泵", RATIO), 0, 1e4, 0.75)
+    volts = Pump("泵", {"rated_voltage": 24, "transition": 0})
+    rpm = Pump("泵", {"drive": "speed", "rated_speed": Quantity(3000, "rpm"), "transition": 0})
+    assert flow(volts, 0, 1e4, 18) == pytest.approx(wanted, rel=1e-13)
+    assert flow(rpm, 0, 1e4, 75 * math.pi) == pytest.approx(wanted, rel=1e-13)
+    assert flow(volts, 0, 1e4, -18) == flow(volts, 0, 1e4, 0) < 0  # 反轉視為停止
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_working_point_is_where_the_curves_cross(seed):
+    """泵的曲線和系統曲線（高度差加管路損失）的交點，以數值解求得，不使用二次公式。"""
+    rng = np.random.default_rng(seed)
+    head, most = rng.uniform(1, 30), 10 ** rng.uniform(-5, -2)
+    half, speed = rng.uniform(0.55, 0.75), rng.uniform(0.4, 1.3)
+    loss, density = rng.uniform(0, 2) * head, rng.uniform(700, 1300)
+    rise = rng.uniform(-0.5, 0.9) * head * speed**2
+    params = {
+        "max_head": head,
+        "max_flow": most,
+        "half_head": half,
+        "line_loss": loss,
+        "rise": rise,
+        "density": density,
+        **RATIO,
+    }
+
+    def curve(q):  # 額定轉速的三個點決定的二次曲線，再依相似定律縮放
+        rated = np.polynomial.Polynomial.fit([0, most / 2, most], [head, half * head, 0], 2)
+        return speed**2 * rated(q / speed)
+
+    exact = brentq(
+        lambda q: curve(q) - rise - loss * (q / most) ** 2, 0, 5 * most, xtol=1e-18, rtol=1e-14
+    )
+    assert flow(Pump("泵", params), 0, 0, speed) == pytest.approx(exact, rel=1e-9)
+    # 高度差改以出口的壓力表示時相同。
+    params["rise"] = 0
+    pressure = density * G * rise
+    assert flow(Pump("泵", params), 0, pressure, speed) == pytest.approx(exact, rel=1e-9)
+
+
+def test_line_loss_equals_a_separate_restriction():
+    """併入的管路損失，和泵與孔口之間隔著小水槽的穩態相同。"""
+    pump = {"max_head": 3, "max_flow": 1e-4, **RATIO}
+    size = 1e-4 / math.sqrt(2 * G * 1.5)  # 最大流量時損失 1.5 m
+    net = Net()
+    supply = net.add(PUMP, "泵", pump, a=0, drive=1)
+    pipe = net.add(TANK, "立管", {"area": 1e-4, "height": 5, "initial_level": 1})
+    hole = net.add(VALVE, "孔", {"discharge": 1, "area": size, "transition": 0}, a=(pipe, "p"))
+    net.join(supply, b=(pipe, "p"))
+    net.join(pipe, q1=(supply, "q"), q2=(hole, "q"))
+    _, q = net.run((hole, "q"), stop=60, step="0.01")
+    joined = Pump("泵", {"line_loss": 1.5, **pump})
+    assert q[-1] == pytest.approx(flow(joined, 0, 0, 1), rel=1e-9)
+    # 手算：3 (1 - x²) = 1.5 x²
+    assert q[-1] == pytest.approx(1e-4 * math.sqrt(2 / 3), rel=1e-9)
+
+
+@pytest.mark.parametrize("half", [0.75, 0.6])
+def test_flow_changes_smoothly_through_zero(half):
+    """正轉、停止與反向的流量連續，而且隨壓差單調改變。"""
+    pump = Pump("泵", {"half_head": half, "drive": "ratio"})
+    for speed in (0, 0.5, 1):
+        shutoff = 3 * 1000 * G * speed**2
+        found = np.array([flow(pump, 0, shutoff + x, speed) for x in np.linspace(-300, 300, 6001)])
+        assert np.all(np.diff(found) < 0) and np.diff(found).min() > -1e-7
+        assert found[3000] == pytest.approx(0, abs=1e-15)
+        assert found == pytest.approx(-found[::-1], abs=1e-14)
+    assert flow(Pump("泵", RATIO), 0, 0, 0) == 0
+
+
+def test_stopped_pump_lets_the_water_back_unless_there_is_a_check_valve():
+    """停止時曲線是 揚程 = -(流量比)²：1.2 m 的水位使流量反向，大小是 √(1.2 / 3) 倍。"""
+    pressure = 1000 * G * 1.2
+    assert flow(Pump("泵", RATIO), 0, pressure, 0) == pytest.approx(
+        -1e-4 * math.sqrt(0.4), rel=1e-12
+    )
+    one_way = Pump("泵", {"check_valve": True, **RATIO})
+    assert flow(one_way, 0, pressure, 0) == 0
+    assert flow(one_way, 0, pressure, 0.5) == 0  # 揚程 0.75 m，推不上去
+    assert flow(one_way, 0, pressure, 1) == flow(Pump("泵", RATIO), 0, pressure, 1) > 0
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_filling_up_to_the_shutoff_head(solver):
+    """拋物線的泵注滿水槽：√(H₀ - h) 等速下降，在 T = 2 A H₀ / Q₀ 停在最大揚程。"""
+    net = Net()
+    params = {"max_head": 0.8, "max_flow": 2e-4, "transition": 0.1}
+    pump = net.add(PUMP, "泵", params, a=0, drive=12)
+    tank = net.add(TANK, "槽", {"area": 0.01, "signs": "+"}, q1=(pump, "q"))
+    net.join(pump, b=(tank, "p"))
+    options = tight(solver)
+    t, h = net.run((tank, "h"), stop=100, step="0.05", solver=solver, **options)
+    total = 2 * 0.01 * 0.8 / 2e-4  # 80 秒
+    exact = 0.8 * (1 - np.maximum(1 - t / total, 0) ** 2)
+    assert h == pytest.approx(exact, abs=5e-4 if solver == "euler" else 2e-5)
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_pumping_between_tanks_keeps_the_volume(check):
+    """電壓以方波開關：總體積不變，和 SciPy 逐段積分相同；沒有逆止閥時停止後流回。"""
+    net = Net()
+    wave = net.add("sources.square", "電壓", {"amplitude": 6, "bias": 6, "period": 200})
+    params = {
+        "max_flow": 1.5e-4,
+        "half_head": 0.62,
+        "line_loss": 0.4,
+        "rise": 0.5,
+        "check_valve": check,
+        "transition": 5,
+    }
+    low = net.add(TANK, "下", {"area": 0.05, "signs": "-", "initial_level": 0.6})
+    high = net.add(TANK, "上", {"area": 0.02, "signs": "+", "initial_level": 0.1, "height": 2})
+    pump = net.add(PUMP, "泵", params, a=(low, "p"), b=(high, "p"), drive=(wave, "y"))
+    for tank in (low, high):
+        net.join(tank, q1=(pump, "q"))
+    refs = [(low, "h"), (high, "h"), (pump, "q")]
+    options = {"rtol": 1e-10, "atol": 1e-12}
+    t, a, b, q = net.run(*refs, stop=400, step="0.5", solver="dop853", **options)
+    assert 0.05 * a + 0.02 * b == pytest.approx(np.full(len(t), 0.032), abs=1e-14)
+    stopped = ((t > 100) & (t < 200)) | ((t > 300) & (t < 400))
+    assert np.all(q[stopped] == 0) if check else np.all(q[stopped] < 0)
+
+    def rate(speed):
+        def slope(_, y):
+            # 0.62 × 3 = 1.86 m：揚程 3 s² - 1.56 s x - 1.44 x²，另減損失 0.4 x²
+            lift = 3 * speed**2 - 0.5 - y[0] + (0.6 - (y[0] - 0.1) * 0.02 / 0.05)
+            if check and lift < 0:
+                return [0.0]
+            size = math.hypot(lift, 5 / (1000 * G))
+            x = lift * 2 / (1.56 * speed + math.sqrt((1.56 * speed) ** 2 + 4 * 1.84 * size))
+            return [x * 1.5e-4 / 0.02]
+
+        return slope
+
+    level = [0.1]
+    for k in range(4):
+        level = solve_ivp(rate(1 - k % 2), (0, 100), level, "DOP853", rtol=1e-11, atol=1e-13).y[
+            :, -1
+        ]
+        at = np.flatnonzero(np.isclose(t, 100 * (k + 1)))[0]
+        assert b[at] == pytest.approx(level[0], abs=1e-8)
+
+
+def test_volume_with_a_ramped_command():
+    """命令由負值升到額定：停在開始轉動與逆止閥打開的時刻，流過的體積和手算的積分相同。"""
+    net = Net()
+    ramp = net.add("sources.ramp", "命令", {"slope": 0.1, "initial_value": -0.35})
+    params = {"rise": 0.75, "check_valve": True, **RATIO}
+    pump = net.add(PUMP, "泵", params, a=0, drive=(ramp, "y"))
+    total = net.add("continuous.integrator", "體積", None, u=(pump, "q"))
+    options = {"rtol": 1e-10, "atol": 1e-14}
+    _, v = net.run((total, "y"), stop=13.5, step="13.5", solver="rk45", **options)
+    # q = Q₀ √(s² - ¼)，s 由 ½ 到 1，每秒增加 0.1。
+    area = (math.sqrt(0.75) - 0.25 * math.acosh(2)) / 2
+    assert v[-1] == pytest.approx(1e-4 * area / 0.1, rel=1e-7)
+
+
+def test_places_where_the_pump_changes():
+    def values(params, *u):
+        return Pump("泵", params).zero_crossings(0.0, u, NONE, NONE).tolist()
+
+    assert values(RATIO, 0.0, 1e4, 0.5) == [0.5]
+    # 3 m 是 29419.95 Pa；揚程的 1/4 減去出口壓力的 1/2。
+    one_way = {"check_valve": True, **RATIO}
+    assert values(one_way, 0.0, 1500 * G, 0.5) == pytest.approx([0.5, -0.25], rel=1e-14)
+
+
+def test_linearized_working_point():
+    """泵注入有出口的水槽：平衡水位與極點由手算的斜率求得。"""
+    net = Net()
+    pump = net.add(PUMP, "泵", {"max_head": 2, "transition": 0}, a=0, drive=12)
+    tank = net.add(TANK, "槽", {"initial_level": 0.5, "signs": "+-+"}, q1=(pump, "q"))
+    feed = net.add("sources.constant", "另外的進水", {"value": 0})
+    hole = {"discharge": 1, "area": 1e-4 / math.sqrt(2 * G * 2 / 3), "transition": 0}
+    valve = net.add(VALVE, "孔", hole, a=(tank, "p"))
+    net.join(pump, b=(tank, "p"))
+    net.join(tank, q2=(valve, "q"), q3=(feed, "y"))
+    result = linearize(net.model, "另外的進水", [(tank, "h")], equilibrium(net.model))
+    # √(1 - h / 2) = √(h / (2 / 3))：h = 0.5，流量是 Q₀ √0.75。
+    assert result.state_values == pytest.approx([0.5], rel=1e-8)
+    q = 1e-4 * math.sqrt(0.75)
+    slope = -q / (2 * (2 - 0.5)) - q / (2 * 0.5)
+    assert result.system.a[0, 0] == pytest.approx(slope / 0.01, rel=1e-6)
+
+
+def test_pump_ports_follow_the_drive():
+    found = {}
+    for drive in ("voltage", "speed", "ratio"):
+        pump = Pump("泵", {"drive": drive})
+        port = pump.input_ports[2]
+        found[drive] = (port.name, port.unit, port.required, pump.port_mark("drive"))
+    assert found == {
+        "voltage": ("drive", "V", True, "電壓"),
+        "speed": ("drive", "rad/s", True, "轉速"),
+        "ratio": ("drive", "1", True, "比例"),
+    }
+
+
 # --- 線性化與既有的範例 ---
 
 
@@ -524,6 +750,13 @@ def test_same_result_as_the_two_tank_example():
         (Valve, {"kv": 0}, "Kv"),
         (Valve, {"transition": -1}, "轉換壓差"),
         (Valve, {"discharge": math.nan}, "流量係數"),
+        (Pump, {"max_head": 0}, "最大揚程"),
+        (Pump, {"max_flow": 0}, "最大流量"),
+        (Pump, {"rated_voltage": 0}, "額定電壓"),
+        (Pump, {"rated_speed": -1}, "額定轉速"),
+        (Pump, {"half_head": 0.5}, "一半流量時的揚程比例"),
+        (Pump, {"half_head": 0.8}, "一半流量時的揚程比例"),
+        (Pump, {"line_loss": -0.1}, "管路的損失"),
     ],
 )
 def test_wrong_parameters(kind, params, words):
@@ -558,7 +791,7 @@ def test_ports_and_marks():
         "開度",
         "",
     ]
-    for kind in (Pipe, Valve):  # 表壓須寫在名稱中，單位檢查無法分辨絕對壓力
+    for kind in (Pipe, Valve, Pump):  # 表壓須寫在名稱中，單位檢查無法分辨絕對壓力
         assert all("表壓" in p.label for p in kind("甲").input_ports[:2])
     net = Net()
     pipe = net.add(PIPE, "管")
