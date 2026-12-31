@@ -20,6 +20,7 @@ from labcontrol.blocks import (
     pendulum,
     signal_processing,
     sources,
+    transforms,
     transmission,
 )
 from labcontrol.core.block import Block
@@ -29,6 +30,7 @@ from labcontrol.core.registry import BlockRegistry
 BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *sources.BLOCKS,
     *math_ops.BLOCKS,
+    *transforms.BLOCKS,
     *logic.BLOCKS,
     *continuous.BLOCKS,
     *discrete.BLOCKS,

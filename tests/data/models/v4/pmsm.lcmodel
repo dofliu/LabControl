@@ -1,0 +1,154 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0002",
+    "stop_time": "0.1",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 9,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "a 相",
+      "position": null,
+      "params": {
+        "amplitude": {"value": 7, "unit": "V"},
+        "frequency": {"value": 40, "unit": "Hz"},
+        "phase": {"value": 110, "unit": "deg"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "b 相",
+      "position": null,
+      "params": {
+        "amplitude": {"value": 7, "unit": "V"},
+        "frequency": {"value": 40, "unit": "Hz"},
+        "phase": {"value": -10, "unit": "deg"}
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "c 相",
+      "position": null,
+      "params": {
+        "amplitude": {"value": 7, "unit": "V"},
+        "frequency": {"value": 40, "unit": "Hz"},
+        "phase": {"value": -130, "unit": "deg"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.math.abc_to_dq",
+      "type_version": 1,
+      "name": "電壓轉換",
+      "position": null,
+      "params": {
+        "multiple": 3
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.motors.pmsm",
+      "type_version": 1,
+      "name": "馬達",
+      "position": null,
+      "params": {
+        "acceleration": true,
+        "flux": {"value": 2, "unit": "V/krpm"},
+        "heat": true,
+        "inertia": {"value": 2000, "unit": "g*cm**2"},
+        "initial_angle": {"value": 10, "unit": "deg"},
+        "initial_iq": 0.5,
+        "initial_speed": {"value": 760, "unit": "rpm"},
+        "kinetic": {"value": 15, "unit": "mN*m"},
+        "ld": {"value": 1.2, "unit": "mH"},
+        "lq": {"value": 2.5, "unit": "mH"},
+        "pole_pairs": 3,
+        "resistance": {"value": 400, "unit": "mohm"},
+        "static": {"value": 20, "unit": "mN*m"},
+        "torque": true,
+        "viscous": 0.002
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "負載",
+      "position": null,
+      "params": {
+        "final_value": {"value": 60, "unit": "mN*m"},
+        "step_time": 0.03
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.math.dq_to_abc",
+      "type_version": 1,
+      "name": "電流轉換",
+      "position": null,
+      "params": {
+        "multiple": 3
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.math.rotation",
+      "type_version": 1,
+      "name": "固定座標",
+      "position": null,
+      "params": {
+        "multiple": 3
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "position": null,
+      "params": {
+        "inputs": 13
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b4", "a"]},
+    {"from": ["b5", "angle"], "to": ["b4", "angle"]},
+    {"from": ["b2", "y"], "to": ["b4", "b"]},
+    {"from": ["b3", "y"], "to": ["b4", "c"]},
+    {"from": ["b6", "y"], "to": ["b5", "t1"]},
+    {"from": ["b4", "d"], "to": ["b5", "vd"]},
+    {"from": ["b4", "q"], "to": ["b5", "vq"]},
+    {"from": ["b5", "angle"], "to": ["b7", "angle"]},
+    {"from": ["b5", "id"], "to": ["b7", "d"]},
+    {"from": ["b5", "iq"], "to": ["b7", "q"]},
+    {"from": ["b5", "angle"], "to": ["b8", "angle"]},
+    {"from": ["b5", "id"], "to": ["b8", "x1"]},
+    {"from": ["b5", "iq"], "to": ["b8", "y1"]},
+    {"from": ["b5", "w"], "to": ["b9", "u1"]},
+    {"from": ["b5", "angle"], "to": ["b9", "u2"]},
+    {"from": ["b5", "id"], "to": ["b9", "u3"]},
+    {"from": ["b5", "iq"], "to": ["b9", "u4"]},
+    {"from": ["b5", "acceleration"], "to": ["b9", "u5"]},
+    {"from": ["b5", "power"], "to": ["b9", "u6"]},
+    {"from": ["b5", "torque"], "to": ["b9", "u7"]},
+    {"from": ["b7", "a"], "to": ["b9", "u8"]},
+    {"from": ["b7", "b"], "to": ["b9", "u9"]},
+    {"from": ["b7", "c"], "to": ["b9", "u10"]},
+    {"from": ["b8", "x2"], "to": ["b9", "u11"]},
+    {"from": ["b8", "y2"], "to": ["b9", "u12"]},
+    {"from": ["b4", "zero"], "to": ["b9", "u13"]}
+  ]
+}

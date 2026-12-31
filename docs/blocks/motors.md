@@ -1,13 +1,13 @@
 # 馬達
 
-類型代號以 `labcontrol.motors.` 開頭，在模組面板的「電氣與馬達」。目前有直流馬達與步進馬達。
+類型代號以 `labcontrol.motors.` 開頭，在模組面板的「電氣與馬達」。目前有直流馬達、步進馬達與永磁同步馬達。
 
 ## 共同規則
 
 - **馬達本身就是一個[慣量](mechanical.md#慣量-inertia)**：輸入力矩，輸出角速度與角度。[傳動](transmission.md)、[滑塊曲柄](linkage.md)與扭轉彈簧的接法和慣量相同，不必再接一個慣量。
 - **負載的慣量**剛性地裝在軸上時，加到「轉子慣量」；經過傳動時由傳動算出折算慣量，接到 `added`。
 - **力矩的正負號**：負載力矩用「－」，阻擋正轉的負載是正值。
-- **直流馬達的電流**以流入馬達為正；負值是發電，送回驅動器與電源。
+- **直流馬達的電流**以流入馬達為正；負值是發電，送回驅動器與電源。永磁同步馬達見該節。
 - 不能[轉成控制板的程式](../USER_GUIDE.md#產生控制器程式)：它是受控體，不是控制器。
 - 預設值只是方便開始的數值，不是特定產品的規格，也**沒有和實體比對**。
 
@@ -76,7 +76,7 @@
 - **線性化**：馬達轉動時角度一直增加，沒有平衡點，工作點請選「模擬到某個時刻」；也可以由轉速 0 的平衡點開始。有乾摩擦時的說明見[慣量的摩擦](mechanical.md#摩擦)。
 - 執行中可以調整所有的數值，電流與轉速不會跳變。
 - 沒有包含：電阻與磁鐵隨溫度的變化（溫度上升時電阻增加、`K` 下降）、電刷的固定壓降、鐵損、磁飽和、換向的漣波與齒槽力矩，也沒有電流與溫度的限制，結果超過額定值時須自行判斷。
-- 有刷但磁場由線圈產生（他激、並激、串激）的馬達沒有包含。無刷馬達配合驅動器時，可以用直流的等效參數近似平均的轉速與電流。
+- 有刷但磁場由線圈產生（他激、並激、串激）的馬達沒有包含。無刷馬達使用[永磁同步馬達](#永磁同步馬達-pmsm)；只需要平均的轉速與電流時，也可以用直流的等效參數近似。
 
 ## 步進馬達 `stepper`
 
@@ -145,6 +145,89 @@
 - **步長**：定步長應明顯小於振盪的週期，預設值約 3.3 ms，步長可以用 0.05 ms；同時要小於兩個微步的間隔，否則會略過微步。定步長最多晚一步讀到命令。變步長會停在每一次換步的時刻，步率很高時較慢。
 - **線性化**：命令是一格一格改變的，斜率是 0；由負載到角度可以線性化。
 - 步距角與微步數在執行中不能調整，其餘的數值可以。
+
+## 永磁同步馬達 `pmsm`
+
+轉子是永久磁鐵的三相馬達，包含無刷直流馬達。使用跟著轉子旋轉的 d-q 軸：d 軸在磁鐵的方向，q 軸超前 90°（電氣角）。穩態時電壓與電流都是固定的數值，不必模擬三相的弦波。
+
+`ωe = 極對數 × 角速度`：
+
+- `Ld × id 的變化率 = vd − R id + ωe Lq iq`
+- `Lq × iq 的變化率 = vq − R iq − ωe (Ld id + 磁鏈)`
+- `電磁力矩 = 1.5 × 極對數 × (磁鏈 × iq + (Ld − Lq) × id × iq)`
+- `(轉子慣量 + 折算慣量) × 角加速度 = 電磁力矩 + 各個力矩的總和 − 摩擦力矩`
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `resistance` | 相電阻 | 0.5 Ω | 必須大於 0；兩條線之間量到的一半 |
+| `ld` | d 軸電感 | 0.001 H | 必須大於 0；兩條線之間量到的一半，見下方 |
+| `lq` | q 軸電感 | 0.001 H | 必須大於 0；磁鐵貼在轉子表面的馬達和 d 軸相同 |
+| `flux` | 磁鏈 | 0.01 Wb | 必須大於 0；磁鐵在一相產生的磁通鏈，是峰值，也就是 V·s/rad（電氣角） |
+| `pole_pairs` | 極對數 | 4 | 正整數，磁極數的一半；執行中不能調整 |
+| `inertia` | 轉子慣量 | 3e-05 kg·m² | 必須大於 0；可以輸入 `300 g*cm**2` |
+| `signs` | 正負號 | `-` | 每個力矩一個 `+` 或 `-`，最多 32 個；沒有力矩的輸入時留空 |
+| `initial_angle` | 初始角度 | 0 rad | 機械角度；0 時 d 軸對齊 a 相 |
+| `initial_speed` | 初始角速度 | 0 rad/s | 可以輸入 `3000 rpm` |
+| `initial_id` | 初始 d 軸電流 | 0 A | |
+| `initial_iq` | 初始 q 軸電流 | 0 A | |
+| `acceleration` | 輸出角加速度 | 否 | 開啟後多一個輸出 `acceleration` |
+| `viscous` | 黏滯係數 | 0 N·m·s/rad | 和轉速成正比的摩擦力矩 |
+| `static` | 靜摩擦力矩 | 0 N·m | 開始轉動所需的力矩；不可小於動摩擦力矩 |
+| `kinetic` | 動摩擦力矩 | 0 N·m | 轉動時和轉速無關的摩擦力矩 |
+| `outside` | 外加的摩擦力矩的輸入 | 否 | 開啟後多一個輸入 `friction`，用於傳動的損失與煞車 |
+| `heat` | 輸出發熱功率 | 否 | 開啟後多一個輸出 `power` |
+| `torque` | 輸出電磁力矩 | 否 | 開啟後多一個輸出 `torque` |
+
+| 埠 | 內容 |
+|---|---|
+| 輸入 `vd`、`vq` | d 軸與 q 軸的電壓（V），標示 `Vd`、`Vq`，必須連接 |
+| 輸入 `t1`、`t2`… | 力矩（N·m），標示 `T−` 或 `T+`，個數由正負號決定，都必須連接 |
+| 輸入 `added` | 折算慣量（kg·m²），標示 `J`；可以不接，視為 0 |
+| 輸入 `friction` | 外加的摩擦力矩（N·m），標示 `Tf`，選用；有的時候必須連接 |
+| 輸出 `w`、`angle` | 機械的角速度（rad/s）、角度（rad）；角度會一直累加 |
+| 輸出 `id`、`iq` | d 軸與 q 軸的電流（A）；`√(id² + iq²)` 是相電流的峰值 |
+| 輸出 `acceleration` | 角加速度（rad/s²），選用；同一時刻受力矩影響，不受電壓影響 |
+| 輸出 `power` | 三相線圈的發熱功率 `1.5 R (id² + iq²)`（W），選用 |
+| 輸出 `torque` | 電磁力矩（N·m），標示 `T`，選用；還沒有扣除摩擦 |
+
+摩擦、停住與起動的規則和[慣量的摩擦](mechanical.md#摩擦)相同。
+
+### 接上三相的電壓
+
+電壓以三相表示時，經過[三相轉 d-q](transforms.md)：`angle` 接馬達的角度，`multiple` 填極對數。要看三相的電流時，把 `id`、`iq` 與角度接到 [d-q 轉三相](transforms.md)。馬達的角度是狀態，接成一圈不會形成代數迴路。
+
+直接接上固定頻率的三相電壓時，由靜止多半無法起動，或在同步轉速附近振盪；這是同步馬達的特性，不是計算錯誤。
+
+### 由資料手冊填入參數
+
+d-q 軸的數值是相的**峰值**，資料手冊常用有效值與**兩條線之間**的數值，換算如下（`p` 是極對數，星形接線；三角形接線由兩條線之間的數值換算，等效的結果相同）。
+
+| 資料手冊的項目 | 換算 |
+|---|---|
+| 線間電阻、線間電感 | 除以 2；凸極馬達的線間電感隨角度改變，最小與最大值的一半是 `Ld` 與 `Lq` |
+| 力矩常數，電流是相的峰值 | `磁鏈 = 力矩常數 / (1.5 p)` |
+| 力矩常數，電流是相的有效值 | `磁鏈 = 力矩常數 / (1.5 √2 p)` |
+| 反電動勢常數，線間的峰值 | `磁鏈 = 常數 / (√3 p)`，常數先換成 V·s/rad |
+| 反電動勢常數，線間的有效值 | `磁鏈 = √2 × 常數 / (√3 p)` |
+| 無刷馬達的 `Kv`（rpm/V） | `磁鏈 ≈ 60 / (2π √3 p Kv)`；假設電壓是線間的峰值，各廠商的定義不同，只能作為估計 |
+
+### 手算檢查
+
+穩態時（電流不變）：
+
+- `vd = R id − ωe Lq iq`，`vq = R iq + ωe (Ld id + 磁鏈)`
+- 電功率 `1.5 (vd id + vq iq)` 等於發熱功率加上 `電磁力矩 × 角速度`
+- `id = 0` 時，力矩是 `1.5 p × 磁鏈 × iq`；預設值是 0.06 N·m/A
+- 相電壓的峰值 `√(vd² + vq²)` 不能超過驅動器的能力：直流電源電壓 `Vdc` 時，弦波 PWM 是 `Vdc / 2`，空間向量調變是 `Vdc / √3`。**模型不會限制它**，須自行檢查，或在控制器設定上下限。
+
+### 使用時注意
+
+- **平均值模型**：電壓是 PWM 週期的平均值，不模擬切換的漣波，也沒有死區時間。反電動勢視為弦波；梯形波的無刷馬達以六步方式驅動時的力矩漣波沒有包含。
+- **步長**：定步長應明顯小於電氣時間常數 `L / R`（預設值是 2 ms）與電氣角度轉一弧度的時間 `1 / ωe`，預設值可以用 0.1 ms。
+- **不能斷電滑行**：`vd = vq = 0` 是三相短路，馬達會煞車。
+- **弱磁**：負的 `id` 降低需要的電壓，可以到達較高的轉速，但實際的磁鐵可能因此去磁，模型不會檢查。
+- 沒有包含：磁飽和（電感隨電流改變）、鐵損、溫度對電阻與磁鐵的影響、齒槽力矩，以及電流與溫度的限制。
+- 線性化的說明和直流馬達相同：轉動時角度一直增加，工作點請選「模擬到某個時刻」。
 
 ## 例子
 
@@ -252,4 +335,75 @@ run(1000)
 ```text
 每秒 500 步：角度 179.9°，失步 0 步
 每秒 1000 步：角度 -797.4°，失步 544 步
+```
+
+### 永磁同步馬達
+
+最常見的控制方式：外層由轉速決定 `iq` 的目標，內層讓 `id` 維持 0、`iq` 跟隨目標。電流控制器取 `kp = 2000 L`、`ki = 2000 R`。0.2 秒時加上 0.3 N·m 的負載，需要 `iq = 0.3 / 0.06 = 5 A`。
+
+轉速 200 rad/s 時 `ωe = 800`，手算的電壓是 `vd = −800 × 0.001 × 5 = −4 V`，`vq = 0.5 × 5 + 800 × 0.01 = 10.5 V`。
+
+```python
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.core.units import Quantity
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.simulation import Simulation
+
+model = Model(load_library())
+target = model.add(
+    "labcontrol.sources.constant", "目標轉速", {"value": Quantity(200, "rad/s")}
+)
+zero = model.add("labcontrol.sources.constant", "id 目標", {"value": Quantity(0, "A")})
+load = model.add(
+    "labcontrol.sources.step",
+    "負載",
+    {"final_value": Quantity(0.3, "N*m"), "step_time": 0.2},
+)
+limits = {"limit": "both", "lower": -10, "upper": 10}
+speed = model.add("labcontrol.control.pid", "轉速控制", {"kp": 0.1, "ki": 4, **limits})
+current = {"kp": 2, "ki": 1000, "limit": "both", "lower": -14, "upper": 14}
+d_axis = model.add("labcontrol.control.pid", "d 軸電流控制", current)
+q_axis = model.add("labcontrol.control.pid", "q 軸電流控制", current)
+motor = model.add("labcontrol.motors.pmsm", "馬達", {"torque": True})
+phases = model.add("labcontrol.math.dq_to_abc", "三相電流", {"multiple": 4})
+scope = model.add("labcontrol.output.scope", "紀錄", {"inputs": 6})
+for source, sink in (
+    ((target, "y"), (speed, "setpoint")),
+    ((motor, "w"), (speed, "measurement")),
+    ((zero, "y"), (d_axis, "setpoint")),
+    ((motor, "id"), (d_axis, "measurement")),
+    ((speed, "y"), (q_axis, "setpoint")),
+    ((motor, "iq"), (q_axis, "measurement")),
+    ((d_axis, "y"), (motor, "vd")),
+    ((q_axis, "y"), (motor, "vq")),
+    ((load, "y"), (motor, "t1")),
+    ((motor, "id"), (phases, "d")),
+    ((motor, "iq"), (phases, "q")),
+    ((motor, "angle"), (phases, "angle")),
+    ((motor, "w"), (scope, "u1")),
+    ((motor, "iq"), (scope, "u2")),
+    ((motor, "torque"), (scope, "u3")),
+    ((d_axis, "y"), (scope, "u4")),
+    ((q_axis, "y"), (scope, "u5")),
+    ((phases, "a"), (scope, "u6")),
+):
+    model.connect(source, sink)
+
+with Simulation(compile_model(model), step="0.0001") as simulation:
+    simulation.run("0.6")
+record = simulation.result["紀錄"]
+w, iq, torque, vd, vq, a = (s.values for s in record.series)
+loaded = record.time >= 0.2
+print(f"轉速：加負載後最低 {w[loaded].min():.1f}，最後 {w[-1]:.1f} rad/s")
+print(f"最後 iq = {iq[-1]:.2f} A，力矩 {torque[-1]:.3f} N·m，vd = {vd[-1]:.2f} V，vq = {vq[-1]:.2f} V")
+print(f"a 相電流：最後 0.1 秒的峰值 {abs(a[record.time > 0.5]).max():.2f} A")
+```
+
+輸出：
+
+```text
+轉速：加負載後最低 161.6，最後 200.0 rad/s
+最後 iq = 5.00 A，力矩 0.300 N·m，vd = -4.00 V，vq = 10.50 V
+a 相電流：最後 0.1 秒的峰值 5.00 A
 ```

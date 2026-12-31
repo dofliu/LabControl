@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from math import inf, isfinite, prod
+from math import inf, isfinite, prod, sqrt
 
 import numpy as np
 
@@ -633,6 +633,57 @@ def _function(e: _Emitter) -> None:
     e.set(lambda i: pattern.format(*(u(i) for u in e.u)))
 
 
+_PLANE = ("{0} * {cos} - {1} * {sin}", "{0} * {sin} + {1} * {cos}")
+_ROOT3 = _real(sqrt(3))
+
+
+def _transform(e: _Emitter, fixed: Sequence[str], values: Sequence[str], turn: int = 1) -> None:
+    """先算 ``fixed`` 的各個算式，``values`` 再以它們與 {cos}、{sin} 計算輸出。最後一個輸入是角度。"""
+    multiple, size = e.constant(e.params["multiple"] * turn), e.size()
+    lines = {"cos": "cos({m} * {angle})", "sin": "sin({m} * {angle})"}
+    parts = ("partA", "partB", "partC")[: len(fixed)]
+    lines |= dict(zip(parts, fixed, strict=True))
+    for name, text in lines.items():
+        e.compute(f"Real {e.local(name)}[{size}];")
+        e.compute_each(
+            size,
+            lambda i, name=name, text=text: (
+                f"{e.local(name)}[{i}] = "
+                + text.format(*(u(i) for u in e.u), m=multiple(i), angle=e.u[-1](i))
+                + ";"
+            ),
+        )
+    for output, text in enumerate(values):
+        e.set(
+            lambda i, text=text: text.format(
+                *(f"{e.local(part)}[{i}]" for part in parts),
+                cos=f"{e.local('cos')}[{i}]",
+                sin=f"{e.local('sin')}[{i}]",
+            ),
+            output,
+        )
+
+
+def _rotation(e: _Emitter) -> None:
+    turn = 1 if e.params["direction"] == "to_fixed" else -1
+    _transform(e, ("{0}", "{1}"), _PLANE, turn)
+
+
+def _abc_to_dq(e: _Emitter) -> None:
+    alpha, beta = "(Real(2) * {0} - {1} - {2}) / Real(3)", f"({{1}} - {{2}}) / {_ROOT3}"
+    zero = "({0} + {1} + {2}) / Real(3)"
+    _transform(e, (alpha, beta, zero), (*_PLANE, "{2}"), -1)
+
+
+def _dq_to_abc(e: _Emitter) -> None:
+    alpha, beta = (f"({text})" for text in _PLANE)
+    side = f"{_ROOT3} / Real(2) * {beta}"
+    middle = f"{{2}} - {alpha} / Real(2)"
+    _transform(
+        e, ("{0}", "{1}", "{2}"), (f"{alpha} + {{2}}", f"{middle} + {side}", f"{middle} - {side}")
+    )
+
+
 def _compare(e: _Emitter) -> None:
     e.set(lambda i: f"{e.u[0](i)} {e.params['operator']} {e.u[1](i)}")
 
@@ -1170,6 +1221,9 @@ _EMITTERS: Mapping[str, Callable[[_Emitter], None]] = {
     "labcontrol.math.abs": lambda e: e.set(lambda i: f"fabs({e.u[0](i)})"),
     "labcontrol.math.minmax": _minmax,
     "labcontrol.math.function": _function,
+    "labcontrol.math.rotation": _rotation,
+    "labcontrol.math.abc_to_dq": _abc_to_dq,
+    "labcontrol.math.dq_to_abc": _dq_to_abc,
     "labcontrol.logic.compare": _compare,
     "labcontrol.logic.logic": _logic,
     "labcontrol.logic.switch": _switch,

@@ -25,6 +25,7 @@ from labcontrol.blocks import (
     pendulum,
     signal_processing,
     sources,
+    transforms,
     transmission,
 )
 from labcontrol.blocks.library import BUILTIN_BLOCKS
@@ -34,6 +35,7 @@ ROOT = Path(__file__).parents[1] / "docs"
 DOCS = {
     "sources.md": sources.BLOCKS,
     "math.md": math_ops.BLOCKS,
+    "transforms.md": transforms.BLOCKS,
     "logic.md": logic.BLOCKS,
     "continuous.md": continuous.BLOCKS,
     "discrete.md": discrete.BLOCKS,
@@ -73,7 +75,7 @@ def test_documentation_lists_every_block_and_parameter(name):
     assert set(sections) == set(specs)
     for key, spec in specs.items():
         table = sections[key].split("\n### ")[0]  # 小節中的表格不是參數
-        documented = re.findall(r"^\| `(\w+)` \| (\S+)", table, re.M)
+        documented = re.findall(r"^\| `(\w+)` \| ([^|]+?) \|", table, re.M)
         assert documented == [(p.name, p.label) for p in spec.params]
 
 

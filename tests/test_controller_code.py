@@ -50,6 +50,8 @@ HOLD, DELAY = "labcontrol.discrete.zero_order_hold", "labcontrol.discrete.unit_d
 DTF, PID = "labcontrol.discrete.transfer_function", "labcontrol.control.pid"
 COMPARE, LOGIC = "labcontrol.logic.compare", "labcontrol.logic.logic"
 SWITCH, MERGE = "labcontrol.logic.switch", "labcontrol.logic.merge"
+ROTATION = "labcontrol.math.rotation"
+TO_DQ, TO_ABC = "labcontrol.math.abc_to_dq", "labcontrol.math.dq_to_abc"
 SPLIT, MINMAX = "labcontrol.logic.split", "labcontrol.math.minmax"
 SCOPE, TERMINATOR = "labcontrol.output.scope", "labcontrol.output.terminator"
 ABS, TF = "labcontrol.math.abs", "labcontrol.continuous.transfer_function"
@@ -231,6 +233,15 @@ def one(type_id, params=None, shapes=((),), kinds=None):
     return harness
 
 
+def without_zero():
+    harness = Harness()
+    d, q, angle = (harness.input() for _ in range(3))
+    node, _ = harness.add(TO_ABC, None, d, q, None, angle)
+    for phase in "abc":
+        harness.output((node, phase))
+    return harness
+
+
 V, M = (3,), (2, 2)
 TIMED = {"period": PERIOD}
 # 第二個區段的 b0 是 0；由 0 開始時，目前的輸入不影響目前的輸出。
@@ -253,6 +264,14 @@ CASES = {
     "絕對值": one(ABS, None, (V,)),
     "最大": one(MINMAX, {"inputs": 3}, ((), V, V)),
     "最小": one(MINMAX, {"function": "min"}, ((), ())),
+    **{
+        f"座標旋轉 {way}": one(ROTATION, {"direction": way, "multiple": 3}, ((), V, V))
+        for way in ("to_fixed", "to_rotating")
+    },
+    "三相轉 d-q": one(TO_DQ, {"multiple": 4}, (V, V, (), ())),
+    "三相轉 d-q 純量": one(TO_DQ, None, ((),) * 4),
+    "d-q 轉三相": one(TO_ABC, {"multiple": -2}, ((), V, (), V)),
+    "d-q 轉三相沒有零序": without_zero(),
     **{
         f"比較 {o}": one(COMPARE, {"operator": o}, ((), V))
         for o in (">", ">=", "<", "<=", "==", "!=")

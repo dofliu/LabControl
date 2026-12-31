@@ -525,6 +525,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 
 - [訊號源](blocks/sources.md)：常數、步階、斜坡、正弦、方波、脈衝、時鐘。
 - [數學](blocks/math.md)：加減、乘除、增益、絕對值、最大最小、數學函數。
+- [座標轉換](blocks/transforms.md)：平面座標的旋轉，以及三相和 d-q 軸的互換。同樣列在「數學」。
 - [邏輯與路由](blocks/logic.md)：比較、邏輯、切換開關、合併、分解。
 - [連續動態](blocks/continuous.md)：積分、轉移函數、狀態空間。
 - [離散動態](blocks/discrete.md)：單位延遲、零階保持、離散轉移函數、離散狀態空間。
@@ -538,7 +539,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [連桿機構](blocks/linkage.md)：滑塊曲柄，用於往復式的泵、壓縮機、沖床與引擎，可以包含滑塊的質量與摩擦。同樣列在「機械」。
 - [單擺，以及滑車與單擺](blocks/pendulum.md)：固定轉軸的擺（或單軸的機械手臂），以及吊車、倒單擺使用的滑車與單擺。同樣列在「機械」。
 - [電路](blocks/electrical.md)：電阻、電感、串聯的電阻與電感、電容、有內阻的電源、H 橋（平均值）。在模組面板中列在「電氣與馬達」。不能直接連接的接法（例如兩個電阻串聯）見[替代做法](blocks/electrical.md#不能直接連接時)。
-- [馬達](blocks/motors.md)：直流馬達與步進馬達，可以包含摩擦，並直接接上傳動；說明中有由資料手冊換算參數的方法。步進馬達會指出失步的步數，但沒有包含高轉速時力矩的下降。同樣列在「電氣與馬達」。
+- [馬達](blocks/motors.md)：直流馬達、步進馬達與永磁同步馬達（包含無刷馬達），可以包含摩擦，並直接接上傳動；說明中有由資料手冊換算參數的方法。步進馬達會指出失步的步數，但沒有包含高轉速時力矩的下降；永磁同步馬達使用 d-q 軸的平均值，三相的電壓與電流以[座標轉換](blocks/transforms.md)換算。同樣列在「電氣與馬達」。
 - [自訂](blocks/custom.md)：Python 函數。
 - [硬體 I/O](blocks/hardware.md)：類比、數位、PWM 與伺服；可以使用模擬值、模擬裝置或控制板，尚未實機驗證。
 
