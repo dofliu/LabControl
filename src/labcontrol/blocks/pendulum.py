@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 
 import numpy as np
@@ -123,7 +122,8 @@ class Pendulum(Moving):
 class CartPendulum(Moving):
     """在水平軌道上移動的滑車，轉軸裝在滑車上的擺。連續狀態是滑車的位置與速度、擺角與角速度。
 
-    水平方向 ``(M + m) a + m l (α cos θ − ω² sin θ) = F``，轉軸 ``J α + m l a cos θ = T ± m g l sin θ``。
+    水平方向 ``(M + m) a + m l (α cos θ − ω² sin θ) = F``，
+    轉軸 ``J α + m l a cos θ = T ± m g l sin θ``。
     消去 α 後，滑車仍是牛頓第二運動定律，只是力與質量隨擺角改變，因此滑車的停住與起滑沿用 Moving。
     """
 
