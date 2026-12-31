@@ -359,6 +359,33 @@ CASES = [
             "outside": True,
         },
     ),
+    ("electrical.resistor", {"resistance": Quantity(4.7, "kohm"), "heat": True}),
+    (
+        "electrical.inductor",
+        {"inductance": Quantity(470, "uH"), "initial_current": Quantity(-70, "mA")},
+    ),
+    (
+        "electrical.series_rl",
+        {
+            "resistance": 1 / 3,
+            "inductance": Quantity(2.2, "mH"),
+            "initial_current": 0.07,
+            "heat": True,
+        },
+    ),
+    (
+        "electrical.capacitor",
+        {"capacitance": Quantity(33, "uF"), "signs": "-+", "initial_voltage": 1 / 7},
+    ),
+    (
+        "electrical.source",
+        {
+            "voltage": Quantity(48, "V"),
+            "resistance": Quantity(70, "mohm"),
+            "signs": "+-",
+            "external": True,
+        },
+    ),
     (
         "custom.python_function",
         {

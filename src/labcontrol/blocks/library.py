@@ -8,6 +8,7 @@ from labcontrol.blocks import (
     control,
     custom,
     discrete,
+    electrical,
     hardware,
     linkage,
     logic,
@@ -39,6 +40,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *transmission.BLOCKS,
     *linkage.BLOCKS,
     *pendulum.BLOCKS,
+    *electrical.BLOCKS,
     *custom.BLOCKS,
     *hardware.BLOCKS,
 )

@@ -1,0 +1,113 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0001",
+    "stop_time": "0.05",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 7,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "電壓",
+      "position": null,
+      "params": {
+        "amplitude": {"value": 10, "unit": "V"},
+        "frequency": 120
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.electrical.source",
+      "type_version": 1,
+      "name": "電源",
+      "position": null,
+      "params": {
+        "external": true,
+        "resistance": {"value": 300, "unit": "mohm"},
+        "signs": "--"
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.electrical.series_rl",
+      "type_version": 1,
+      "name": "線圈",
+      "position": null,
+      "params": {
+        "heat": true,
+        "inductance": {"value": 2, "unit": "mH"},
+        "initial_current": 0.2,
+        "resistance": 1.5
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.electrical.capacitor",
+      "type_version": 1,
+      "name": "電容",
+      "position": null,
+      "params": {
+        "capacitance": {"value": 100, "unit": "uF"},
+        "initial_voltage": -1,
+        "signs": "+-"
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.electrical.resistor",
+      "type_version": 1,
+      "name": "負載",
+      "position": null,
+      "params": {
+        "heat": true,
+        "resistance": 10
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.electrical.inductor",
+      "type_version": 1,
+      "name": "電感",
+      "position": null,
+      "params": {
+        "inductance": {"value": 30, "unit": "mH"},
+        "initial_current": {"value": -50, "unit": "mA"}
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "position": null,
+      "params": {
+        "inputs": 7
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b2", "e"]},
+    {"from": ["b3", "i"], "to": ["b2", "i1"]},
+    {"from": ["b6", "i"], "to": ["b2", "i2"]},
+    {"from": ["b2", "v"], "to": ["b3", "a"]},
+    {"from": ["b4", "v"], "to": ["b3", "b"]},
+    {"from": ["b3", "i"], "to": ["b4", "i1"]},
+    {"from": ["b5", "i"], "to": ["b4", "i2"]},
+    {"from": ["b4", "v"], "to": ["b5", "a"]},
+    {"from": ["b2", "v"], "to": ["b6", "a"]},
+    {"from": ["b2", "v"], "to": ["b7", "u1"]},
+    {"from": ["b3", "i"], "to": ["b7", "u2"]},
+    {"from": ["b3", "power"], "to": ["b7", "u3"]},
+    {"from": ["b4", "v"], "to": ["b7", "u4"]},
+    {"from": ["b5", "i"], "to": ["b7", "u5"]},
+    {"from": ["b5", "power"], "to": ["b7", "u6"]},
+    {"from": ["b6", "i"], "to": ["b7", "u7"]}
+  ]
+}
