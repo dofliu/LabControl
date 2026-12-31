@@ -1,0 +1,94 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0002",
+    "stop_time": "0.1",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 5,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "電壓",
+      "position": null,
+      "params": {
+        "amplitude": {"value": 2.5, "unit": "V"},
+        "frequency": 20
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "負載",
+      "position": null,
+      "params": {
+        "final_value": {"value": 30, "unit": "mN*m"},
+        "step_time": {"value": 60, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.motors.dc_motor",
+      "type_version": 1,
+      "name": "馬達",
+      "position": null,
+      "params": {
+        "acceleration": true,
+        "constant": {"value": 4.5, "unit": "V/krpm"},
+        "heat": true,
+        "inductance": {"value": 1.3, "unit": "mH"},
+        "inertia": {"value": 300, "unit": "g*cm**2"},
+        "initial_speed": {"value": 500, "unit": "rpm"},
+        "kinetic": {"value": 15, "unit": "mN*m"},
+        "outside": true,
+        "resistance": 1.7,
+        "static": {"value": 20, "unit": "mN*m"},
+        "viscous": 2e-05
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.mechanical.gear",
+      "type_version": 1,
+      "name": "減速機",
+      "position": null,
+      "params": {
+        "efficiency": 0.85,
+        "load": 0.0003,
+        "ratio": 4
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "position": null,
+      "params": {
+        "inputs": 6
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b4", "added"], "to": ["b3", "added"]},
+    {"from": ["b4", "friction"], "to": ["b3", "friction"]},
+    {"from": ["b4", "t1"], "to": ["b3", "t1"]},
+    {"from": ["b1", "y"], "to": ["b3", "v"]},
+    {"from": ["b3", "angle"], "to": ["b4", "angle1"]},
+    {"from": ["b2", "y"], "to": ["b4", "t2"]},
+    {"from": ["b3", "w"], "to": ["b4", "w1"]},
+    {"from": ["b3", "w"], "to": ["b5", "u1"]},
+    {"from": ["b3", "angle"], "to": ["b5", "u2"]},
+    {"from": ["b3", "i"], "to": ["b5", "u3"]},
+    {"from": ["b3", "acceleration"], "to": ["b5", "u4"]},
+    {"from": ["b3", "power"], "to": ["b5", "u5"]},
+    {"from": ["b4", "w2"], "to": ["b5", "u6"]}
+  ]
+}

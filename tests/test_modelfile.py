@@ -391,6 +391,25 @@ CASES = [
         {"resistance": Quantity(130, "mohm"), "maximum": Quantity(95, "%"), "heat": True},
     ),
     (
+        "motors.dc_motor",
+        {
+            "resistance": 1 / 3,
+            "inductance": Quantity(70, "mH"),
+            "constant": Quantity(7, "V/krpm"),
+            "inertia": Quantity(90000, "g*cm**2"),
+            "signs": "-+",
+            "initial_angle": Quantity(-70, "deg"),
+            "initial_speed": Quantity(11, "rpm"),
+            "initial_current": Quantity(-70, "mA"),
+            "acceleration": True,
+            "viscous": 0.013,
+            "static": 0.21,
+            "kinetic": Quantity(12, "N*cm"),
+            "outside": True,
+            "heat": True,
+        },
+    ),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",

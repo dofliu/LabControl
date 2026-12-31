@@ -5,7 +5,7 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個、6 個訊號處理、3 個控制設計、1 個感測與致動、15 個機械、6 個電路與 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、6 個訊號處理、3 個控制設計、1 個感測與致動、15 個機械、6 個電路、1 個馬達與 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 檢查模型時由參數推導訊號的單位，用於檢查，也顯示在波形圖、CSV、工作區與面板（M6-2a、M6-2b）；規則寫在各模組的說明，測試在 `test_signalunits.py` 與 `test_derived_units.py`。訊號源、初始值與上下限可以用 °C 輸入。轉移函數、狀態空間、狀態估計、二階區段濾波器與自訂 Python 函數不推導輸出。
 
@@ -77,6 +77,7 @@
 | 電氣與馬達 | [電容](blocks/electrical.md) | 完成 | `test_electrical.py` | 尚未和實體比對 | M6-5a |
 | 電氣與馬達 | [有內阻的電源](blocks/electrical.md) | 完成 | `test_electrical.py` | 尚未和實體比對 | M6-5a |
 | 電氣與馬達 | [H 橋](blocks/electrical.md) | 完成 | `test_h_bridge.py` | 尚未和實體比對 | M6-5b |
+| 電氣與馬達 | [直流馬達](blocks/motors.md) | 完成 | `test_motors.py` | 尚未和實體比對 | M6-6a |
 | 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
 
 ## 硬體 I/O 模組
@@ -158,7 +159,7 @@
 
 | 類別 | 名稱 | 工作項目 |
 |---|---|---|
-| 電氣與馬達 | 直流馬達、步進馬達、永磁同步馬達 | M6-6a 到 M6-6c |
+| 電氣與馬達 | 步進馬達、永磁同步馬達 | M6-6b、M6-6c |
 | 流體與熱 | 水槽、管路、閥、泵、氣壓缸 | M6-7a 到 M6-7c |
 | 流體與熱 | 熱容、熱阻、對流、加熱器 | M6-8 |
 | 訊號源、感測與致動 | 雜訊、感測器的共同特性、編碼器、IMU、溫度、壓力、流量、荷重 | M6-9a 到 M6-9c |

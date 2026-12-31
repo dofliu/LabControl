@@ -19,6 +19,7 @@ from labcontrol.blocks import (
     logic,
     math_ops,
     mechanical,
+    motors,
     nonlinear,
     output,
     pendulum,
@@ -46,6 +47,7 @@ DOCS = {
     "linkage.md": linkage.BLOCKS,
     "pendulum.md": pendulum.BLOCKS,
     "electrical.md": electrical.BLOCKS,
+    "motors.md": motors.BLOCKS,
     "custom.md": custom.BLOCKS,
     "hardware.md": hardware.BLOCKS,
 }

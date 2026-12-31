@@ -804,7 +804,7 @@ def test_every_builtin_block_gives_a_result_or_an_explanation(kind):
     try:
         result = linearize(net.model, inputs, outputs, equilibrium(net.model))
     except LinearizationError as error:
-        still_moving = ("mass", "inertia", "cart_pendulum", "inductor", "capacitor")
+        still_moving = ("mass", "inertia", "cart_pendulum", "dc_motor", "inductor", "capacitor")
         assert kind.endswith(("position_servo", "integrator", "minmax", "peak", *still_moving)), error
         assert error.fix  # 固定的力、電壓或電流使狀態一直增加，沒有平衡點
     else:

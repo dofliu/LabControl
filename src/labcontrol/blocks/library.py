@@ -14,6 +14,7 @@ from labcontrol.blocks import (
     logic,
     math_ops,
     mechanical,
+    motors,
     nonlinear,
     output,
     pendulum,
@@ -41,6 +42,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *linkage.BLOCKS,
     *pendulum.BLOCKS,
     *electrical.BLOCKS,
+    *motors.BLOCKS,
     *custom.BLOCKS,
     *hardware.BLOCKS,
 )
