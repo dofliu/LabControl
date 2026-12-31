@@ -1,0 +1,93 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.002",
+    "stop_time": "1",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 5,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "力矩",
+      "position": null,
+      "params": {
+        "amplitude": 0.6,
+        "bias": 0.5,
+        "frequency": 0.7
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.mechanical.inertia",
+      "type_version": 1,
+      "name": "飛輪",
+      "position": null,
+      "params": {
+        "inertia": 0.003,
+        "initial_speed": {"value": 90, "unit": "rpm"},
+        "outside": true,
+        "signs": "+-"
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.mechanical.slider_crank",
+      "type_version": 1,
+      "name": "滑塊曲柄",
+      "position": null,
+      "params": {
+        "crank": {"value": 31, "unit": "mm"},
+        "friction": 1.5,
+        "load": {"value": 350, "unit": "g"},
+        "offset": {"value": -7, "unit": "mm"},
+        "rod": {"value": 9.7, "unit": "cm"},
+        "zero": "near"
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.mechanical.spring",
+      "type_version": 1,
+      "name": "彈簧",
+      "position": null,
+      "params": {
+        "rest": 0.02,
+        "stiffness": 120
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "position": null,
+      "params": {
+        "inputs": 7
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b3", "added"], "to": ["b2", "added"]},
+    {"from": ["b3", "friction"], "to": ["b2", "friction"]},
+    {"from": ["b1", "y"], "to": ["b2", "t1"]},
+    {"from": ["b3", "t1"], "to": ["b2", "t2"]},
+    {"from": ["b2", "angle"], "to": ["b3", "angle1"]},
+    {"from": ["b4", "f"], "to": ["b3", "f2"]},
+    {"from": ["b2", "w"], "to": ["b3", "w1"]},
+    {"from": ["b3", "x2"], "to": ["b4", "a"]},
+    {"from": ["b2", "w"], "to": ["b5", "u1"]},
+    {"from": ["b2", "angle"], "to": ["b5", "u2"]},
+    {"from": ["b3", "v2"], "to": ["b5", "u3"]},
+    {"from": ["b3", "x2"], "to": ["b5", "u4"]},
+    {"from": ["b3", "t1"], "to": ["b5", "u5"]},
+    {"from": ["b3", "added"], "to": ["b5", "u6"]},
+    {"from": ["b3", "friction"], "to": ["b5", "u7"]}
+  ]
+}

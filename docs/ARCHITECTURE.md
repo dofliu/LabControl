@@ -11,7 +11,7 @@
 | `gui` | 方塊圖編輯器、操作面板、分析工作台、裝置管理 | 主視窗（開啟模型檔、執行控制、波形圖、方塊圖的顯示、移動、加入、連接、修改與刪除、訊號目前值、操作面板、錯誤顯示、自訂程式碼的同意、工作區視窗、匯入精靈、主控台、模擬裝置的連線與緊急停止）已實作；其餘未實作 |
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
-| `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、機械（質量、慣量、連接元件、傳動、單擺與滑車）、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
+| `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
@@ -134,7 +134,7 @@
 
 ### 物理元件的介面（規格，M6 實作）
 
-M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與擋塊（M6-3b）已實作於 `blocks/mechanical.py`，傳動（M6-4a）在 `blocks/transmission.py`，單擺與滑車（M6-4b）在 `blocks/pendulum.py`，其餘元件尚未實作。元件是一般的模組，輸入與輸出有方向；以功率埠連接、自動列式的做法是 P2。
+M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與擋塊（M6-3b）已實作於 `blocks/mechanical.py`，傳動（M6-4a）在 `blocks/transmission.py`，單擺與滑車（M6-4b）在 `blocks/pendulum.py`，滑塊曲柄（M6-4c）在 `blocks/linkage.py`，其餘元件尚未實作。元件是一般的模組，輸入與輸出有方向；以功率埠連接、自動列式的做法是 P2。
 
 **兩種元件交替連接。** 仿照電路，把量分成「位」（差值推動流動的量）與「流」：
 
@@ -161,7 +161,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - 加速度是選用的輸出，開啟時力才有直接饋通，並以 `define_dependencies` 指明只影響加速度，速度與位置的回授仍不是代數迴路。
 - 質量的重力以「仰角」（正方向和水平面的夾角）與重力加速度表示，預設水平，不受重力影響。折算質量來自轉動的零件，不計入重量。
 
-**傳動（M6-4a，已實作）。** 齒輪、皮帶、齒條與螺桿是理想的比例，負載側的位置直接由馬達側決定，沒有自己的狀態。負載的慣量以「折算慣量」輸出（負載慣量 ÷ 減速比²），接到馬達或慣量的選用輸入 `added`（預設 0）。這個輸入只給**不隨時間改變**的慣量使用；改變時會少算一項，因此須在說明中註明。傳回的力矩沿用負載側的正負號。
+**傳動（M6-4a，已實作）。** 齒輪、皮帶、齒條與螺桿是理想的比例，負載側的位置直接由馬達側決定，沒有自己的狀態。負載的慣量以「折算慣量」輸出（負載慣量 ÷ 減速比²），接到馬達或慣量的選用輸入 `added`（預設 0）。慣量隨角度改變時，只接這個輸入會少算一項，須由傳回的力矩補上，做法見下方的滑塊曲柄。傳回的力矩沿用負載側的正負號。
 
 - **效率以摩擦的大小傳回，不直接改變傳回的力矩。** 直接乘或除以效率時，損失在速度為 0 時跳變：停住的重物會來回抖動，自鎖的螺桿也停不住。傳動只知道負載，不知道馬達的力矩，無法判斷是否停住，因此由慣量的選用輸入 `friction`（參數 `outside`）和自己的乾摩擦一起判斷。
 - 只用一個效率 η，反過來帶動時是 `2 − 1/η`，也就是兩個方向的損失相同，因此損失是單一的大小。
@@ -175,6 +175,13 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - 定步長時，滑車越過速度 0 的修正來自軌道的摩擦力，擺對轉軸的角動量不變，因此同時修正擺的角速度。
 - 擺角為正時擺往正方向偏，由垂下或直立起算只有重力的正負號不同，因此以參數選擇零點，不分成兩個模組。
 - 軌道的摩擦力是固定的數值：正向力隨擺動改變時，停住與否和加速度互相影響，需要求解聯立的條件。
+
+**滑塊曲柄（M6-4c，已實作）。** 和傳動相同，是接在慣量上的折算，沒有自己的狀態；`Reflecting`（`blocks/transmission.py`）是兩者共用的選用輸出。差別是比例 `k = dx/dθ` 隨角度改變：
+
+- 折算慣量 `m k²` 隨角度改變，因此運動方程式多一項 `m k (dk/dθ) ω²`。它只由慣量的狀態決定，併入傳回的力矩 `t1`，不需要加速度，也不會形成代數迴路。
+- 滑塊的乾摩擦以 `F |k|` 傳給慣量的 `friction`：曲柄停住與滑塊停住是同一件事，由慣量判斷。死點時 `k` 是 0，因此不會除以 `k`。
+- 連桿必須長於曲柄半徑加上偏置，否則有轉不到的角度，連桿在滑塊路徑上的長度也可能是 0，因此建立時拒絕。
+- 摩擦力是固定的數值：連桿的側向力和加速度互相影響，需要求解聯立的條件。
 
 **單位。**
 

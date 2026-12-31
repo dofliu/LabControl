@@ -308,6 +308,17 @@ CASES = [
         },
     ),
     (
+        "mechanical.slider_crank",
+        {
+            "crank": Quantity(31, "mm"),
+            "rod": Quantity(9.7, "cm"),
+            "offset": Quantity(-7, "mm"),
+            "zero": "near",
+            "load": Quantity(350, "g"),
+            "friction": 1 / 3,
+        },
+    ),
+    (
         "mechanical.pendulum",
         {
             "mass": Quantity(350, "g"),

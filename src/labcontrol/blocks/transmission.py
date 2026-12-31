@@ -90,7 +90,26 @@ def _spec(
     )
 
 
-class _Transmission(Block):
+class Reflecting(Block):
+    """把負載折算到輸入側的慣量。負載的慣性與摩擦各自是選用的輸出，和「滑塊曲柄」共用。"""
+
+    def has_friction(self) -> bool:
+        raise NotImplementedError
+
+    def define_outputs(self) -> tuple[PortSpec, ...]:
+        # 沒有用到的輸出不出現；出現而沒有接上時，檢查模型會提醒，才不會漏掉慣量或損失。
+        extra = []
+        if self.params["load"] > 0:
+            extra.append(_ADDED)
+        if self.has_friction():
+            extra.append(_FRICTION)
+        return (*self.spec.outputs, *extra)
+
+    def port_mark(self, port: str) -> str:
+        return _MARKS.get(port, port)
+
+
+class _Transmission(Reflecting):
     """每 1 rad 的輸入對應固定的輸出量 ``k``（``travel`` 加上方向）。
 
     輸入側帶動負載時須提供 ``k T / η``，因此損失是 ``|k T| (1/η − 1)``，方向和運動相反。負載反過來
@@ -107,14 +126,8 @@ class _Transmission(Block):
         self._added = np.float64(p["load"] * size**2)
         self._loss = size * (1 / p["efficiency"] - 1)
 
-    def define_outputs(self) -> tuple[PortSpec, ...]:
-        # 沒有用到的輸出不出現；出現而沒有接上時，檢查模型會提醒，才不會漏掉慣量或損失。
-        extra = []
-        if self.params["load"] > 0:
-            extra.append(_ADDED)
-        if self.params["efficiency"] < 1:
-            extra.append(_FRICTION)
-        return (*self.spec.outputs, *extra)
+    def has_friction(self) -> bool:
+        return self.params["efficiency"] < 1
 
     def define_dependencies(self) -> Mapping[str, Sequence[str]]:
         speed, place, back = (p.name for p in self.spec.outputs)
@@ -123,16 +136,13 @@ class _Transmission(Block):
         used = {speed: (turn,), place: (angle,), back: (load,), "added": (), "friction": (load,)}
         return {p.name: used[p.name] for p in self.define_outputs()}
 
-    def port_mark(self, port: str) -> str:
-        return _MARKS.get(port, port)
-
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         w, angle, load = u
         k = self._k
         found = [None if x is None else np.float64(k * x) for x in (w, angle, load)]
         if self.params["load"] > 0:
             found.append(self._added)
-        if self.params["efficiency"] < 1:
+        if self.has_friction():
             found.append(None if load is None else np.float64(self._loss * abs(load)))
         return tuple(found)
 
