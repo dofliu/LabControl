@@ -19,7 +19,7 @@ def read_symbols(block: Block, param: str, allowed: str, *, minimum: int = 1) ->
         raise ParameterError(
             f"參數「{spec.label}」的值「{text}」不合規定",
             fix=f"每個輸入填一個半形符號 {' 或 '.join(allowed)}，"
-            f"共 {minimum} 到 {MAX_INPUTS} 個，不可有空格，例如 {spec.default}",
+            f"共 {minimum} 到 {MAX_INPUTS} 個，不可有空格，例如 {spec.default or allowed[0]}",
             block=block.name,
         )
     return text

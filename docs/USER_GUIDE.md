@@ -535,6 +535,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [感測與致動](blocks/actuators.md)：位置伺服。
 - [機械](blocks/mechanical.md)：質量、慣量（可以包含黏滯摩擦、靜摩擦與動摩擦）、彈簧、扭轉彈簧、阻尼、旋轉阻尼、行程擋塊、角度擋塊。
 - [傳動](blocks/transmission.md)：齒輪、皮帶與鏈條、齒條與皮帶滑台、螺桿，可以包含負載的慣量與效率（包含自鎖）。在模組面板中同樣列在「機械」。
+- [單擺，以及滑車與單擺](blocks/pendulum.md)：固定轉軸的擺（或單軸的機械手臂），以及吊車、倒單擺使用的滑車與單擺。同樣列在「機械」。
 - [自訂](blocks/custom.md)：Python 函數。
 - [硬體 I/O](blocks/hardware.md)：類比、數位、PWM 與伺服；可以使用模擬值、模擬裝置或控制板，尚未實機驗證。
 

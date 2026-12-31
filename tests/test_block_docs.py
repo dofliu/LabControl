@@ -19,6 +19,7 @@ from labcontrol.blocks import (
     mechanical,
     nonlinear,
     output,
+    pendulum,
     signal_processing,
     sources,
     transmission,
@@ -40,6 +41,7 @@ DOCS = {
     "actuators.md": actuators.BLOCKS,
     "mechanical.md": mechanical.BLOCKS,
     "transmission.md": transmission.BLOCKS,
+    "pendulum.md": pendulum.BLOCKS,
     "custom.md": custom.BLOCKS,
     "hardware.md": hardware.BLOCKS,
 }

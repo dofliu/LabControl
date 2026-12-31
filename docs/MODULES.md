@@ -5,7 +5,7 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個、6 個訊號處理、3 個控制設計、1 個感測與致動、12 個機械與 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、6 個訊號處理、3 個控制設計、1 個感測與致動、14 個機械與 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 檢查模型時由參數推導訊號的單位，用於檢查，也顯示在波形圖、CSV、工作區與面板（M6-2a、M6-2b）；規則寫在各模組的說明，測試在 `test_signalunits.py` 與 `test_derived_units.py`。訊號源、初始值與上下限可以用 °C 輸入。轉移函數、狀態空間、狀態估計、二階區段濾波器與自訂 Python 函數不推導輸出。
 
@@ -68,6 +68,8 @@
 | 機械 | [皮帶與鏈條](blocks/transmission.md) | 完成 | `test_transmission.py` | 尚未和實體比對 | M6-4a |
 | 機械 | [齒條與皮帶滑台](blocks/transmission.md) | 完成 | `test_transmission.py` | 尚未和實體比對 | M6-4a |
 | 機械 | [螺桿](blocks/transmission.md) | 完成 | `test_transmission.py` | 尚未和實體比對 | M6-4a |
+| 機械 | [單擺](blocks/pendulum.md) | 完成 | `test_pendulum.py` | 尚未和實體比對 | M6-4b |
+| 機械 | [滑車與單擺](blocks/pendulum.md) | 完成 | `test_pendulum.py` | 尚未和實體比對 | M6-4b |
 | 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
 
 ## 硬體 I/O 模組
@@ -149,7 +151,7 @@
 
 | 類別 | 名稱 | 工作項目 |
 |---|---|---|
-| 機械 | 單擺、滑車與單擺、滑塊曲柄 | M6-4b 與 M6-4c |
+| 機械 | 滑塊曲柄 | M6-4c |
 | 電氣與馬達 | 電阻、電感、電容、串聯的電阻與電感、電源、H 橋 | M6-5a、M6-5b |
 | 電氣與馬達 | 直流馬達、步進馬達、永磁同步馬達 | M6-6a 到 M6-6c |
 | 流體與熱 | 水槽、管路、閥、泵、氣壓缸 | M6-7a 到 M6-7c |

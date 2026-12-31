@@ -11,7 +11,7 @@
 | `gui` | 方塊圖編輯器、操作面板、分析工作台、裝置管理 | 主視窗（開啟模型檔、執行控制、波形圖、方塊圖的顯示、移動、加入、連接、修改與刪除、訊號目前值、操作面板、錯誤顯示、自訂程式碼的同意、工作區視窗、匯入精靈、主控台、模擬裝置的連線與緊急停止）已實作；其餘未實作 |
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
-| `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、機械（質量、慣量、連接元件與傳動）、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
+| `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、機械（質量、慣量、連接元件、傳動、單擺與滑車）、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
@@ -134,7 +134,7 @@
 
 ### 物理元件的介面（規格，M6 實作）
 
-M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與擋塊（M6-3b）已實作於 `blocks/mechanical.py`，傳動（M6-4a）在 `blocks/transmission.py`，其餘元件尚未實作。元件是一般的模組，輸入與輸出有方向；以功率埠連接、自動列式的做法是 P2。
+M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與擋塊（M6-3b）已實作於 `blocks/mechanical.py`，傳動（M6-4a）在 `blocks/transmission.py`，單擺與滑車（M6-4b）在 `blocks/pendulum.py`，其餘元件尚未實作。元件是一般的模組，輸入與輸出有方向；以功率埠連接、自動列式的做法是 P2。
 
 **兩種元件交替連接。** 仿照電路，把量分成「位」（差值推動流動的量）與「流」：
 
@@ -168,6 +168,13 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - 加速負載側慣量的力矩不計入損失：要計入就必須知道加速度，會形成代數迴路。需要時把負載做成另一個慣量，經彈性軸相接。
 - 折算慣量與摩擦的輸出只在不為 0 時出現，出現而沒有接上時由檢查模型提醒，避免悄悄漏掉。
 - 有 `friction` 輸入時一律檢查零交越，因為它可能隨時由 0 增加。沒有力也沒有摩擦時不判斷為停住或滑動，由之後的力決定。
+
+**單擺，以及滑車與單擺（M6-4b，已實作）。** 它們和質量、慣量一樣是儲存元件，運動、停住與起滑的共同計算在 `blocks/motion.py` 的 `Moving`。
+
+- 滑車與擺在同一時刻互相影響，拆成兩個元件會形成代數迴路，因此做成一個元件。消去擺的角加速度後，滑車仍是牛頓第二運動定律，只是力與等效質量隨擺角改變；乾摩擦因此沿用 `Moving`，不另外判斷。等效質量不會小於滑車的質量，不會除以 0。
+- 定步長時，滑車越過速度 0 的修正來自軌道的摩擦力，擺對轉軸的角動量不變，因此同時修正擺的角速度。
+- 擺角為正時擺往正方向偏，由垂下或直立起算只有重力的正負號不同，因此以參數選擇零點，不分成兩個模組。
+- 軌道的摩擦力是固定的數值：正向力隨擺動改變時，停住與否和加速度互相影響，需要求解聯立的條件。
 
 **單位。**
 
