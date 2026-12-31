@@ -1,0 +1,193 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "2",
+    "stop_time": "600",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 14,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "室溫",
+      "position": null,
+      "params": {
+        "value": {"value": 25, "unit": "degC"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "比例",
+      "position": null,
+      "params": {
+        "amplitude": 0.7,
+        "bias": 0.5,
+        "frequency": 0.004
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "電壓",
+      "position": null,
+      "params": {
+        "value": {"value": 9, "unit": "V"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "風速",
+      "position": null,
+      "params": {
+        "amplitude": 15,
+        "bias": 25,
+        "frequency": 0.002
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.thermal.heater",
+      "type_version": 1,
+      "name": "加熱器",
+      "position": null,
+      "params": {
+        "rated_power": 60,
+        "rated_voltage": 24
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.thermal.heater",
+      "type_version": 1,
+      "name": "輔助加熱器",
+      "position": null,
+      "params": {
+        "mode": "voltage",
+        "rated_power": 30
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.thermal.capacity",
+      "type_version": 1,
+      "name": "加熱塊",
+      "position": null,
+      "params": {
+        "capacity": 120,
+        "initial_temperature": {"value": 25, "unit": "degC"},
+        "signs": "++-"
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.thermal.capacity",
+      "type_version": 1,
+      "name": "外殼",
+      "position": null,
+      "params": {
+        "initial_temperature": {"value": 20, "unit": "degC"},
+        "mass": {"value": 300, "unit": "g"},
+        "signs": "+--",
+        "sizing": "mass"
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.thermal.resistance",
+      "type_version": 1,
+      "name": "墊片",
+      "position": null,
+      "params": {
+        "area": {"value": 40, "unit": "cm**2"},
+        "conductivity": 0.8,
+        "sizing": "plate",
+        "thickness": {"value": 2, "unit": "mm"}
+      }
+    },
+    {
+      "id": "b10",
+      "type": "labcontrol.thermal.convection",
+      "type_version": 1,
+      "name": "風扇",
+      "position": null,
+      "params": {
+        "area": 0.02,
+        "emissivity": 0.9,
+        "external": true
+      }
+    },
+    {
+      "id": "b11",
+      "type": "labcontrol.thermal.resistance",
+      "type_version": 1,
+      "name": "支架",
+      "position": null,
+      "params": {
+        "resistance": {"value": 6, "unit": "K/W"}
+      }
+    },
+    {
+      "id": "b12",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "溫度",
+      "position": null,
+      "params": {
+        "inputs": 2
+      }
+    },
+    {
+      "id": "b13",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "熱流",
+      "position": null,
+      "params": {
+        "inputs": 4
+      }
+    },
+    {
+      "id": "b14",
+      "type": "labcontrol.output.terminator",
+      "type_version": 1,
+      "name": "終端",
+      "position": null,
+      "params": {}
+    }
+  ],
+  "connections": [
+    {"from": ["b2", "y"], "to": ["b5", "drive"]},
+    {"from": ["b3", "y"], "to": ["b6", "drive"]},
+    {"from": ["b5", "q"], "to": ["b7", "q1"]},
+    {"from": ["b6", "q"], "to": ["b7", "q2"]},
+    {"from": ["b9", "q"], "to": ["b7", "q3"]},
+    {"from": ["b9", "q"], "to": ["b8", "q1"]},
+    {"from": ["b10", "q"], "to": ["b8", "q2"]},
+    {"from": ["b11", "q"], "to": ["b8", "q3"]},
+    {"from": ["b7", "t"], "to": ["b9", "a"]},
+    {"from": ["b8", "t"], "to": ["b9", "b"]},
+    {"from": ["b8", "t"], "to": ["b10", "a"]},
+    {"from": ["b1", "y"], "to": ["b10", "b"]},
+    {"from": ["b4", "y"], "to": ["b10", "h"]},
+    {"from": ["b8", "t"], "to": ["b11", "a"]},
+    {"from": ["b1", "y"], "to": ["b11", "b"]},
+    {"from": ["b7", "t"], "to": ["b12", "u1"]},
+    {"from": ["b8", "t"], "to": ["b12", "u2"]},
+    {"from": ["b5", "q"], "to": ["b13", "u1"]},
+    {"from": ["b9", "q"], "to": ["b13", "u2"]},
+    {"from": ["b10", "q"], "to": ["b13", "u3"]},
+    {"from": ["b6", "i"], "to": ["b13", "u4"]},
+    {"from": ["b5", "limited"], "to": ["b14", "u"]}
+  ]
+}

@@ -22,6 +22,7 @@ from labcontrol.blocks import (
     pneumatic,
     signal_processing,
     sources,
+    thermal,
     transforms,
     transmission,
 )
@@ -49,6 +50,7 @@ BUILTIN_BLOCKS: tuple[type[Block], ...] = (
     *motors.BLOCKS,
     *fluid.BLOCKS,
     *pneumatic.BLOCKS,
+    *thermal.BLOCKS,
     *custom.BLOCKS,
     *hardware.BLOCKS,
 )

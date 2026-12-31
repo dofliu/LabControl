@@ -27,6 +27,7 @@ from labcontrol.blocks import (
     pneumatic,
     signal_processing,
     sources,
+    thermal,
     transforms,
     transmission,
 )
@@ -54,6 +55,7 @@ DOCS = {
     "motors.md": motors.BLOCKS,
     "fluid.md": fluid.BLOCKS,
     "pneumatic.md": pneumatic.BLOCKS,
+    "thermal.md": thermal.BLOCKS,
     "custom.md": custom.BLOCKS,
     "hardware.md": hardware.BLOCKS,
 }

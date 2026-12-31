@@ -577,6 +577,56 @@ CASES = [
         )
         for sizing in ("conductance", "area")
     ),
+    *(
+        (
+            "thermal.capacity",
+            {
+                "sizing": sizing,
+                "capacity": Quantity(0.7, "kJ/K"),
+                "mass": Quantity(330, "g"),
+                "specific_heat": Quantity(0.46, "J/(g*K)"),
+                "signs": "-+",
+                "initial_temperature": Quantity(35, "degC"),
+            },
+        )
+        for sizing in ("total", "mass")
+    ),
+    *(
+        (
+            "thermal.resistance",
+            {
+                "sizing": sizing,
+                "resistance": Quantity(2.3, "delta_degC/W"),
+                "thickness": Quantity(3, "mm"),
+                "area": Quantity(70, "cm**2"),
+                "conductivity": 0.17,
+            },
+        )
+        for sizing in ("total", "plate")
+    ),
+    *(
+        (
+            "thermal.convection",
+            {
+                "coefficient": 7.7,
+                "area": Quantity(70, "cm**2"),
+                "emissivity": 0.87,
+                "external": external,
+            },
+        )
+        for external in (False, True)
+    ),
+    *(
+        (
+            "thermal.heater",
+            {
+                "mode": mode,
+                "rated_power": Quantity(0.3, "kW"),
+                "rated_voltage": Quantity(110, "V"),
+            },
+        )
+        for mode in ("ratio", "voltage")
+    ),
     (
         "custom.python_function",
         {
@@ -634,6 +684,8 @@ def attach(model, kind, params, prefix=""):
             wave["amplitude"] = 1e-4
         elif kind.startswith("pneumatic.") and port.unit == "Pa":  # 絕對壓力
             wave |= {"amplitude": 2e5, "bias": 4e5}
+        elif kind.startswith("thermal.") and port.name in ("a", "b", "h"):  # 絕對溫度與對流係數
+            wave |= {"amplitude": 20, "bias": 300}
         source = model.add("labcontrol.sources.sine", f"{name} 來源", wave)
         if port.kind is SignalKind.BOOLEAN:
             compare = model.add("labcontrol.logic.compare", f"{name} 比較")
