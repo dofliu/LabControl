@@ -632,6 +632,254 @@ def test_pump_ports_follow_the_drive():
     }
 
 
+# --- 泵的軸力矩 ---
+
+
+def curves(p):
+    """額定轉速時揚程與軸功率的曲線，由資料手冊的點以多項式擬合，不使用被測的算式。"""
+    fit, most = np.polynomial.Polynomial.fit, p["max_flow"]
+    head = fit([0, most / 2, most], [p["max_head"], p["half_head"] * p["max_head"], 0], 2)
+    return head, fit([0, most], [p["shutoff_power"], p["full_power"]], 1)
+
+
+def random_pump(rng):
+    head, most = rng.uniform(1, 30), 10 ** rng.uniform(-5, -2)
+    density = rng.uniform(700, 1300)
+    size = density * G * head * most
+    return {
+        "max_head": head,
+        "max_flow": most,
+        "half_head": rng.uniform(0.55, 0.75),
+        "density": density,
+        "rated_speed": rng.uniform(100, 700),
+        "shutoff_power": size * rng.uniform(0.02, 0.7),
+        "full_power": size * rng.uniform(0.02, 1.5),
+        "torque": True,
+        "drive": "speed",
+        "transition": 0,
+    }
+
+
+def test_torque_at_the_datasheet_points():
+    """額定轉速：力矩乘以角速度等於填入的軸功率，中間以直線連接。"""
+    params = {"half_head": 0.6, "shutoff_power": 2.5, "full_power": 4.5, "rated_speed": 250}
+    pump = Pump("泵", {"torque": True, "drive": "speed", "transition": 0, **params})
+    shutoff = 3 * 1000 * G
+    for pressure, power in ((shutoff, 2.5), (0.6 * shutoff, 3.5), (0, 4.5)):
+        _, torque = pump.outputs(0.0, (0.0, pressure, 250.0), NONE, NONE)
+        assert torque * 250 == pytest.approx(power, rel=1e-12)
+
+
+@pytest.mark.parametrize("ratio", [0.2, 0.7, 1.3])
+def test_power_follows_the_cube_of_the_speed(ratio):
+    pump = Pump("泵", {"torque": True, "drive": "speed", "half_head": 0.6, "transition": 0})
+    for pressure in (0, 5e3, 1.5e4, 2.9e4):
+        rated = pump.outputs(0.0, (0.0, pressure, 300.0), NONE, NONE)[1] * 300
+        speed = 300 * ratio
+        torque = pump.outputs(0.0, (0.0, pressure * ratio**2, speed), NONE, NONE)[1]
+        assert torque * speed == pytest.approx(rated * ratio**3, rel=1e-12)
+
+
+def test_torque_does_not_depend_on_how_the_speed_is_given():
+    found = []
+    for drive, value in (("voltage", 9.0), ("speed", 225.0), ("ratio", 0.75)):
+        pump = Pump("泵", {"torque": True, "drive": drive})
+        found.append(pump.outputs(0.0, (0.0, 1e4, value), NONE, NONE))
+        assert found[-1][0] == flow(Pump("泵", {"drive": drive}), 0.0, 1e4, value)
+    assert found[0] == pytest.approx(found[1], rel=1e-13)
+    assert found[2] == pytest.approx(found[1], rel=1e-13)
+
+
+def test_water_never_gets_more_power_than_the_shaft_gives():
+    """隨機的參數：以細格點檢查曲線，決定應該接受或拒絕；接受時任何工作點的效率都不超過 1。"""
+    rng = np.random.default_rng(7)
+    counts = {True: 0, False: 0}
+    for _ in range(300):
+        params = random_pump(rng)
+        head, power = curves(params)
+        weight, most = params["density"] * G, params["max_flow"]
+        q = np.linspace(0, most, 20001)
+        margin = np.min(power(q) - weight * head(q) * q) / (weight * params["max_head"] * most)
+        if abs(margin) < 1e-6:
+            continue
+        counts[bool(margin > 0)] += 1
+        if margin < 0:
+            with pytest.raises(LabControlError, match="軸功率太小") as caught:
+                Pump("泵", params)
+            assert "軸功率" in caught.value.fix
+            Pump("泵", {**params, "torque": False})  # 沒有輸出力矩時不使用軸功率
+            continue
+        params["line_loss"] = rng.uniform(0, 1) * params["max_head"]
+        pump = Pump("泵", params)
+        for _ in range(20):
+            ratio = rng.uniform(0.05, 1.5)
+            speed = ratio * params["rated_speed"]
+            pressure = rng.uniform(-0.5, 1.5) * weight * params["max_head"] * ratio**2
+            found, torque = pump.outputs(0.0, (0.0, pressure, speed), NONE, NONE)
+            assert torque > 0
+            if found > 0:
+                gained = weight * ratio**2 * head(found / ratio) * found
+                assert torque * speed >= gained * (1 - 1e-9)
+    assert min(counts.values()) > 50
+
+
+def test_torque_outside_the_curve():
+    """逆流、超過最大流量、停止與反轉：力矩停在曲線的端點，不外插。"""
+    params = {"torque": True, "drive": "ratio", "rated_speed": 200, "transition": 0}
+    pump = Pump("泵", params)
+    shutoff = 3 * 1000 * G
+
+    def torque(pressure, ratio, block=pump):
+        return block.outputs(0.0, (0.0, pressure, ratio), NONE, NONE)
+
+    back, held = torque(2 * shutoff, 0.5)
+    assert back < 0 and held == pytest.approx(0.25 * 2 / 200, rel=1e-13)
+    pushed, held = torque(-shutoff, 0.5)
+    assert pushed > 0.5e-4 and held == pytest.approx(0.25 * 4 / 200, rel=1e-13)
+    one_way = Pump("泵", {**params, "check_valve": True})
+    assert torque(2 * shutoff, 0.5, one_way) == pytest.approx((0, 0.25 * 2 / 200), rel=1e-13)
+    assert torque(shutoff, 0.0)[1] == 0
+    reverse = torque(shutoff, -0.5)
+    assert reverse[0] == torque(shutoff, 0.0)[0]
+    assert reverse[1] == pytest.approx(-0.25 * 2 / 200, rel=1e-13)  # 阻擋反轉
+
+
+def test_places_where_the_torque_changes():
+    """沒有逆止閥時，力矩在流量是 0 的位置有轉折。"""
+    pump = Pump("泵", {"torque": True, **RATIO})
+    found = pump.zero_crossings(0.0, (0.0, 1500 * G, 0.5), NONE, NONE)
+    assert found.tolist() == pytest.approx([0.5, -0.25], rel=1e-14)
+
+
+MOTOR = {"resistance": 1.5, "inductance": 2e-3, "constant": 0.036, "inertia": 2e-5}
+
+
+def driven(params, volts=12.0, motor=MOTOR):
+    """馬達直接帶動泵：轉速接到泵，軸的力矩接回馬達。``volts`` 也可以是步階的參數。"""
+    net = Net()
+    if isinstance(volts, dict):
+        volts = (net.add("sources.step", "電壓", volts), "y")
+    pump = net.add(PUMP, "泵", {"torque": True, "drive": "speed", **params})
+    shaft = net.add("motors.dc_motor", "馬達", motor, v=volts, t1=(pump, "t"))
+    net.join(pump, drive=(shaft, "w"))
+    return net, pump, shaft
+
+
+def test_motor_against_a_closed_outlet_by_hand():
+    """出口關閉：K (V - K ω) / R = P₀ ω² / ω₀³，轉速是二次方程式的正根。"""
+    net, pump, shaft = driven({"check_valve": True, "shutoff_power": 2.2})
+    net.join(pump, a=0, b=1e5)
+    _, w, i, q, t = net.run(
+        (shaft, "w"), (shaft, "i"), (pump, "q"), (pump, "t"), stop=1.5, step="0.0005"
+    )
+    a, b, c = 2.2 / 300**3, 0.036**2 / 1.5, 0.036 * 12 / 1.5
+    speed = (-b + math.sqrt(b * b + 4 * a * c)) / (2 * a)
+    assert 280 < speed < 330
+    assert w[-1] == pytest.approx(speed, rel=1e-9)
+    assert t[-1] == pytest.approx(a * speed**2, rel=1e-9)
+    assert i[-1] == pytest.approx(a * speed**2 / 0.036, rel=1e-9)
+    assert not q.any()
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_motor_and_pump_settle_where_the_curves_cross(solver):
+    """送到高 1 m：馬達的力矩－轉速直線與泵需要的力矩的交點，以數值解求得。"""
+    params = {
+        "half_head": 0.65,
+        "line_loss": 0.6,
+        "rise": 1.0,
+        "transition": 0,
+        "max_head": 3.0,
+        "max_flow": 1e-4,
+        "shutoff_power": 2.0,
+        "full_power": 4.0,
+    }
+    head, power = curves(params)
+
+    def working(speed):
+        s = speed / 300
+        q = brentq(lambda q: s * s * head(q / s) - 1 - 0.6 * (q / 1e-4) ** 2, 0, 3e-4, xtol=1e-18)
+        return q, s**3 * power(q / s) / speed
+
+    exact = brentq(lambda w: 0.036 * (12 - 0.036 * w) / 1.5 - working(w)[1], 200, 333, rtol=1e-13)
+    net, pump, shaft = driven(params)
+    net.join(pump, a=0)
+    options = tight(solver)
+    _, w, q, t = net.run(
+        (shaft, "w"), (pump, "q"), (pump, "t"), stop=1.5, step="0.0005", solver=solver, **options
+    )
+    assert w[-1] == pytest.approx(exact, rel=1e-7)
+    assert (q[-1], t[-1]) == pytest.approx(working(exact), rel=1e-6)
+
+
+def test_motor_pump_and_tank_match_an_independent_integration():
+    """馬達帶動泵注滿水槽，中途斷電後水流回：和 SciPy 比對，電能等於各項能量的總和。"""
+    params = {"half_head": 0.75, "transition": 1, "shutoff_power": 1.5, "full_power": 3.5}
+    step = {"initial_value": 12, "final_value": 0, "step_time": 6}
+    net, pump, shaft = driven(params, step)
+    tank = net.add(TANK, "槽", {"area": 4e-4, "signs": "+", "height": 5}, q1=(pump, "q"))
+    net.join(pump, a=0, b=(tank, "p"))
+    refs = [(shaft, "w"), (shaft, "i"), (tank, "h"), (pump, "q"), (pump, "t")]
+    options = {"rtol": 1e-10, "atol": 1e-12}
+    t, w, i, h, q, load = net.run(*refs, stop=12, step="0.002", solver="dop853", **options)
+
+    def slope(volts):
+        def rate(_, y):
+            speed, current, level = y
+            s = max(speed, 0) / 300
+            lift = s * s - level / 3
+            x = lift / (lift**2 + (1 / (3000 * G)) ** 2) ** 0.25  # 拋物線的泵
+            torque = s * s * (1.5 + 2 * min(max(x / s, 0), 1)) / 300 if s > 0 else 0
+            return [
+                (0.036 * current - torque) / 2e-5,
+                (volts - 1.5 * current - 0.036 * speed) / 2e-3,
+                x * 1e-4 / 4e-4,
+            ]
+
+        return rate
+
+    y = [0.0, 0.0, 0.0]
+    for volts, when in ((12, 6), (0, 12)):
+        y = solve_ivp(slope(volts), (0, 6), y, "LSODA", rtol=1e-10, atol=1e-13).y[:, -1]
+        at = np.flatnonzero(np.isclose(t, when))[0]
+        assert (w[at], i[at], h[at]) == pytest.approx(tuple(y), abs=1e-5)
+    assert q[t < 6].min() >= 0 > q[t > 7].max()
+    on = (t >= 0.5) & (t < 6)  # 起動的電流變化很快，紀錄的間隔不足以積分
+
+    def total(power):
+        return np.trapezoid(power[on], t[on])
+
+    stored = 0.5 * 2e-5 * w[on] ** 2 + 0.5 * 2e-3 * i[on] ** 2
+    work = total(load * w)
+    assert total(12 * i) == pytest.approx(
+        total(1.5 * i**2) + work + stored[-1] - stored[0], rel=1e-6
+    )
+    assert work > 0.5 * 1000 * G * 4e-4 * (h[on][-1] ** 2 - h[on][0] ** 2) > 0  # 水的位能
+
+
+def test_torque_port_is_optional():
+    assert [p.name for p in Pump("泵").output_ports] == ["q"]
+    pump = Pump("泵", {"torque": True})
+    assert [(p.name, p.unit) for p in pump.output_ports] == [("q", "m**3/s"), ("t", "N*m")]
+    assert [pump.port_mark(x) for x in ("a", "b", "drive", "q", "t")] == [
+        "a",
+        "b",
+        "電壓",
+        "q",
+        "T",
+    ]
+    assert Pump("泵").port_mark("q") == ""
+
+
+def test_power_can_be_changed_while_running():
+    pump = Pump("泵", {"torque": True, "drive": "ratio", "transition": 0})
+    pump.tune({"full_power": 6.0})
+    assert pump.outputs(0.0, (0.0, 0.0, 1.0), NONE, NONE)[1] == pytest.approx(6 / 300)
+    with pytest.raises(LabControlError, match="軸功率太小"):
+        pump.tune({"full_power": 0.01, "shutoff_power": 0.01})
+    assert pump.outputs(0.0, (0.0, 0.0, 1.0), NONE, NONE)[1] == pytest.approx(6 / 300)
+
+
 # --- 線性化與既有的範例 ---
 
 
@@ -757,6 +1005,9 @@ def test_same_result_as_the_two_tank_example():
         (Pump, {"half_head": 0.5}, "一半流量時的揚程比例"),
         (Pump, {"half_head": 0.8}, "一半流量時的揚程比例"),
         (Pump, {"line_loss": -0.1}, "管路的損失"),
+        (Pump, {"shutoff_power": 0}, "流量是 0 時的軸功率"),
+        (Pump, {"full_power": -1}, "最大流量時的軸功率"),
+        (Pump, {"torque": True, "max_head": 30}, "軸功率太小"),
     ],
 )
 def test_wrong_parameters(kind, params, words):

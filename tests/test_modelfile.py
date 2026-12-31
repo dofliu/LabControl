@@ -534,6 +534,9 @@ CASES = [
             "density": 870.0,
             "gravity": 9.79,
             "transition": Quantity(0.3, "mbar"),
+            "torque": True,
+            "shutoff_power": Quantity(0.011, "kW"),
+            "full_power": 21.0,
         },
     ),
     (

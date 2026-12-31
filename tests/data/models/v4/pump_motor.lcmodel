@@ -1,0 +1,101 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0005",
+    "stop_time": "0.2",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 6,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "電壓",
+      "position": null,
+      "params": {
+        "value": {"value": 12, "unit": "V"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "吸入端",
+      "position": null,
+      "params": {
+        "value": {"value": 0, "unit": "Pa"}
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.motors.dc_motor",
+      "type_version": 1,
+      "name": "馬達",
+      "position": null,
+      "params": {
+        "constant": 0.036,
+        "inductance": 0.002,
+        "inertia": 2e-05,
+        "resistance": 1.5
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.fluid.pump",
+      "type_version": 1,
+      "name": "泵",
+      "position": null,
+      "params": {
+        "check_valve": true,
+        "drive": "speed",
+        "full_power": 4,
+        "max_flow": {"value": 6, "unit": "L/min"},
+        "max_head": 3,
+        "rated_speed": 300,
+        "rise": 1,
+        "shutoff_power": 2,
+        "torque": true
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.fluid.tank",
+      "type_version": 1,
+      "name": "水槽",
+      "position": null,
+      "params": {
+        "area": {"value": 50, "unit": "cm**2"},
+        "height": 2,
+        "signs": "+"
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "position": null,
+      "params": {
+        "inputs": 5
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b4", "t"], "to": ["b3", "t1"]},
+    {"from": ["b1", "y"], "to": ["b3", "v"]},
+    {"from": ["b2", "y"], "to": ["b4", "a"]},
+    {"from": ["b5", "p"], "to": ["b4", "b"]},
+    {"from": ["b3", "w"], "to": ["b4", "drive"]},
+    {"from": ["b4", "q"], "to": ["b5", "q1"]},
+    {"from": ["b3", "w"], "to": ["b6", "u1"]},
+    {"from": ["b3", "i"], "to": ["b6", "u2"]},
+    {"from": ["b4", "t"], "to": ["b6", "u3"]},
+    {"from": ["b4", "q"], "to": ["b6", "u4"]},
+    {"from": ["b5", "h"], "to": ["b6", "u5"]}
+  ]
+}

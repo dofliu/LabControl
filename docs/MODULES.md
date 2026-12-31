@@ -88,7 +88,7 @@
 | 流體與熱 | [水槽](blocks/fluid.md) | 完成 | `test_fluid.py` | 尚未和實體比對 | M6-7a |
 | 流體與熱 | [管路](blocks/fluid.md) | 完成 | `test_fluid.py` | 尚未和實體比對 | M6-7a |
 | 流體與熱 | [閥與孔口](blocks/fluid.md) | 完成 | `test_fluid.py` | 尚未和實體比對 | M6-7a |
-| 流體與熱 | [泵](blocks/fluid.md) | 完成 | `test_fluid.py` | 尚未和實體比對 | M6-7b |
+| 流體與熱 | [泵](blocks/fluid.md) | 完成 | `test_fluid.py` | 尚未和實體比對 | M6-7b、M6-7d |
 | 流體與熱 | [氣壓缸](blocks/pneumatic.md) | 完成 | `test_pneumatic.py` | 尚未和實體比對 | M6-7c |
 | 流體與熱 | [氣壓閥](blocks/pneumatic.md) | 完成 | `test_pneumatic.py` | 尚未和實體比對 | M6-7c |
 | 流體與熱 | [方向閥](blocks/pneumatic.md) | 完成 | `test_pneumatic.py` | 尚未和實體比對 | M6-7c |
@@ -173,7 +173,6 @@
 
 | 類別 | 名稱 | 工作項目 |
 |---|---|---|
-| 流體與熱 | 泵的軸力矩 | M6-7d |
 | 流體與熱 | 熱容、熱阻、對流、加熱器 | M6-8 |
 | 訊號源、感測與致動 | 雜訊、感測器的共同特性、編碼器、IMU、溫度、壓力、流量、荷重 | M6-9a 到 M6-9c |
 

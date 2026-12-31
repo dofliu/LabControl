@@ -352,6 +352,9 @@ class Pump(_Link):
     令 ``s`` 是轉速比，``x`` 是流量與額定轉速時最大流量的比，則揚程與最大揚程的比是
     ``s² - α s x - (1 - α) x²``；管路的損失和 ``x²`` 成正比，直接併入，因此流量是二次方程式的解，
     不必疊代。``α`` 是 0 時為拋物線，愈接近 1 愈像直線。流量反向時使用相同的阻力。
+
+    額定轉速的軸功率是 ``P₀ + (P₁ - P₀) x``，依相似定律和轉速的三次方成正比，因此軸的力矩是
+    ``s² [P₀ + (P₁ - P₀) x / s] / ω₀``。``x / s`` 限制在 0 到 1，不外插到沒有資料的範圍。
     """
 
     spec = BlockSpec(
@@ -371,7 +374,13 @@ class Pump(_Link):
                 description="決定第三個輸入的內容；以電壓驅動時，假設轉速和電壓成正比",
             ),
             _amount("rated_voltage", "額定電壓", 12.0, "V", "性能曲線的電壓；以電壓驅動時使用"),
-            _amount("rated_speed", "額定轉速", 300.0, "rad/s", "性能曲線的轉速；以轉速驅動時使用"),
+            _amount(
+                "rated_speed",
+                "額定轉速",
+                300.0,
+                "rad/s",
+                "性能曲線的轉速；以轉速驅動，或輸出軸的力矩時使用",
+            ),
             _amount("max_head", "最大揚程", 3.0, "m", "額定轉速、流量是 0 時的揚程"),
             _amount("max_flow", "最大流量", 1e-4, "m**3/s", "額定轉速、兩端沒有壓力差時的流量"),
             ParamSpec(
@@ -418,6 +427,27 @@ class Pump(_Link):
                 "流量接近 0 時改為和壓差成正比的範圍；0 是理想的曲線",
                 zero=True,
             ),
+            ParamSpec(
+                "torque",
+                "輸出軸的力矩",
+                False,
+                ParamKind.BOOLEAN,
+                description="開啟後多一個輸出，是轉動泵所需的力矩，接到馬達的負載力矩",
+            ),
+            _amount(
+                "shutoff_power",
+                "流量是 0 時的軸功率",
+                2.0,
+                "W",
+                "額定轉速、出口關閉時的軸功率，不是馬達的輸入功率；輸出軸的力矩時使用",
+            ),
+            _amount(
+                "full_power",
+                "最大流量時的軸功率",
+                4.0,
+                "W",
+                "額定轉速、最大流量時的軸功率，兩者之間以直線連接；輸出軸的力矩時使用",
+            ),
         ),
     )
 
@@ -433,6 +463,36 @@ class Pump(_Link):
         self._transition = p["transition"] / self._shutoff
         self._most = p["max_flow"]
         self._one_way = p["check_valve"]
+        self._torque = p["torque"]
+        if self._torque:
+            self._idle = p["shutoff_power"] / p["rated_speed"]
+            self._more = p["full_power"] / p["rated_speed"] - self._idle
+            self._check_power()
+
+    def _check_power(self) -> None:
+        """水得到的功率不可超過軸功率。兩者的差是流量的凹函數，只要檢查最大值。"""
+        p = self.params
+        water, bend = self._shutoff * self._most, self._linear
+        idle, more = p["shutoff_power"], p["full_power"] - p["shutoff_power"]
+        # 斜率 water (1 - 2 bend x - 3 (1 - bend) x²) - more 是 0 的位置
+        rest = max(1 - more / water, 0.0)
+        x = (
+            min(rest / (bend + math.sqrt(bend * bend + 3 * (1 - bend) * rest)), 1.0)
+            if rest
+            else 0.0
+        )
+        gained, shaft = water * x * (1 - bend * x - (1 - bend) * x * x), idle + more * x
+        if gained > shaft:
+            raise ParameterError(
+                f"軸功率太小：流量是最大流量的 {x:.0%} 時，水得到 {gained:.4g} W，"
+                f"超過軸功率 {shaft:.4g} W",
+                fix="增加「流量是 0 時的軸功率」或「最大流量時的軸功率」，"
+                "並確認最大揚程、最大流量與密度的單位",
+                block=self.name,
+            )
+
+    def define_outputs(self) -> tuple[PortSpec, ...]:
+        return (_FLOW, PortSpec("t", "軸的力矩", unit="N*m")) if self._torque else (_FLOW,)
 
     def define_inputs(self) -> tuple[PortSpec, ...]:
         label, unit = {
@@ -445,6 +505,8 @@ class Pump(_Link):
     def port_mark(self, port: str) -> str:
         if port == "drive":
             return {"voltage": "電壓", "speed": "轉速", "ratio": "比例"}[self.params["drive"]]
+        if self._torque and port in ("q", "t"):
+            return {"q": "q", "t": "T"}[port]
         return super().port_mark(port)
 
     def _excess(self, u: Signals) -> tuple[float, float]:
@@ -452,18 +514,32 @@ class Pump(_Link):
         speed = max(u[2], 0.0) / self._rated
         return speed, speed * speed - (u[1] - u[0] + self._static) / self._shutoff
 
-    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+    def _flow(self, u: Signals) -> float:
+        """流量和額定轉速時最大流量的比。"""
         speed, excess = self._excess(u)
         if self._one_way and excess < 0:
-            return (np.float64(0.0),)
+            return 0.0
         first = self._linear * speed
         size = math.hypot(excess, self._transition)
         below = first + math.sqrt(first * first + 4 * self._square * size)
-        return (np.float64(self._most * 2 * excess / below if below > 0 else 0.0),)
+        return 2 * excess / below if below > 0 else 0.0
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        flow = self._flow(u)
+        found = np.float64(self._most * flow)
+        if not self._torque:
+            return (found,)
+        # 反轉時沒有流量，力矩仍阻擋轉動。
+        speed = u[2] / self._rated
+        part = min(max(flow, 0.0), speed) if speed > 0 else 0.0
+        return found, np.float64(self._idle * speed * abs(speed) + self._more * speed * part)
 
     def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
         # 反轉的命令視為停止；有逆止閥時，流量在 0 停住。
-        return np.array([u[2], self._excess(u)[1]] if self._one_way else [u[2]])
+        found = [u[2]]
+        if self._one_way or self._torque:
+            found.append(self._excess(u)[1])
+        return np.array(found)
 
 
 BLOCKS: tuple[type[Block], ...] = (Tank, Pipe, Valve, Pump)

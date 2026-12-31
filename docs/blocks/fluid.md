@@ -119,7 +119,7 @@
 |---|---|---|---|
 | `drive` | 驅動的方式 | `voltage` | `voltage` 電壓、`speed` 轉速、`ratio` 和額定轉速的比例，決定輸入 `drive` 的內容 |
 | `rated_voltage` | 額定電壓 | 12 V | 性能曲線的電壓，必須大於 0；以電壓驅動時使用 |
-| `rated_speed` | 額定轉速 | 300 rad/s | 性能曲線的轉速，必須大於 0；可以輸入 `2900 rpm`。以轉速驅動時使用 |
+| `rated_speed` | 額定轉速 | 300 rad/s | 性能曲線的轉速，必須大於 0；可以輸入 `2900 rpm`。以轉速驅動，或輸出軸的力矩時使用 |
 | `max_head` | 最大揚程 | 3 m | 額定轉速、流量是 0 時的揚程，必須大於 0 |
 | `max_flow` | 最大流量 | 0.0001 m³/s | 額定轉速、兩端沒有壓力差時的流量，必須大於 0；可以輸入 `4 L/min` |
 | `half_head` | 一半流量時的揚程比例 | 0.75 | 0.55 到 0.75，見下方 |
@@ -129,12 +129,16 @@
 | `density` | 液體密度 | 1000 kg/m³ | |
 | `gravity` | 重力加速度 | 9.80665 m/s² | |
 | `transition` | 轉換壓差 | 10 Pa | 0 以上，用途和[閥](#閥與孔口-valve)相同；0 是理想的曲線 |
+| `torque` | 輸出軸的力矩 | 否 | 開啟後多一個輸出 `t`，用於[由馬達帶動](#由馬達帶動) |
+| `shutoff_power` | 流量是 0 時的軸功率 | 2 W | `P₀`，額定轉速、出口關閉時，必須大於 0；輸出軸的力矩時使用 |
+| `full_power` | 最大流量時的軸功率 | 4 W | `P₁`，額定轉速、最大流量時，必須大於 0；輸出軸的力矩時使用 |
 
 | 埠 | 內容 |
 |---|---|
 | 輸入 `a`、`b` | 吸入端與出口的壓力（Pa，表壓）；`b` 可以不接，視為通往大氣 |
 | 輸入 `drive` | 電壓（V）、轉速（rad/s）或比例，必須連接；小於 0 時視為停止。方塊圖上標示內容 |
 | 輸出 `q` | 由 `a` 到 `b` 的流量（m³/s） |
+| 輸出 `t` | 轉動泵所需的力矩（N·m），標示 `T`，選用；接到馬達的負載力矩 |
 
 - **曲線的形狀**：由資料手冊的曲線，讀取流量是最大流量一半時的揚程，再除以最大揚程。0.75 是拋物線，0.55 接近直線。手冊只有最大揚程與最大流量時無法得知，保留預設值並試算 0.55，看結果相差多少。比例大於 0.75 的曲線（較平坦，或中間凸起）不能使用。
 - 手冊以壓力表示時，`最大揚程 = 壓力 / ρg`，水每 10 kPa 約 1.02 m。
@@ -144,8 +148,21 @@
 - **轉速與電壓成正比**是近似：沒有包含起動電壓，以及負載使轉速下降。手冊的曲線若是在固定電壓下量得，額定電壓時已經包含後者。升速需要時間時，在輸入前面加上[轉移函數](continuous.md)。
 - 可以超過額定的電壓或轉速，數值依相似定律外插；是否允許須查手冊。
 - **不檢查吸入端**：吸入的水槽空了以後仍會算出流量，水槽以「不足的流量」指出。沒有包含氣蝕與吸入高度的限制。
-- 沒有輸出軸的力矩、電流與效率，因此不能當作馬達的負載。
+- 以電壓驅動時，馬達與泵視為一體，沒有計算電流。需要電流，或轉速隨負載改變時，改為[由馬達帶動](#由馬達帶動)。
 - 隔膜泵、齒輪泵與蠕動泵的流量幾乎不受壓力影響，不適用這條曲線：以[增益](math.md)把轉速換成流量，直接接到兩個水槽。
+
+### 由馬達帶動
+
+把「驅動的方式」改為轉速並開啟「輸出軸的力矩」。馬達的角速度 `w` 接到泵的 `drive`，泵的 `t` 接回馬達的負載力矩（正負號「－」），例子見[馬達帶動泵](#馬達帶動泵)。
+
+`軸的力矩 = s² [P₀ + (P₁ − P₀) x / s] / 額定轉速`，也就是額定轉速時軸功率和流量成直線，轉速改變時和轉速的三次方成正比（相似定律）。
+
+- **軸功率**是馬達交給泵的機械功率，不是馬達的輸入功率。手冊只有效率時，`軸功率 = ρ g × 流量 × 揚程 / 效率`；只有輸入電功率時，乘上馬達的效率。
+- 實際的曲線不是直線時，選擇在常用的流量範圍內最接近的直線，再讀取它在兩端的數值。
+- **軸功率太小**會被拒絕：任何流量下，水得到的功率都不可超過軸功率，也就是效率不可超過 100%。最大揚程、最大流量改變時，軸功率也要一起修改。
+- **轉子的慣量**：葉輪與其中的水加到馬達的「轉子慣量」。軸封與軸承的摩擦若不包含在軸功率中，加到馬達的摩擦。
+- **超出曲線的範圍**：逆流時使用流量是 0 的力矩，流量超過最大流量時使用最大流量的力矩，反轉時以流量是 0 的力矩阻擋轉動，這三種都只是估計。沒有包含逆流的水推動葉輪，因此停止的泵不會被水帶動。
+- 以電壓或比例驅動時也可以輸出力矩，仍須填入額定轉速。
 
 ## 不能直接連接時
 
@@ -305,3 +322,76 @@ for second in (0, 100, 299, 301, 400, 600):
 - 用手核對一開始的流量：需要的揚程是 1 − 0.4 = 0.6 m，`3 − 1.2 x − 1.8 x² = 0.6 + 0.5 x²`，`x` = 0.793，也就是 3.17 L/min。
 - 上方的水位升高、下方降低，需要的揚程增加，流量因此減少。
 - 斷電後水流回下方，流量是負值。把「逆止閥」開啟，水就留在上方。
+
+### 馬達帶動泵
+
+直流馬達以 12 V 帶動泵，把水送到高 1 m 的水槽。泵的額定轉速是 300 rad/s，由馬達與泵決定實際的轉速。
+
+```python
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.core.units import Quantity
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.simulation import Simulation
+
+model = Model(load_library())
+volts = model.add("labcontrol.sources.constant", "電壓", {"value": Quantity(12, "V")})
+inlet = model.add("labcontrol.sources.constant", "吸入端", {"value": Quantity(0, "Pa")})
+motor = model.add(
+    "labcontrol.motors.dc_motor",
+    "馬達",
+    {"resistance": 1.5, "inductance": 2e-3, "constant": 0.036, "inertia": 2e-5},
+)
+pump = model.add(
+    "labcontrol.fluid.pump",
+    "泵",
+    {
+        "drive": "speed",
+        "rated_speed": 300,
+        "max_head": 3,
+        "max_flow": Quantity(6, "L/min"),
+        "rise": 1,
+        "check_valve": True,
+        "torque": True,
+        "shutoff_power": 2,
+        "full_power": 4,
+    },
+)
+tank = model.add(
+    "labcontrol.fluid.tank", "水槽", {"area": Quantity(50, "cm**2"), "height": 2, "signs": "+"}
+)
+scope = model.add("labcontrol.output.scope", "紀錄", {"inputs": 5})
+model.connect((volts, "y"), (motor, "v"))
+model.connect((motor, "w"), (pump, "drive"))
+model.connect((pump, "t"), (motor, "t1"))
+model.connect((inlet, "y"), (pump, "a"))
+model.connect((tank, "p"), (pump, "b"))
+model.connect((pump, "q"), (tank, "q1"))
+wanted = ((motor, "w"), (motor, "i"), (pump, "t"), (pump, "q"), (tank, "h"))
+for i, port in enumerate(wanted, 1):
+    model.connect(port, (scope, f"u{i}"))
+
+with Simulation(compile_model(model), step="0.1", solver="radau") as simulation:
+    simulation.run("300")
+record = simulation.result["紀錄"]
+print("時刻　轉速 rad/s　電流 A　力矩 mN·m　流量 L/min　水位 m")
+for second in (1, 60, 120, 300):
+    k = int(abs(record.time - second).argmin())
+    w, i, t, q, h = (s.values[k] for s in record.series)
+    print(f"{second:3} s　{w:.1f}　{i:.3f}　{1000 * t:.2f}　{q * 60000:.2f}　{h:.3f}")
+```
+
+輸出：
+
+```text
+時刻　轉速 rad/s　電流 A　力矩 mN·m　流量 L/min　水位 m
+  1 s　317.5　0.381　13.70　5.30　0.017
+ 60 s　318.9　0.346　12.45　4.16　0.948
+120 s　320.4　0.311　11.18　3.01　1.665
+300 s　321.3　0.289　10.39　2.30　2.000
+```
+
+- 用手核對一開始的轉速（水位接近 0，需要的揚程是 1 m）：轉速比 `s` = 317.5 / 300 = 1.058，流量比 `x = √(s² − 1/3)` = 0.887，也就是 5.32 L/min。泵需要的力矩是 `s² (2 + 2 × 0.887 / 1.058) / 300` = 13.7 mN·m，馬達的力矩 `0.036 × (12 − 0.036 × 317.5) / 1.5` 也是 13.7 mN·m。
+- 水位升高時流量減少，泵需要的力矩變小，電流減少，轉速略為增加。離心泵的出口關小時電流下降，就是這個原因。
+- 300 s 時水槽已經滿了（2 m），多出的水由溢流口流走。
+- 馬達的電氣時間常數只有 1.3 ms，注水卻要幾分鐘，因此使用 `radau`；改用 `rk4` 時步長須小於約 1 ms。
