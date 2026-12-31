@@ -1,0 +1,139 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.5",
+    "stop_time": "400",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 9,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.square",
+      "type_version": 1,
+      "name": "注水",
+      "position": null,
+      "params": {
+        "amplitude": {"value": 12, "unit": "L/min"},
+        "bias": {"value": 6, "unit": "L/min"},
+        "period": 120
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.fluid.tank",
+      "type_version": 1,
+      "name": "上方水槽",
+      "position": null,
+      "params": {
+        "area": {"value": 200, "unit": "cm**2"},
+        "height": 0.4,
+        "initial_level": 0.1
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.fluid.pipe",
+      "type_version": 1,
+      "name": "管路",
+      "position": null,
+      "params": {
+        "diameter": {"value": 10, "unit": "mm"},
+        "length": 2,
+        "reynolds": true,
+        "rise": -1
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.fluid.tank",
+      "type_version": 1,
+      "name": "下方水槽",
+      "position": null,
+      "params": {
+        "area": {"value": 150, "unit": "cm**2"},
+        "height": 0.6,
+        "signs": "++--"
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "開度",
+      "position": null,
+      "params": {
+        "amplitude": 0.6,
+        "bias": 0.5,
+        "frequency": 0.004
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.fluid.valve",
+      "type_version": 1,
+      "name": "出口閥",
+      "position": null,
+      "params": {
+        "kv": 0.9,
+        "sizing": "kv"
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "用水",
+      "position": null,
+      "params": {
+        "value": {"value": 1, "unit": "L/min"}
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "水位",
+      "position": null,
+      "params": {
+        "inputs": 4
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "流量",
+      "position": null,
+      "params": {
+        "inputs": 6
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b1", "y"], "to": ["b2", "q1"]},
+    {"from": ["b3", "q"], "to": ["b2", "q2"]},
+    {"from": ["b2", "p"], "to": ["b3", "a"]},
+    {"from": ["b4", "p"], "to": ["b3", "b"]},
+    {"from": ["b3", "q"], "to": ["b4", "q1"]},
+    {"from": ["b2", "overflow"], "to": ["b4", "q2"]},
+    {"from": ["b6", "q"], "to": ["b4", "q3"]},
+    {"from": ["b7", "y"], "to": ["b4", "q4"]},
+    {"from": ["b4", "p"], "to": ["b6", "a"]},
+    {"from": ["b5", "y"], "to": ["b6", "opening"]},
+    {"from": ["b2", "h"], "to": ["b8", "u1"]},
+    {"from": ["b4", "h"], "to": ["b8", "u2"]},
+    {"from": ["b2", "p"], "to": ["b8", "u3"]},
+    {"from": ["b3", "re"], "to": ["b8", "u4"]},
+    {"from": ["b3", "q"], "to": ["b9", "u1"]},
+    {"from": ["b6", "q"], "to": ["b9", "u2"]},
+    {"from": ["b2", "overflow"], "to": ["b9", "u3"]},
+    {"from": ["b4", "overflow"], "to": ["b9", "u4"]},
+    {"from": ["b2", "shortage"], "to": ["b9", "u5"]},
+    {"from": ["b4", "shortage"], "to": ["b9", "u6"]}
+  ]
+}

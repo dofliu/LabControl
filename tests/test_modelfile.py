@@ -485,6 +485,41 @@ CASES = [
         },
     ),
     (
+        "fluid.tank",
+        {
+            "area": Quantity(300, "cm**2"),
+            "height": Quantity(77, "cm"),
+            "signs": "-+",
+            "initial_level": 0.3,
+            "density": 1025.0,
+            "gravity": 9.79,
+        },
+    ),
+    (
+        "fluid.pipe",
+        {
+            "length": 7.7,
+            "diameter": Quantity(13, "mm"),
+            "roughness": Quantity(70, "um"),
+            "rise": Quantity(-11, "cm"),
+            "density": 870.0,
+            "viscosity": Quantity(3.3, "mPa*s"),
+            "gravity": 9.79,
+            "reynolds": True,
+        },
+    ),
+    (
+        "fluid.valve",
+        {
+            "sizing": "kv",
+            "area": Quantity(70, "mm**2"),
+            "discharge": Quantity(62, "%"),
+            "kv": 3.3,
+            "density": 870.0,
+            "transition": Quantity(0.3, "mbar"),
+        },
+    ),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",

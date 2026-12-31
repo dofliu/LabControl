@@ -1,0 +1,613 @@
+"""水槽、管路與閥。
+
+預期值由解析解、手算、以流量反求壓差的公式或 SciPy 獨立積分取得，不使用被測的算式。"""
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy.integrate import cumulative_simpson, solve_ivp
+from scipy.optimize import brentq
+from test_mechanical import SOLVERS, Net, tight
+
+from labcontrol.blocks.fluid import Pipe, Tank, Valve
+from labcontrol.blocks.library import load_library
+from labcontrol.core.errors import LabControlError
+from labcontrol.core.model import Severity
+from labcontrol.core.modelfile import dump_model, load_model, parse_model
+from labcontrol.core.units import Quantity
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.linearization import equilibrium, linearize
+from labcontrol.engine.simulation import Simulation
+
+LIBRARY = load_library()
+TANK, PIPE, VALVE = (f"fluid.{x}" for x in ("tank", "pipe", "valve"))
+G = 9.80665
+NONE = np.zeros(0)
+
+
+def flow(block, a, b=0.0, *more):
+    return block.outputs(0.0, (a, b, *more), NONE, NONE)[0]
+
+
+# --- 水槽 ---
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_level_follows_the_volume(solver):
+    """淨流入 3 − 1 = 2 L/min，截面積 200 cm²：每分鐘上升 0.1 m。"""
+    net = Net()
+    params = {"area": Quantity(200, "cm**2"), "initial_level": 0.2, "density": 800}
+    tank = net.add(TANK, "槽", params, q1=3e-3 / 60, q2=1e-3 / 60)
+    refs = [(tank, x) for x in ("h", "p", "overflow", "shortage")]
+    t, h, p, over, short = net.run(*refs, stop=60, step="0.5", solver=solver, **tight(solver))
+    assert h == pytest.approx(0.2 + 0.1 * t / 60, abs=1e-12)
+    assert p == pytest.approx(800 * G * h, rel=1e-13)
+    assert not over.any() and not short.any()
+
+
+@pytest.mark.parametrize("transition", [0, 0.1])
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_torricelli_emptying(solver, transition):
+    """孔口流出：√h 等速下降，理想的平方根在 T = (2A / Cd a) √(h₀ / 2g) 流完。"""
+    area, hole, factor, start = 0.03, 2e-4, 0.61, 0.8
+    net = Net()
+    tank = net.add(TANK, "槽", {"area": area, "signs": "-", "initial_level": start})
+    params = {"area": hole, "discharge": factor, "transition": transition}
+    valve = net.add(VALVE, "孔", params, a=(tank, "p"))
+    net.join(tank, q1=(valve, "q"))
+    total = 2 * area / (factor * hole) * math.sqrt(start / (2 * G))
+    assert 90 < total < 110  # 約 99 秒
+    options = tight(solver)
+    t, h, q = net.run((tank, "h"), (valve, "q"), stop=130, step="0.05", solver=solver, **options)
+    exact = start * np.maximum(1 - t / total, 0) ** 2
+    assert h == pytest.approx(exact, abs=3e-4 if solver == "euler" else 1e-5)
+    early = t < 0.8 * total  # 水位遠大於轉換壓差對應的 0.01 mm
+    if solver != "euler":
+        assert h[early] == pytest.approx(exact[early], abs=1e-7)
+    assert h.min() >= 0 and q.min() >= 0
+    if transition == 0:
+        assert h[t > total + 0.2].max() < 1e-9
+
+
+def exchange(first, second, start, *, link=None, kind=VALVE):
+    net = Net()
+    one = net.add(TANK, "甲", {"area": first, "signs": "-", "initial_level": start[0]})
+    two = net.add(TANK, "乙", {"area": second, "signs": "+", "initial_level": start[1]})
+    pipe = net.add(kind, "連通管", link, a=(one, "p"), b=(two, "p"))
+    net.join(one, q1=(pipe, "q"))
+    net.join(two, q1=(pipe, "q"))
+    return net, one, two, pipe
+
+
+@pytest.mark.parametrize("start", [(0.9, 0.1), (0.1, 0.9)])
+@pytest.mark.parametrize("kind", [VALVE, PIPE])
+def test_two_tanks_keep_the_volume_in_both_directions(kind, start):
+    net, one, two, pipe = exchange(0.02, 0.05, start, kind=kind)
+    refs = [(one, "h"), (two, "h"), (pipe, "q")]
+    _, a, b, q = net.run(*refs, stop=3000, step="0.5")
+    assert 0.02 * a + 0.05 * b == pytest.approx(
+        np.full(len(a), 0.02 * start[0] + 0.05 * start[1]), abs=1e-14
+    )
+    assert np.all(q[:100] * (start[0] - start[1]) > 0)
+    middle = (0.02 * start[0] + 0.05 * start[1]) / 0.07
+    assert (a[-1], b[-1]) == pytest.approx((middle, middle), abs=1e-6)
+
+
+@pytest.mark.parametrize("solver", ["rk4", "rk45", "dop853", "radau"])
+def test_laminar_exchange_is_exponential(solver):
+    """黏稠的液體是層流：水位差以固定的時間常數衰減（Hagen–Poiseuille）。"""
+    link = {
+        "length": 2,
+        "diameter": 0.02,
+        "density": 900,
+        "viscosity": 0.1,
+        "reynolds": True,
+        "roughness": 0,
+    }
+    net, one, two, pipe = exchange(0.02, 0.05, (0.9, 0.1), link=link, kind=PIPE)
+    for tank in (one, two):
+        net.model.set_params(tank, {"density": 900})
+    conductance = math.pi * 0.02**4 / (128 * 0.1 * 2)
+    rate = conductance * 900 * G * (1 / 0.02 + 1 / 0.05)
+    t, a, b, re = net.run(
+        (one, "h"),
+        (two, "h"),
+        (pipe, "re"),
+        stop=600,
+        step="0.1",
+        solver=solver,
+        **tight(solver),
+    )
+    assert re.max() < 500
+    assert a - b == pytest.approx(0.8 * np.exp(-rate * t), abs=1e-7)
+
+
+# --- 溢流與不足 ---
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_overflow_is_visible_and_the_volume_adds_up(solver):
+    """進水 1 L/s 到 20 s 為止，出水固定 0.4 L/s：10 s 時滿，20 s 後下降，45 s 時空。"""
+    net = Net()
+    feed = net.add(
+        "sources.step",
+        "進水",
+        {"initial_value": 1e-3, "final_value": 0, "step_time": 20},
+    )
+    params = {"area": 0.01, "height": 1, "initial_level": 0.4}
+    tank = net.add(TANK, "槽", params, q1=(feed, "y"), q2=4e-4)
+    refs = [(tank, x) for x in ("h", "overflow", "shortage")]
+    t, h, over, short = net.run(*refs, stop=60, step="0.05", solver=solver, **tight(solver))
+    exact = np.interp(t, [0, 10, 20, 45], [0.4, 1, 1, 0])
+    assert h == pytest.approx(exact, abs=1e-9)
+    # 切換時最多晚一步，避開前後各一筆。
+    away = np.min(abs(t[:, None] - [10, 20, 45]), axis=1) > 0.051
+    assert over[away] == pytest.approx(np.where((t > 10) & (t < 20), 6e-4, 0)[away], abs=1e-15)
+    assert short[away] == pytest.approx(np.where(t > 45, 4e-4, 0)[away], abs=1e-15)
+    assert h.max() <= 1 and h.min() >= 0
+
+
+@pytest.mark.parametrize("step", ["0.01", "4"])
+def test_switching_times_are_exact_with_a_variable_step(step):
+    net = Net()
+    wave = net.add("sources.sine", "流量", {"amplitude": 1e-3, "frequency": 0.05, "bias": 0})
+    params = {"area": 0.01, "height": 0.5, "signs": "+", "initial_level": 0.2}
+    tank = net.add(TANK, "槽", params, q1=(wave, "y"))
+    lost, missing = (
+        net.add("continuous.integrator", name, None, u=(tank, name))
+        for name in ("overflow", "shortage")
+    )
+    refs = [(tank, "h"), (lost, "y"), (missing, "y")]
+    options = {"rtol": 1e-10, "atol": 1e-13}
+    t, h, over, short = net.run(*refs, stop=60, step=step, solver="dop853", **options)
+    w = 2 * math.pi * 0.05
+    swing = 1e-3 / (0.01 * w)  # 水位的振幅，約 0.318 m
+    # 每個週期先升到滿，10 s 起下降到空，20 s 起再上升；第一個週期由 0.2 m 開始，之後由 0 開始。
+    empty = 20 - math.acos(0.5 / swing - 1) / w
+    exact = np.zeros(len(t))
+    for i, s in enumerate(t):
+        turn, s = divmod(s, 20)
+        start = 0.2 if turn == 0 else 0.0
+        if s < 10:
+            exact[i] = min(start + swing * (1 - math.cos(w * s)), 0.5)
+        elif s < empty:
+            exact[i] = 0.5 - swing * (1 + math.cos(w * s))
+    assert h == pytest.approx(exact, abs=1e-9)
+    # 每次注水與排水的體積都是 2 × 振幅 × 截面積，扣除水槽的 5 L。
+    each = 2 * swing * 0.01
+    assert over[-1] == pytest.approx(3 * each - 0.003 - 2 * 0.005, abs=1e-9)
+    assert short[-1] == pytest.approx(3 * (each - 0.005), abs=1e-9)
+
+
+def test_fixed_step_drops_what_is_above_the_rim():
+    """步長沒有剛好落在滿或空的時刻：反向時立刻離開，不必先抵消超出的部分。"""
+    net = Net()
+    wave = net.add("sources.square", "流量", {"amplitude": 1e-3, "period": 20})
+    params = {"area": 0.01, "height": 0.5, "signs": "+", "initial_level": 0.43}
+    tank = net.add(TANK, "槽", params, q1=(wave, "y"))
+    t, h = net.run((tank, "h"), stop=20, step="1")
+    exact = np.interp(t, [0, 0.7, 10, 15, 20], [0.43, 0.5, 0.5, 0, 0])
+    assert h == pytest.approx(exact, abs=1e-12)
+
+
+@pytest.mark.parametrize(("sign", "level"), [("+", 1), ("-", 0)])
+def test_flow_that_turns_within_one_step(sign, level):
+    """滿的水槽在一個時間步的中間由流入變成流出（空的相反）：誤差在求解器的容許誤差以內。"""
+    net = Net()
+    ramp = net.add("sources.ramp", "流量", {"slope": -1e-4, "initial_value": 1e-4})
+    tank = net.add(TANK, "槽", {"signs": sign, "initial_level": level}, q1=(ramp, "y"))
+    options = {"rtol": 1e-4, "atol": 1e-4}
+    _, h = net.run((tank, "h"), stop=5, step="5", solver="rk45", **options)
+    assert abs(h[-1] - level) == pytest.approx(0.01 * 4**2 / 2, abs=2e-4)
+
+
+def test_places_where_the_solver_stops():
+    """沒有滿也沒有空時是到兩端的距離，停在一端時是往內的流量。"""
+    tank = Tank("槽", {"signs": "+", "height": 2})
+
+    def values(level, place, net):
+        found = tank.zero_crossings(0.0, (net,), np.array([level]), np.array([place]))
+        return found.tolist()
+
+    assert values(0.5, 0.0, 3.0) == [1.5, 0.5]
+    assert values(2.0, 1.0, 3.0) == [-3.0, 2.0] and values(2.0, 1.0, -3.0) == [3.0, 2.0]
+    assert values(0.0, -1.0, 3.0) == [2.0, 3.0] and values(0.0, -1.0, -3.0) == [2.0, -3.0]
+
+    def rate(place, net):
+        return tank.derivatives(0.0, (net,), np.array([1.0]), np.array([place]))[0]
+
+    # 截面積 0.01 m²；停住時只擋住往外的流量。
+    assert [rate(1.0, 3.0), rate(1.0, -3.0), rate(0.0, 3.0)] == [0, -300, 300]
+    assert [rate(-1.0, 3.0), rate(-1.0, -3.0), rate(0.0, -3.0)] == [300, 0, -300]
+
+
+def test_overflow_into_another_tank_keeps_the_volume():
+    net = Net()
+    upper = net.add(TANK, "上", {"area": 0.01, "height": 0.1, "signs": "+"}, q1=1e-4)
+    lower = net.add(TANK, "下", {"area": 0.02, "signs": "+"}, q1=(upper, "overflow"))
+    t, a, b = net.run((upper, "h"), (lower, "h"), stop=50, solver="rk45", step="0.5")
+    assert a == pytest.approx(np.minimum(t / 100, 0.1), abs=1e-12)
+    assert b == pytest.approx(np.maximum(t - 10, 0) / 200, abs=1e-12)
+
+
+def test_starting_full_or_empty():
+    for level, sign, name in ((1.0, "+", "overflow"), (0.0, "-", "shortage")):
+        net = Net()
+        tank = net.add(TANK, "槽", {"signs": sign, "initial_level": level}, q1=2e-4)
+        _, h, q = net.run((tank, "h"), (tank, name), stop=1)
+        assert np.all(h == level) and np.all(q == 2e-4)
+
+
+# --- 閥 ---
+
+
+def test_orifice_and_kv_by_hand():
+    # 20 kPa、1 cm²、0.6：流速 √(2 × 20000 / 1000) = 6.3246 m/s。
+    ideal = {"transition": 0}
+    assert flow(Valve("閥", ideal), 2e4, 0, 1) == pytest.approx(0.6e-4 * math.sqrt(40), rel=1e-14)
+    assert flow(Valve("閥", ideal), 0, 2e4, 1) == pytest.approx(-0.6e-4 * math.sqrt(40), rel=1e-14)
+    # 密度是 1/4 時流速加倍。
+    assert flow(Valve("閥", {"density": 250, **ideal}), 2e4, 0, 1) == pytest.approx(
+        1.2e-4 * math.sqrt(40), rel=1e-14
+    )
+    # Kv 2.5、0.64 bar 的水：2.5 × 0.8 = 2 m³/h；比重 0.25 時加倍。
+    valve = Valve("閥", {"sizing": "kv", "kv": 2.5, **ideal})
+    assert flow(valve, 1.64e5, 1e5, 1) == pytest.approx(2 / 3600, rel=1e-14)
+    light = Valve("閥", {"sizing": "kv", "kv": 2.5, "density": 250, **ideal})
+    assert flow(light, 0.64e5, 0, 1) == pytest.approx(4 / 3600, rel=1e-14)
+    # 開度成正比，超出 0 到 1 時停在界線。
+    full = flow(valve, 1e4, 0, 1)
+    found = [flow(valve, 1e4, 0, x) / full for x in (-0.5, 0, 0.25, 1, 1.5)]
+    assert found == pytest.approx([0, 0, 0.25, 1, 1], rel=1e-14)
+    assert flow(valve, 5.0, 5.0, 1) == 0
+
+
+def test_small_pressure_differences_are_proportional():
+    smooth, ideal = Valve("閥", {"transition": 10}), Valve("閥", {"transition": 0})
+    at = flow(ideal, 10, 0, 1) / 10
+    for drop in (1e-6, -1e-6, 0.01):
+        assert flow(smooth, drop, 0, 1) == pytest.approx(at * drop, rel=1e-6)
+    # 壓差是轉換壓差的 10 倍時相差 1/4 × 1%，100 倍時再小 100 倍。
+    for ratio, gap in ((10, 2.5e-3), (100, 2.5e-5)):
+        found = 1 - flow(smooth, 10 * ratio, 0, 1) / flow(ideal, 10 * ratio, 0, 1)
+        assert found == pytest.approx(gap, rel=0.02)
+
+
+def test_opening_changes_while_running():
+    """開度的斜坡由 -0.5 升到 1.5：流過的體積是手算的面積，步長中間停在 0 與 1。"""
+    net = Net()
+    ramp = net.add("sources.ramp", "開度", {"slope": 0.1, "initial_value": -0.5})
+    valve = net.add(VALVE, "閥", {"transition": 0}, a=2e4, opening=(ramp, "y"))
+    total = net.add("continuous.integrator", "體積", None, u=(valve, "q"))
+    options = {"rtol": 1e-10, "atol": 1e-14}
+    t, v = net.run((total, "y"), stop=20, step="2", solver="rk45", **options)
+    assert v[-1] == pytest.approx(0.6e-4 * math.sqrt(40) * (5 + 5), rel=1e-10)
+
+
+# --- 管路 ---
+
+
+def friction_factor(re, relative):
+    """由雷諾數解 Colebrook 公式。"""
+    return brentq(
+        lambda f: 1 / math.sqrt(f) + 2 * math.log10(relative / 3.7 + 2.51 / (re * math.sqrt(f))),
+        1e-3,
+        1,
+        xtol=1e-16,
+        rtol=1e-14,
+    )
+
+
+def test_reference_formula_agrees_with_the_moody_chart():
+    known = {
+        (1e5, 0): 0.0180,
+        (1e6, 0): 0.0116,
+        (1e6, 1e-3): 0.0199,
+        (1e5, 0.01): 0.0385,
+    }
+    for (re, relative), factor in known.items():
+        assert friction_factor(re, relative) == pytest.approx(factor, abs=1.5e-4)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_pipe_returns_the_flow_that_causes_the_pressure_loss(seed):
+    """由流量以 Darcy–Weisbach 公式算出壓差，再由模組求回流量。"""
+    rng = np.random.default_rng(seed)
+    length, diameter = rng.uniform(0.2, 50), rng.uniform(0.003, 0.3)
+    density, viscosity = rng.uniform(600, 1300), 10 ** rng.uniform(-4, -1)
+    relative = rng.choice([0, 10 ** rng.uniform(-6, -1.31)])
+    rise = rng.uniform(-3, 3)
+    pipe = Pipe(
+        "管",
+        {
+            "length": length,
+            "diameter": diameter,
+            "density": density,
+            "viscosity": viscosity,
+            "roughness": relative * diameter,
+            "rise": rise,
+            "reynolds": True,
+        },
+    )
+    for re in (1e-3, 10, 1999, 4001, 3e4, 1e6, 1e8):
+        for sign in (1, -1):
+            speed = re * viscosity / (density * diameter)
+            f = 64 / re if re < 2000 else friction_factor(re, relative)
+            drop = f * length / diameter * density * speed**2 / 2
+            a = sign * drop + density * G * rise
+            # 高度差的壓力很大時，相減的捨入誤差限制了很小的壓差。
+            rel = 1e-9 + 1e-14 * abs(density * G * rise) / drop
+            q, found = pipe.outputs(0.0, (a + 500, 500.0), NONE, NONE)
+            wanted = sign * speed * math.pi * diameter**2 / 4
+            assert q == pytest.approx(wanted, rel=max(rel, 1e-9) * 100)
+            assert found == pytest.approx(re, rel=max(rel, 1e-9) * 100)
+
+
+@pytest.mark.parametrize("relative", [0, 1e-3, 0.05])
+def test_flow_always_increases_with_pressure(relative):
+    """層流與紊流之間沒有跳變，流量隨壓差增加。"""
+    pipe = Pipe("管", {"roughness": relative * 0.01, "reynolds": True})
+    drops = np.geomspace(1, 1e5, 20001)
+    re = np.array([pipe.outputs(0.0, (x, 0.0), NONE, NONE)[1] for x in drops])
+    steps = np.diff(re) / re[:-1]
+    assert steps.min() > 0 and steps.max() < 2e-3  # 每點的壓差增加 0.058%
+    assert re[0] < 2000 and re[-1] > 4000
+    assert flow(pipe, 0.0) == 0
+
+
+def test_height_difference_balances_the_levels():
+    """乙的底部比甲低 0.3 m：平衡時水面的高度相同。"""
+    link = {"rise": -0.3, "diameter": 0.02}
+    net, one, two, _ = exchange(0.02, 0.02, (0.5, 0.1), link=link, kind=PIPE)
+    _, a, b = net.run((one, "h"), (two, "h"), stop=2000, step="0.2")
+    assert (a[-1], b[-1]) == pytest.approx((0.15, 0.45), abs=1e-6)
+
+
+def test_turbulent_draining_matches_an_independent_integration():
+    """水槽經 3 m 的管路流到 1 m 下方，由紊流變成層流。"""
+    net = Net()
+    tank = net.add(TANK, "槽", {"signs": "-", "initial_level": 0.6})
+    # 出口比底部高 1 cm，水位因此停在 1 cm，流速漸漸降到層流。
+    params = {"length": 3, "diameter": 0.008, "rise": 0.01, "reynolds": True}
+    pipe = net.add(PIPE, "管", params, a=(tank, "p"))
+    net.join(tank, q1=(pipe, "q"))
+    refs = [(tank, "h"), (pipe, "re")]
+    t, h, re = net.run(*refs, stop=1500, step="0.5", solver="dop853", rtol=1e-9, atol=1e-12)
+    assert re[0] > 4000 and re[-1] < 2000
+    unit = 1e-3 / (1000 * 0.008) * math.pi * 0.008**2 / 4  # 雷諾數 1 的流量
+
+    def loss(number):  # 以流量求壓差，兩者之間以 √壓差 對雷諾數內插
+        f = 64 / number if number <= 2000 else friction_factor(number, 1.5e-6 / 0.008)
+        speed = number * 1e-3 / (1000 * 0.008)
+        return f * 3 / 0.008 * 1000 * speed**2 / 2
+
+    low, high = math.sqrt(loss(2000)), math.sqrt(loss(4000))
+
+    def number(level):
+        drop = max(1000 * G * (level - 0.01), 1e-12)
+        if drop <= low**2:
+            return 2000 * drop / low**2
+        if drop < high**2:
+            return 2000 + 2000 * (math.sqrt(drop) - low) / (high - low)
+        return brentq(lambda x: loss(x) - drop, 4000, 1e6, rtol=1e-13)
+
+    exact = solve_ivp(
+        lambda _, y: [-number(y[0]) * unit / 0.01],
+        (0, 1500),
+        [0.6],
+        "LSODA",
+        t[::100],
+        rtol=1e-9,
+        atol=1e-11,
+        max_step=5,
+    ).y[0]
+    assert h[::100] == pytest.approx(exact, abs=1e-6)
+
+
+# --- 線性化與既有的範例 ---
+
+
+@pytest.mark.parametrize("kind", [VALVE, PIPE])
+def test_linearized_at_equal_levels(kind):
+    """壓差是 0 的平衡點：斜率是有限的，水位差的極點和手算相同。"""
+    net, one, two, pipe = exchange(0.02, 0.05, (0.4, 0.4), kind=kind)
+    net.model.set_params(one, {"signs": "-+"})
+    feed = net.add("sources.constant", "進水", {"value": 0})
+    net.join(one, q2=(feed, "y"))
+    result = linearize(net.model, "進水", [(one, "h")], equilibrium(net.model))
+    if kind == VALVE:  # Cd a √(2 / ρ) / √Δp₀
+        slope = 0.6e-4 * math.sqrt(2 / 1000) / math.sqrt(10)
+    else:
+        slope = math.pi * 0.01**4 / (128 * 1e-3 * 1)
+    c = slope * 1000 * G
+    matrix = np.array([[-c / 0.02, c / 0.02], [c / 0.05, -c / 0.05]])
+    assert result.system.a == pytest.approx(matrix, rel=1e-6)
+    assert result.system.b.ravel() == pytest.approx([50, 0], abs=1e-6)
+
+
+def test_equilibrium_level_by_hand():
+    """0.1 L/s 流過 Cd a = 0.6 cm² 的孔口：水位 (q / Cd a)² / 2g。"""
+    net = Net()
+    tank = net.add(TANK, "槽", {"initial_level": 0.5}, q1=1e-4)
+    valve = net.add(VALVE, "孔", {"transition": 0.1}, a=(tank, "p"))
+    net.join(tank, q2=(valve, "q"))
+    result = linearize(net.model, [(valve, "q")], [(tank, "h")], equilibrium(net.model))
+    level = (1e-4 / 0.6e-4) ** 2 / (2 * G)
+    assert result.state_values[0] == pytest.approx(level, rel=1e-6)
+
+
+@pytest.mark.parametrize(("transition", "start"), [(0, 0.3), (10, 0.0)])
+def test_two_tank_design_starts_from_the_same_linear_system(transition, start):
+    """希望下游水位 0.25 m，由程式求進水量：和 `examples/README.md` 列出的數值相同。
+
+    有轉換壓差時，由空的水槽也能找到平衡點；它使流量少一點，結果相差在 0.01% 以內。
+    """
+    net = Net()
+    feed = net.add("sources.constant", "進水", {"value": 0})
+    tanks = {"area": 0.02, "initial_level": start}
+    one, two = net.add(TANK, "上游", tanks, q1=(feed, "y")), net.add(TANK, "下游", tanks)
+    sizes = [
+        {"discharge": 1, "area": k / math.sqrt(2 * G), "transition": transition}
+        for k in (2.5e-4, 2e-4)
+    ]
+    link = net.add(VALVE, "連通管", sizes[0], a=(one, "p"), b=(two, "p"))
+    outlet = net.add(VALVE, "出口", sizes[1], a=(two, "p"))
+    net.join(one, q2=(link, "q"))
+    net.join(two, q1=(link, "q"), q2=(outlet, "q"))
+    point = equilibrium(net.model, free={"進水": 0.0}, outputs={(two, "h"): 0.25})
+    result = linearize(net.model, "進水", [(two, "h")], point)
+    system, rel = result.system, 1e-4 if transition else 1e-6
+    assert result.state_values == pytest.approx([0.41, 0.25], rel=rel)
+    poles = sorted(np.linalg.eigvals(system.a).real)
+    assert poles == pytest.approx([-0.0370305, -0.00421949], rel=max(rel, 2e-6))
+    gain = -system.c @ np.linalg.solve(system.a, system.b)
+    assert gain[0, 0] == pytest.approx(5000, rel=rel)
+
+
+def test_same_result_as_the_two_tank_example():
+    """以水槽與閥取代雙水槽範例的加減、乘除、積分與平方根，控制器不變。"""
+    path = Path(__file__).parents[1] / "examples" / "two_tank_level.lcmodel"
+    loaded = load_model(path, LIBRARY)
+
+    def simulate():
+        with Simulation(compile_model(loaded.model), loaded.settings.step) as simulation:
+            simulation.run(loaded.settings.stop_time)
+        records = simulation.result
+        return [s.values for name in ("示波器", "流量波形") for s in records[name].series]
+
+    before = simulate()
+    net = Net()
+    net.model = loaded.model
+    ids = {node.name: node.id for node in net.model.nodes}
+    kept = ("目標水位", "水位控制器", "另外的用水", "示波器", "流量波形")
+    for name, block in ids.items():
+        if name not in kept:
+            net.model.remove(block)
+    one = net.add(TANK, "上游水槽", {"area": 0.02}, q1=(ids["水位控制器"], "y"))
+    two = net.add(TANK, "下游水槽", {"area": 0.02, "signs": "+--"})
+    # k √h = Cd a √(2 g h)
+    sizes = [
+        {"discharge": 1, "area": k / math.sqrt(2 * G), "transition": 0} for k in (2.5e-4, 2e-4)
+    ]
+    link = net.add(VALVE, "連通管", sizes[0], a=(one, "p"), b=(two, "p"))
+    outlet = net.add(VALVE, "出口", sizes[1], a=(two, "p"))
+    net.join(one, q2=(link, "q"))
+    net.join(two, q1=(link, "q"), q2=(outlet, "q"), q3=(ids["另外的用水"], "y"))
+    net.join(ids["水位控制器"], measurement=(two, "h"))
+    net.join(ids["示波器"], u2=(two, "h"), u3=(one, "h"))
+    net.join(ids["流量波形"], u2=(link, "q"))
+    found = net.model.check().problems  # 範例的控制器增益沒有單位
+    assert [p.severity for p in found] == [Severity.HINT]
+    for old, new, size in zip(before, simulate(), [1, 1, 1, 1e-4, 1e-4, 1e-4], strict=True):
+        assert new == pytest.approx(old, abs=1e-9 * size)
+
+
+# --- 參數、埠與存檔 ---
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "words"),
+    [
+        (Tank, {"area": 0}, "截面積"),
+        (Tank, {"height": -1}, "高度"),
+        (Tank, {"initial_level": -0.1}, "初始水位"),
+        (Tank, {"signs": "+ "}, "正負號"),
+        (Tank, {"density": Quantity(1, "kg")}, "密度"),
+        (Pipe, {"length": 0}, "長度"),
+        (Pipe, {"diameter": 0}, "內徑"),
+        (Pipe, {"roughness": -1e-6}, "粗糙度"),
+        (Pipe, {"roughness": 6e-4}, "5%"),
+        (Pipe, {"viscosity": 0}, "黏度"),
+        (Valve, {"area": 0}, "開口面積"),
+        (Valve, {"kv": 0}, "Kv"),
+        (Valve, {"transition": -1}, "轉換壓差"),
+        (Valve, {"discharge": math.nan}, "流量係數"),
+    ],
+)
+def test_wrong_parameters(kind, params, words):
+    with pytest.raises(LabControlError, match=words) as caught:
+        kind("元件", params)
+    assert caught.value.fix
+
+
+def test_initial_level_above_the_rim():
+    net = Net()
+    net.add(TANK, "槽", {"initial_level": 1.2}, q1=0.0, q2=0.0)
+    with pytest.raises(LabControlError, match="初始水位") as caught:
+        net.run(stop=1)
+    assert caught.value.block == "槽" and "高度" in caught.value.fix
+
+
+def test_ports_and_marks():
+    tank = Tank("槽", {"signs": "+--"})
+    assert [tank.port_mark(p.name) for p in tank.input_ports] == ["+", "−", "−"]
+    assert [tank.port_mark(p.name) for p in tank.output_ports] == [
+        "p",
+        "h",
+        "溢流",
+        "不足",
+    ]
+    groups = [(g.outputs, g.inputs) for g in tank.output_groups]
+    assert groups == [((0, 1), ()), ((2, 3), (0, 1, 2))]
+    assert not Tank("槽", {"signs": ""}).input_ports
+    assert [Valve("閥").port_mark(x) for x in ("a", "b", "opening", "q")] == [
+        "a",
+        "b",
+        "開度",
+        "",
+    ]
+    for kind in (Pipe, Valve):  # 表壓須寫在名稱中，單位檢查無法分辨絕對壓力
+        assert all("表壓" in p.label for p in kind("甲").input_ports[:2])
+    net = Net()
+    pipe = net.add(PIPE, "管")
+    found = [p for p in net.model.check().problems if p.severity is Severity.ERROR]
+    assert [(p.block_id, p.error.port) for p in found] == [(pipe, "a")]
+
+
+def test_level_connected_to_a_pressure_port_is_rejected():
+    net = Net()
+    tank = net.add(TANK, "槽", {"signs": ""})
+    valve = net.add(VALVE, "閥")
+    with pytest.raises(LabControlError, match="單位"):
+        net.join(valve, a=(tank, "h"))
+        compile_model(net.model)
+
+
+def test_parameters_can_be_changed_while_running():
+    """執行中把高度降到水位以下：超出的水立刻流掉；截面積改變時水位不變。"""
+    net = Net()
+    tank = net.add(TANK, "槽", {"signs": "+", "initial_level": 0.5}, q1=1e-3)
+
+    def then(simulation):
+        simulation.tune(tank, {"height": 0.55, "area": 0.02})
+
+    refs = [(tank, "h"), (tank, "overflow")]
+    t, h, over = net.run(*refs, stop=1, step="0.1", then=then)
+    assert h[t <= 1][-1] == pytest.approx(0.6)
+    assert h[-1] == 0.55 and over[-1] == 1e-3
+    pipe = Pipe("管")
+    before = flow(pipe, 1e3)
+    with pytest.raises(LabControlError):
+        pipe.tune({"diameter": 1e-6})
+    assert flow(pipe, 1e3) == before
+
+
+def test_file_round_trip_gives_the_same_result():
+    net, one, two, pipe = exchange(0.02, 0.05, (0.9, 0.1), link={"rise": 0.1}, kind=PIPE)
+    refs = [(one, "h"), (two, "h"), (pipe, "q")]
+    before = net.run(*refs, stop=20, step="0.1")
+    text = dump_model(net.model)
+    net.model = parse_model(text, LIBRARY).model
+    assert dump_model(net.model) == text
+    assert np.array_equal(net.run(*refs, stop=20, step="0.1"), before)
+
+
+def test_flow_through_the_outlet_equals_the_lost_volume():
+    net = Net()
+    tank = net.add(TANK, "槽", {"signs": "-", "initial_level": 0.7})
+    valve = net.add(VALVE, "閥", {"sizing": "kv", "kv": 0.8}, a=(tank, "p"), opening=0.5)
+    net.join(tank, q1=(valve, "q"))
+    t, h, q = net.run((tank, "h"), (valve, "q"), stop=60, step="0.05")
+    assert cumulative_simpson(q, x=t, initial=0) == pytest.approx(0.01 * (0.7 - h), abs=1e-10)

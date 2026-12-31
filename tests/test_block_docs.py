@@ -14,6 +14,7 @@ from labcontrol.blocks import (
     custom,
     discrete,
     electrical,
+    fluid,
     hardware,
     linkage,
     logic,
@@ -50,6 +51,7 @@ DOCS = {
     "pendulum.md": pendulum.BLOCKS,
     "electrical.md": electrical.BLOCKS,
     "motors.md": motors.BLOCKS,
+    "fluid.md": fluid.BLOCKS,
     "custom.md": custom.BLOCKS,
     "hardware.md": hardware.BLOCKS,
 }

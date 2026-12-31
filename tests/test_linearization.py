@@ -808,6 +808,7 @@ def test_every_builtin_block_gives_a_result_or_an_explanation(kind):
         still_moving += ("stepper",)  # 負載 0.3 N·m 超過電流比例 0.3 時的保持力矩 0.12 N·m
         still_moving += ("pmsm",)  # 0.3 V 的堵轉力矩 0.06 × 0.6 = 0.036 N·m，擋不住 0.3 N·m
         still_moving += ("stepper_winding",)  # 兩相 0.3 V 的保持力矩 √2 × 0.2 × 0.2 = 0.057 N·m
+        still_moving += ("fluid.tank",)  # 由空的開始，剛好在水位停在 0 的轉折點
         assert kind.endswith(("position_servo", "integrator", "minmax", "peak", *still_moving)), error
         assert error.fix  # 固定的力、電壓或電流使狀態一直增加，沒有平衡點
     else:
