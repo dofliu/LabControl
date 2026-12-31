@@ -410,6 +410,24 @@ CASES = [
         },
     ),
     (
+        "motors.stepper",
+        {
+            "step_angle": Quantity(0.9, "deg"),
+            "microsteps": 16,
+            "holding": Quantity(44, "N*cm"),
+            "inertia": Quantity(68, "g*cm**2"),
+            "signs": "-+",
+            "initial_angle": Quantity(-70, "deg"),
+            "initial_speed": Quantity(11, "rpm"),
+            "acceleration": True,
+            "viscous": 0.0013,
+            "static": 0.21,
+            "kinetic": Quantity(12, "N*cm"),
+            "outside": True,
+            "torque": True,
+        },
+    ),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",
@@ -459,7 +477,8 @@ def attach(model, kind, params, prefix=""):
     for i, port in enumerate(block.input_ports):
         name = f"{prefix}{kind} {port.name}"
         wave = {"amplitude": 1.3, "frequency": 0.9 + 0.4 * i, "phase": 0.5 * i}
-        if port.name in ("added", "friction"):  # 折算慣量與摩擦的大小不可小於 0
+        # 折算慣量、摩擦與電流比例的大小不可小於 0
+        if port.name in ("added", "friction", "current"):
             wave["bias"] = 2.0
         source = model.add("labcontrol.sources.sine", f"{name} 來源", wave)
         if port.kind is SignalKind.BOOLEAN:
