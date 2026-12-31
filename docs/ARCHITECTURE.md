@@ -11,7 +11,7 @@
 | `gui` | 方塊圖編輯器、操作面板、分析工作台、裝置管理 | 主視窗（開啟模型檔、執行控制、波形圖、方塊圖的顯示、移動、加入、連接、修改與刪除、訊號目前值、操作面板、錯誤顯示、自訂程式碼的同意、工作區視窗、匯入精靈、主控台、模擬裝置的連線與緊急停止）已實作；其餘未實作 |
 | `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
-| `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、電路、馬達、流體、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
+| `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、電路、馬達、流體、氣壓、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
 | `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
@@ -134,7 +134,7 @@
 
 ### 物理元件的介面（規格，M6 實作）
 
-M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與擋塊（M6-3b）已實作於 `blocks/mechanical.py`，傳動（M6-4a）在 `blocks/transmission.py`，單擺與滑車（M6-4b）在 `blocks/pendulum.py`，滑塊曲柄（M6-4c）在 `blocks/linkage.py`，電阻、電感、電容、電源（M6-5a）與 H 橋（M6-5b）在 `blocks/electrical.py`，直流馬達（M6-6a）、步進馬達（M6-6b）、永磁同步馬達（M6-6c）與步進馬達的線圈及驅動器（M6-6d）在 `blocks/motors.py`，水槽、管路與閥（M6-7a）及泵（M6-7b）在 `blocks/fluid.py`，其餘元件尚未實作。元件是一般的模組，輸入與輸出有方向；以功率埠連接、自動列式的做法是 P2。
+M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與擋塊（M6-3b）已實作於 `blocks/mechanical.py`，傳動（M6-4a）在 `blocks/transmission.py`，單擺與滑車（M6-4b）在 `blocks/pendulum.py`，滑塊曲柄（M6-4c）在 `blocks/linkage.py`，電阻、電感、電容、電源（M6-5a）與 H 橋（M6-5b）在 `blocks/electrical.py`，直流馬達（M6-6a）、步進馬達（M6-6b）、永磁同步馬達（M6-6c）與步進馬達的線圈及驅動器（M6-6d）在 `blocks/motors.py`，水槽、管路與閥（M6-7a）及泵（M6-7b）在 `blocks/fluid.py`，氣壓缸、氣壓閥與方向閥（M6-7c）在 `blocks/pneumatic.py`，其餘元件尚未實作。元件是一般的模組，輸入與輸出有方向；以功率埠連接、自動列式的做法是 P2。
 
 **兩種元件交替連接。** 仿照電路，把量分成「位」（差值推動流動的量）與「流」：
 
@@ -144,6 +144,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 | 轉動 | 角速度 rad/s、角度 rad | 力矩 N·m | 慣量、馬達 | 扭轉彈簧、阻尼 |
 | 電氣 | 電壓 V | 電流 A | 電容、有內阻的電源 | 電阻、電感、串聯的電阻與電感 |
 | 流體 | 壓力 Pa（水槽另有水位 m） | 體積流量 m³/s | 水槽 | 管路、閥、泵 |
+| 氣壓 | 絕對壓力 Pa | 質量流量 kg/s | 氣壓缸 | 氣壓閥、方向閥 |
 | 熱 | 溫度 K | 熱流 W | 熱容 | 熱阻、對流 |
 
 - **儲存元件**輸入流，輸出位。輸出只由狀態決定，沒有直接饋通，因此回授接到它就不會形成代數迴路。
@@ -238,6 +239,16 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - 曲線的每一項都是轉速與流量的二次齊次式，自動符合相似定律。轉速是 0 時只剩下流量的平方項，因此「一半流量時的揚程比例」的下限是 0.55：0.5（直線）時停止的泵沒有阻力，流量沒有定義。
 - 二次方程式的解寫成 `2 y / (α s + √(α² s² + 4 B |y|))`，`y` 接近 0 時不會有相減的誤差；其中的 `|y|` 換成 `√(y² + y₀²)`，和閥的轉換壓差相同。
 - 逆止閥是參數而不是模組，因為它同樣沒有狀態，不能和泵串聯。預設關閉：停止時流回是實際會發生的事，不應該不提醒就消失。
+
+**氣壓缸與閥（M6-7c，已實作）。**
+
+- 流量使用質量流量，因為體積隨壓力改變，不守恆。閥的公式以上游的絕對壓力與壓力比表示，因此壓力一律是絕對壓力。
+- 氣壓缸只計算兩個氣室，活塞的質量、摩擦與終點沿用「質量」與「擋塊」，不重複實作停住與起滑。力只由壓力決定，沒有直接饋通。
+- 狀態是壓力，不是空氣的質量：以質量為狀態時，等溫的質量守恆不受積分誤差影響，但初始的質量和活塞的初始位置有關，而模組在 `initialize` 取得不到輸入。代價是須同時輸入位置與速度。
+- 熱交換以多變指數表示，不增加溫度的狀態：使用者可以用 1 與 1.4 夾住實際的結果，不必提供通常查不到的熱傳係數。
+- 求解器在步長中間的試算可能超出行程，或使壓力小於 0，之後才由擋塊的零交越縮回。因此 `derivatives` 與 `outputs` 只限制在有限的範圍，錯誤在主要時間步檢查（氣壓缸在 `reset`，閥在 `update`）。尋找平衡點時，`reset` 的錯誤轉成「找不到平衡點」。
+- 閥的壓差很小時使用和 `fluid.valve` 相同的轉換。它也決定小氣室的時間常數，步長太大時 `rk4` 會停在錯誤的壓力，已寫在說明。
+- 方向閥做成一個模組：以四個閥組成時，開度的正負與互鎖容易接錯，兩者的結果由測試確認相同。
 
 **單位。**
 

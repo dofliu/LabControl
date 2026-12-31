@@ -1,0 +1,159 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0002",
+    "stop_time": "0.5",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 11,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "供氣",
+      "position": [0, 0],
+      "params": {
+        "value": {"value": 7.013, "unit": "bar"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "命令",
+      "position": [0, 120],
+      "params": {
+        "final_value": -0.8,
+        "initial_value": 1,
+        "step_time": 0.25
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.pneumatic.directional_valve",
+      "type_version": 1,
+      "name": "方向閥",
+      "position": [180, 40],
+      "params": {
+        "conductance": {"value": 1, "unit": "dm**3/(s*bar)"},
+        "exhaust": 0.3
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.pneumatic.cylinder",
+      "type_version": 1,
+      "name": "氣壓缸",
+      "position": [380, 40],
+      "params": {
+        "exponent": 1.2,
+        "rod": {"value": 12, "unit": "mm"},
+        "signs2": "+-"
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.pneumatic.valve",
+      "type_version": 1,
+      "name": "洩漏",
+      "position": [380, 200],
+      "params": {
+        "area": {"value": 0.05, "unit": "mm**2"},
+        "sizing": "area"
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.mechanical.mass",
+      "type_version": 1,
+      "name": "負載",
+      "position": [580, 40],
+      "params": {
+        "mass": 5,
+        "signs": "+-",
+        "viscous": 100
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.mechanical.stop",
+      "type_version": 1,
+      "name": "擋塊",
+      "position": [580, 200],
+      "params": {
+        "damping": 1000.0,
+        "lower": 0,
+        "stiffness": 100000.0,
+        "upper": 0.1
+      }
+    },
+    {
+      "id": "b8",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "換成 bar 1",
+      "position": null,
+      "params": {
+        "gain": 1e-05
+      }
+    },
+    {
+      "id": "b9",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "換成 bar 2",
+      "position": null,
+      "params": {
+        "gain": 1e-05
+      }
+    },
+    {
+      "id": "b10",
+      "type": "labcontrol.math.gain",
+      "type_version": 1,
+      "name": "換成 g/s",
+      "position": null,
+      "params": {
+        "gain": 1000.0
+      }
+    },
+    {
+      "id": "b11",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "position": null,
+      "params": {
+        "inputs": 4
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b2", "y"], "to": ["b3", "command"]},
+    {"from": ["b4", "p1"], "to": ["b3", "p1"]},
+    {"from": ["b4", "p2"], "to": ["b3", "p2"]},
+    {"from": ["b1", "y"], "to": ["b3", "supply"]},
+    {"from": ["b3", "q1"], "to": ["b4", "q1_1"]},
+    {"from": ["b3", "q2"], "to": ["b4", "q2_1"]},
+    {"from": ["b5", "q"], "to": ["b4", "q2_2"]},
+    {"from": ["b6", "v"], "to": ["b4", "v"]},
+    {"from": ["b6", "x"], "to": ["b4", "x"]},
+    {"from": ["b4", "p2"], "to": ["b5", "a"]},
+    {"from": ["b4", "f"], "to": ["b6", "f1"]},
+    {"from": ["b7", "f"], "to": ["b6", "f2"]},
+    {"from": ["b6", "x"], "to": ["b7", "a"]},
+    {"from": ["b6", "v"], "to": ["b7", "va"]},
+    {"from": ["b4", "p1"], "to": ["b8", "u"]},
+    {"from": ["b4", "p2"], "to": ["b9", "u"]},
+    {"from": ["b3", "used"], "to": ["b10", "u"]},
+    {"from": ["b6", "x"], "to": ["b11", "u1"]},
+    {"from": ["b8", "y"], "to": ["b11", "u2"]},
+    {"from": ["b9", "y"], "to": ["b11", "u3"]},
+    {"from": ["b10", "y"], "to": ["b11", "u4"]}
+  ]
+}

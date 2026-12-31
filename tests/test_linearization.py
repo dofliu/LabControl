@@ -781,7 +781,8 @@ def test_model_and_results_are_not_changed():
 def test_every_builtin_block_gives_a_result_or_an_explanation(kind):
     """記號以外的離散狀態都是可以連續改變的數值：平衡之後，改變狀態不會產生例外。"""
     net = Net()
-    block = net.model.add(kind)
+    # 預設的行程 0.1 m 容不下位置 0.3 m
+    block = net.model.add(kind, None, {"stroke": 1.0} if kind.endswith("cylinder") else None)
     for port in net.model.node(block).block.input_ports:
         if port.kind in (None, SignalKind.NUMBER):
             shape = port.shape or ()
@@ -809,6 +810,7 @@ def test_every_builtin_block_gives_a_result_or_an_explanation(kind):
         still_moving += ("pmsm",)  # 0.3 V 的堵轉力矩 0.06 × 0.6 = 0.036 N·m，擋不住 0.3 N·m
         still_moving += ("stepper_winding",)  # 兩相 0.3 V 的保持力矩 √2 × 0.2 × 0.2 = 0.057 N·m
         still_moving += ("fluid.tank",)  # 由空的開始，剛好在水位停在 0 的轉折點
+        still_moving += ("pneumatic.cylinder",)  # 活塞一直以 0.3 m/s 移動
         assert kind.endswith(("position_servo", "integrator", "minmax", "peak", *still_moving)), error
         assert error.fix  # 固定的力、電壓或電流使狀態一直增加，沒有平衡點
     else:

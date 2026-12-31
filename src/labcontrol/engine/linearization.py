@@ -19,7 +19,7 @@ from labcontrol.core.block import BlockState, OutputGroup
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Model, PortRef
 from labcontrol.core.modelfile import SimulationSettings
-from labcontrol.core.signals import SignalKind, describe_shape
+from labcontrol.core.signals import SignalError, SignalKind, describe_shape
 from labcontrol.engine.compiler import Plan, Step, compile_model
 from labcontrol.engine.simulation import Simulation
 from labcontrol.engine.slopes import EPSILON, Slope, slope
@@ -1119,7 +1119,15 @@ class _Search:
             work.settle(self.entries)
             work.compute(work.entries)
             undetermined = self._solve()
-            if not work.settle(self.entries):
+            try:
+                changed = work.settle(self.entries)
+            except SignalError as error:  # 起始值可以使用，但計算過程離開了可用的範圍
+                raise LinearizationError(
+                    f"找不到平衡點：計算到的狀態不能使用，{error.reason}",
+                    fix=f"改變起始值或輸入；{error.fix}",
+                    block=error.block,
+                ) from error
+            if not changed:
                 break
             work.compute(work.entries)
         else:

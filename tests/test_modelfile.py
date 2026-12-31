@@ -537,6 +537,44 @@ CASES = [
         },
     ),
     (
+        "pneumatic.cylinder",
+        {
+            "bore": Quantity(40, "mm"),
+            "rod": Quantity(16, "mm"),
+            "stroke": 4,
+            "retracted": -2.0,
+            "dead1": Quantity(12, "mL"),
+            "dead2": 2e-5,
+            "signs1": "+-",
+            "signs2": "-+",
+            "initial_pressure1": Quantity(5, "bar"),
+            "initial_pressure2": 3e5,
+            "exponent": 1.2,
+            "temperature": Quantity(35, "degC"),
+            "atmosphere": Quantity(1, "bar"),
+        },
+    ),
+    *(
+        (
+            f"pneumatic.{kind}",
+            {
+                "sizing": sizing,
+                "conductance": Quantity(2.3, "dm**3/(s*bar)"),
+                "critical": 0.42,
+                "area": Quantity(7, "mm**2"),
+                "discharge": 0.7,
+                "temperature": Quantity(35, "degC"),
+                "transition": Quantity(5, "mbar"),
+                **more,
+            },
+        )
+        for kind, more in (
+            ("valve", {}),
+            ("directional_valve", {"exhaust": 0.4, "atmosphere": Quantity(1, "bar")}),
+        )
+        for sizing in ("conductance", "area")
+    ),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",
@@ -589,6 +627,10 @@ def attach(model, kind, params, prefix=""):
         # 折算慣量、摩擦、電流比例與驅動器的電源電壓不可小於 0
         if port.name in ("added", "friction", "current", "supply"):
             wave["bias"] = 2.0
+        if kind == "pneumatic.cylinder" and port.unit == "kg/s":  # 氣室的空氣不可抽完
+            wave["amplitude"] = 1e-4
+        elif kind.startswith("pneumatic.") and port.unit == "Pa":  # 絕對壓力
+            wave |= {"amplitude": 2e5, "bias": 4e5}
         source = model.add("labcontrol.sources.sine", f"{name} 來源", wave)
         if port.kind is SignalKind.BOOLEAN:
             compare = model.add("labcontrol.logic.compare", f"{name} 比較")

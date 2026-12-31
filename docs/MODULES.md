@@ -5,7 +5,7 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個、3 個座標轉換、6 個訊號處理、3 個控制設計、1 個感測與致動、15 個機械、6 個電路、5 個馬達與驅動器、4 個流體，以及 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、3 個座標轉換、6 個訊號處理、3 個控制設計、1 個感測與致動、15 個機械、6 個電路、5 個馬達與驅動器、4 個流體、3 個氣壓，以及 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 檢查模型時由參數推導訊號的單位，用於檢查，也顯示在波形圖、CSV、工作區與面板（M6-2a、M6-2b）；規則寫在各模組的說明，測試在 `test_signalunits.py` 與 `test_derived_units.py`。訊號源、初始值與上下限可以用 °C 輸入。轉移函數、狀態空間、狀態估計、二階區段濾波器與自訂 Python 函數不推導輸出。
 
@@ -89,6 +89,9 @@
 | 流體與熱 | [管路](blocks/fluid.md) | 完成 | `test_fluid.py` | 尚未和實體比對 | M6-7a |
 | 流體與熱 | [閥與孔口](blocks/fluid.md) | 完成 | `test_fluid.py` | 尚未和實體比對 | M6-7a |
 | 流體與熱 | [泵](blocks/fluid.md) | 完成 | `test_fluid.py` | 尚未和實體比對 | M6-7b |
+| 流體與熱 | [氣壓缸](blocks/pneumatic.md) | 完成 | `test_pneumatic.py` | 尚未和實體比對 | M6-7c |
+| 流體與熱 | [氣壓閥](blocks/pneumatic.md) | 完成 | `test_pneumatic.py` | 尚未和實體比對 | M6-7c |
+| 流體與熱 | [方向閥](blocks/pneumatic.md) | 完成 | `test_pneumatic.py` | 尚未和實體比對 | M6-7c |
 | 自訂 | [Python 函數](blocks/custom.md) | 完成 | `test_custom.py` | 不適用 | M1-15 |
 
 ## 硬體 I/O 模組
@@ -170,7 +173,7 @@
 
 | 類別 | 名稱 | 工作項目 |
 |---|---|---|
-| 流體與熱 | 氣壓缸、泵的軸力矩 | M6-7c、M6-7d |
+| 流體與熱 | 泵的軸力矩 | M6-7d |
 | 流體與熱 | 熱容、熱阻、對流、加熱器 | M6-8 |
 | 訊號源、感測與致動 | 雜訊、感測器的共同特性、編碼器、IMU、溫度、壓力、流量、荷重 | M6-9a 到 M6-9c |
 
