@@ -5,13 +5,13 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個、3 個座標轉換、6 個訊號處理、3 個控制設計、1 個感測與致動、15 個機械、6 個電路、5 個馬達與驅動器、4 個流體、3 個氣壓、4 個熱元件，以及 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、3 個座標轉換、6 個訊號處理、3 個控制設計、雜訊、2 個感測與致動、15 個機械、6 個電路、5 個馬達與驅動器、4 個流體、3 個氣壓、4 個熱元件，以及 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 檢查模型時由參數推導訊號的單位，用於檢查，也顯示在波形圖、CSV、工作區與面板（M6-2a、M6-2b）；規則寫在各模組的說明，測試在 `test_signalunits.py` 與 `test_derived_units.py`。訊號源、初始值與上下限可以用 °C 輸入。轉移函數、狀態空間、狀態估計、二階區段濾波器與自訂 Python 函數不推導輸出。
 
 ## 基本模組
 
-座標轉換、訊號處理、感測與致動、機械、電氣與馬達、流體與熱、離散狀態空間、狀態回授與狀態估計以外的模組是 M1 的首批模組。狀態估計可以用於觀測器與卡爾曼濾波，狀態回授可以用於極點配置與 LQR。
+雜訊、座標轉換、訊號處理、感測與致動、機械、電氣與馬達、流體與熱、離散狀態空間、狀態回授與狀態估計以外的模組是 M1 的首批模組。狀態估計可以用於觀測器與卡爾曼濾波，狀態回授可以用於極點配置與 LQR。
 
 | 類別 | 名稱 | 狀態 | 測試 | 實機驗證 | 工作項目 |
 |---|---|---|---|---|---|
@@ -22,6 +22,7 @@
 | 訊號源 | [方波](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
 | 訊號源 | [脈衝](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
 | 訊號源 | [時鐘](blocks/sources.md) | 完成 | `test_sources.py` | 不適用 | M1-6 |
+| 訊號源 | [雜訊](blocks/sources.md) | 完成 | `test_sensors.py` | 不適用 | M6-9a |
 | 數學 | [加減](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
 | 數學 | [乘除](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
 | 數學 | [增益](blocks/math.md) | 完成 | `test_math_ops.py` | 不適用 | M1-7 |
@@ -59,6 +60,7 @@
 | 訊號處理 | [RMS](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 訊號處理 | [峰值](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 感測與致動 | [位置伺服](blocks/actuators.md) | 完成 | `test_actuators.py` | 尚未和實體比對 | R3-5 |
+| 感測與致動 | [感測器特性](blocks/sensors.md) | 完成 | `test_sensors.py` | 尚未和實體比對 | M6-9a |
 | 機械 | [質量](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3a、M6-3c |
 | 機械 | [慣量](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3a、M6-3c |
 | 機械 | [彈簧](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3b |
@@ -177,7 +179,7 @@
 
 | 類別 | 名稱 | 工作項目 |
 |---|---|---|
-| 訊號源、感測與致動 | 雜訊、感測器的共同特性、編碼器、IMU、溫度、壓力、流量、荷重 | M6-9a 到 M6-9c |
+| 感測與致動 | 編碼器、IMU、溫度、壓力、流量、荷重 | M6-9b、M6-9c |
 
 ## 硬體驅動
 

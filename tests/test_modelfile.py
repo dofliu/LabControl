@@ -60,6 +60,22 @@ CASES = [
         },
     ),
     ("sources.clock", {}),
+    *(
+        (
+            "sources.noise",
+            {
+                "mean": Quantity(20, "mV"),
+                "noise": kind,
+                "std": Quantity(3, "mV"),
+                "density": Quantity(0.4, "mV/Hz**0.5"),
+                "distribution": "uniform",
+                "seed": 7,
+                "period": 0.05,
+                "offset": 0.01,
+            },
+        )
+        for kind in ("std", "density")
+    ),
     ("math.sum", {"signs": "+--"}),
     ("math.product", {"operations": "*/"}),
     ("math.gain", {"gain": np.array([0.1, -2.0, 1 / 3])}),
@@ -212,6 +228,28 @@ CASES = [
             "offset": 0.01,
             "initial_angle": 0.2,
         },
+    ),
+    *(
+        (
+            "sensors.characteristics",
+            {
+                "gain_error": Quantity(-2, "%"),
+                "bias": 1 / 30,
+                "noise": kind,
+                "std": 0.03,
+                "density": 0.01,
+                "seed": 11,
+                "delay": Quantity(100, "ms"),
+                "resolution": 0.07,
+                "origin": 0.2,
+                "limit": limit,
+                "lower": -0.7,
+                "upper": 0.9,
+                "period": 0.05,
+                "offset": 0.01,
+            },
+        )
+        for kind, limit in (("std", "both"), ("density", "upper"))
     ),
     (
         "mechanical.mass",

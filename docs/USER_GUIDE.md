@@ -523,7 +523,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 
 目前內建十四類模組，公式、參數與可直接執行的例子見各自的說明：
 
-- [訊號源](blocks/sources.md)：常數、步階、斜坡、正弦、方波、脈衝、時鐘。
+- [訊號源](blocks/sources.md)：常數、步階、斜坡、正弦、方波、脈衝、時鐘、雜訊。
 - [數學](blocks/math.md)：加減、乘除、增益、絕對值、最大最小、數學函數。
 - [座標轉換](blocks/transforms.md)：平面座標的旋轉，以及三相和 d-q 軸的互換。同樣列在「數學」。
 - [邏輯與路由](blocks/logic.md)：比較、邏輯、切換開關、合併、分解。
@@ -533,7 +533,8 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [輸出](blocks/output.md)：示波器資料、終端、記錄到工作區。
 - [控制器](blocks/control.md)：PID、狀態回授、狀態估計（觀測器與卡爾曼濾波）。
 - [訊號處理](blocks/signal.md)：濾波器、二階區段濾波器、FIR 濾波器、移動平均、RMS、峰值。
-- [感測與致動](blocks/actuators.md)：位置伺服。
+- [致動](blocks/actuators.md)：位置伺服。在模組面板中列在「感測與致動」。
+- [感測](blocks/sensors.md)：感測器特性，把真實值變成有倍率誤差、偏移、[雜訊](blocks/sources.md#雜訊-noise)、延遲、解析度與範圍的讀值，接在受控體與控制器之間。同樣列在「感測與致動」。
 - [機械](blocks/mechanical.md)：質量、慣量（可以包含黏滯摩擦、靜摩擦與動摩擦）、彈簧、扭轉彈簧、阻尼、旋轉阻尼、行程擋塊、角度擋塊。
 - [傳動](blocks/transmission.md)：齒輪、皮帶與鏈條、齒條與皮帶滑台、螺桿，可以包含負載的慣量與效率（包含自鎖）。在模組面板中同樣列在「機械」。
 - [連桿機構](blocks/linkage.md)：滑塊曲柄，用於往復式的泵、壓縮機、沖床與引擎，可以包含滑塊的質量與摩擦。同樣列在「機械」。

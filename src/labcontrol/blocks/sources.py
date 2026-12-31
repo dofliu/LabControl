@@ -1,4 +1,4 @@
-"""訊號源模組：常數、步階、斜坡、正弦、方波、脈衝、時鐘。
+"""訊號源模組：常數、步階、斜坡、正弦、方波、脈衝、時鐘、雜訊。
 
 不連續點一律取跳變後的值：在跳變的時刻，輸出已經是新的值。跳變時刻以有理數計算，與引擎
 的主要時間步用同一種捨入方式，因此兩者相等時不會因捨入誤差而差一步。
@@ -11,7 +11,15 @@ from typing import Any
 
 import numpy as np
 
-from labcontrol.core.block import Block, Signals, Units
+from labcontrol.blocks.discrete import TIMING, Sampled
+from labcontrol.blocks.noise import (
+    NoiseSequence,
+    noise_params,
+    noise_size,
+    noise_unit,
+    sample_number,
+)
+from labcontrol.core.block import Block, BlockState, InitContext, Signals, Units
 from labcontrol.core.signalunits import (
     SECOND,
     Known,
@@ -282,4 +290,44 @@ class Clock(Block):
         return (np.float64(t),)
 
 
-BLOCKS: tuple[type[Block], ...] = (Constant, Step, Ramp, Sine, Square, Pulse, Clock)
+class Noise(Sampled):
+    """每次取樣產生一個互相獨立的亂數，並保持到下一次取樣。
+
+    數值只由名稱、種子與取樣的次數決定，因此沒有狀態。
+    """
+
+    spec = _spec(
+        "noise",
+        "雜訊",
+        "每次取樣輸出一個互相獨立的亂數，種子相同時可以重現",
+        _param("mean", "平均", 0.0, temperature=Temperature.ABSOLUTE),
+        *noise_params(1.0),
+        ParamSpec(
+            "distribution",
+            "分布",
+            "normal",
+            ParamKind.CHOICE,
+            choices={"normal": "常態分布", "uniform": "均勻分布"},
+        ),
+        *TIMING,
+        sample_time=SampleTime.discrete("0.1"),
+    )
+
+    def prepare(self) -> None:
+        self._std = noise_size(self.params)
+
+    def initialize(self, context: InitContext) -> BlockState:
+        p = self.params
+        self._sequence = NoiseSequence(self.name, p["seed"], p["distribution"] == "uniform")
+        return BlockState()
+
+    def infer_units(self, u: Units, p: Units) -> Units:
+        return {"y": total((1, p["mean"]), (1, noise_unit(self.params, p)))}
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        p = self.params
+        k = sample_number(t, p["period"], p["offset"])
+        return (np.float64(p["mean"] + self._std * self._sequence[k]),)
+
+
+BLOCKS: tuple[type[Block], ...] = (Constant, Step, Ramp, Sine, Square, Pulse, Clock, Noise)
