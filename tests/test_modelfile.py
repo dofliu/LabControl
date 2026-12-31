@@ -387,6 +387,10 @@ CASES = [
         },
     ),
     (
+        "electrical.h_bridge",
+        {"resistance": Quantity(130, "mohm"), "maximum": Quantity(95, "%"), "heat": True},
+    ),
+    (
         "custom.python_function",
         {
             "code": "# 註解\ndef outputs(t, u, p):\n\treturn p[0] * u[0], [t, \"\\\\\" < 'a', u[1]]\n",

@@ -1,15 +1,19 @@
-"""電路元件：電阻、電感、串聯的電阻與電感、電容，以及有內阻的電源。
+"""電路元件：電阻、電感、串聯的電阻與電感、電容、有內阻的電源，以及 H 橋。
 
 元件的正負號與連接方式見 docs/ARCHITECTURE.md「物理元件的介面」。電阻與電感輸入兩端的電壓，輸出
-由 a 到 b 的電流；電容與電源輸入電流，輸出對地的電壓。參數的預設值不是特定產品的規格。
+由 a 到 b 的電流；電容與電源輸入電流，輸出對地的電壓。H 橋接在電源與負載
+之間，輸入電源的電壓與負載的電流，輸出負載的電壓與電源的電流。參數的預設值不是特定產品的規格。
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 
 from labcontrol.blocks.signs import mark, read_symbols
 from labcontrol.core.block import Block, BlockState, InitContext, Signals
+from labcontrol.core.signals import SignalKind
 from labcontrol.core.spec import BlockSpec, ParamKind, ParamSpec, PortSpec, SampleTime
 
 CATEGORY = "電氣與馬達"
@@ -262,4 +266,91 @@ class Source(_Node):
         return (np.float64(voltage),)
 
 
-BLOCKS: tuple[type[Block], ...] = (Resistor, Inductor, SeriesRL, Capacitor, Source)
+class HBridge(Block):
+    """一個 PWM 週期的平均值，不含切換的漣波。
+
+    任何時刻都有兩個開關和負載串聯（驅動時是對角的兩個，續流時是同一側的兩個），因此壓降固定是
+    ``R i``；電源只在驅動的時間供電，平均電流是 ``d i``。電源的功率 ``Vs d i`` 等於輸出的
+    ``v i`` 加上損失 ``R i²``。
+    """
+
+    outputs_are_readings = True
+    spec = BlockSpec(
+        "labcontrol.electrical.h_bridge",
+        "H 橋",
+        CATEGORY,
+        "由占空比與電源電壓決定負載的電壓，並計算向電源取用的電流；使用平均值，沒有切換的漣波",
+        (
+            PortSpec("duty", "占空比", unit="1"),
+            PortSpec("supply", "電源電壓", unit="V"),
+            PortSpec("i", "負載電流", unit="A"),
+        ),
+        (
+            PortSpec("v", "輸出電壓", unit="V"),
+            PortSpec("i_supply", "電源電流", unit="A"),
+            PortSpec("limited", "占空比受限", SignalKind.BOOLEAN),
+        ),
+        (
+            _amount(
+                "resistance",
+                "導通電阻",
+                0.1,
+                "ohm",
+                "電流經過的兩個開關相加；0 是理想的開關",
+                zero=True,
+            ),
+            ParamSpec(
+                "maximum",
+                "最大占空比",
+                1.0,
+                unit="1",
+                minimum=0.0,
+                maximum=1.0,
+                exclusive_minimum=True,
+                tunable=True,
+                description="正反兩個方向相同，超出時停在這個數值",
+            ),
+            _HEAT,
+        ),
+    )
+
+    def port_mark(self, port: str) -> str:
+        return "受限" if port == "limited" else ""  # 完整的名稱在圖上放不下
+
+    def define_outputs(self) -> tuple[PortSpec, ...]:
+        return (*self.spec.outputs, _POWER) if self.params["heat"] else self.spec.outputs
+
+    def define_dependencies(self) -> Mapping[str, Sequence[str]]:
+        # 電源電流不受電源電壓影響，有內阻的電源才不會形成代數迴路；沒有導通電阻時，負載電流也不影響電壓。
+        drop = ("i",) if self.params["resistance"] > 0 else ()
+        used = {
+            "v": ("duty", "supply", *drop),
+            "i_supply": ("duty", "i"),
+            "limited": ("duty",),
+            "power": ("i",),
+        }
+        return {p.name: used[p.name] for p in self.define_outputs()}
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        duty, supply, current = u
+        resistance, maximum = self.params["resistance"], self.params["maximum"]
+        voltage = drawn = limited = heat = None
+        if duty is not None:
+            limited = np.bool_(abs(duty) > maximum)
+            used = np.minimum(np.maximum(duty, -maximum), maximum)
+            if supply is not None:
+                voltage = used * supply
+                if resistance > 0:
+                    voltage = None if current is None else voltage - resistance * current
+            if current is not None:
+                drawn = np.float64(used * current)
+        if current is not None:
+            heat = np.float64(resistance * current * current)
+        return (voltage, drawn, limited, heat)[: len(self.output_ports)]
+
+    def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
+        maximum = self.params["maximum"]
+        return np.array([u[0] - maximum, u[0] + maximum])  # 斜率在此改變
+
+
+BLOCKS: tuple[type[Block], ...] = (Resistor, Inductor, SeriesRL, Capacitor, Source, HBridge)

@@ -537,7 +537,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [傳動](blocks/transmission.md)：齒輪、皮帶與鏈條、齒條與皮帶滑台、螺桿，可以包含負載的慣量與效率（包含自鎖）。在模組面板中同樣列在「機械」。
 - [連桿機構](blocks/linkage.md)：滑塊曲柄，用於往復式的泵、壓縮機、沖床與引擎，可以包含滑塊的質量與摩擦。同樣列在「機械」。
 - [單擺，以及滑車與單擺](blocks/pendulum.md)：固定轉軸的擺（或單軸的機械手臂），以及吊車、倒單擺使用的滑車與單擺。同樣列在「機械」。
-- [電路](blocks/electrical.md)：電阻、電感、串聯的電阻與電感、電容、有內阻的電源。在模組面板中列在「電氣與馬達」。不能直接連接的接法（例如兩個電阻串聯）見[替代做法](blocks/electrical.md#不能直接連接時)。
+- [電路](blocks/electrical.md)：電阻、電感、串聯的電阻與電感、電容、有內阻的電源、H 橋（平均值）。在模組面板中列在「電氣與馬達」。不能直接連接的接法（例如兩個電阻串聯）見[替代做法](blocks/electrical.md#不能直接連接時)。
 - [自訂](blocks/custom.md)：Python 函數。
 - [硬體 I/O](blocks/hardware.md)：類比、數位、PWM 與伺服；可以使用模擬值、模擬裝置或控制板，尚未實機驗證。
 

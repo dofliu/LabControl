@@ -1,0 +1,83 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0001",
+    "stop_time": "0.04",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 5,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.sine",
+      "type_version": 1,
+      "name": "占空比",
+      "position": null,
+      "params": {
+        "amplitude": 1.2,
+        "frequency": 60
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.electrical.source",
+      "type_version": 1,
+      "name": "電源",
+      "position": null,
+      "params": {
+        "resistance": {"value": 200, "unit": "mohm"},
+        "voltage": {"value": 24, "unit": "V"}
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.electrical.h_bridge",
+      "type_version": 1,
+      "name": "H 橋",
+      "position": null,
+      "params": {
+        "heat": true,
+        "maximum": {"value": 95, "unit": "%"},
+        "resistance": {"value": 130, "unit": "mohm"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.electrical.series_rl",
+      "type_version": 1,
+      "name": "線圈",
+      "position": null,
+      "params": {
+        "inductance": {"value": 2, "unit": "mH"},
+        "resistance": 1.5
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "紀錄",
+      "position": null,
+      "params": {
+        "inputs": 6
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b3", "i_supply"], "to": ["b2", "i1"]},
+    {"from": ["b1", "y"], "to": ["b3", "duty"]},
+    {"from": ["b4", "i"], "to": ["b3", "i"]},
+    {"from": ["b2", "v"], "to": ["b3", "supply"]},
+    {"from": ["b3", "v"], "to": ["b4", "a"]},
+    {"from": ["b2", "v"], "to": ["b5", "u1"]},
+    {"from": ["b3", "v"], "to": ["b5", "u2"]},
+    {"from": ["b3", "i_supply"], "to": ["b5", "u3"]},
+    {"from": ["b3", "limited"], "to": ["b5", "u4"]},
+    {"from": ["b3", "power"], "to": ["b5", "u5"]},
+    {"from": ["b4", "i"], "to": ["b5", "u6"]}
+  ]
+}
