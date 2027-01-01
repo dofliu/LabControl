@@ -283,6 +283,16 @@ CASES = [
         },
     ),
     (
+        "sensors.imu",
+        {
+            "x": Quantity(12, "cm"),
+            "y": -0.3,
+            "mounting": Quantity(-7, "deg"),
+            "direction": "cw",
+            "gravity": 9.79,
+        },
+    ),
+    (
         "mechanical.mass",
         {
             "mass": Quantity(700, "g"),
