@@ -1,0 +1,91 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "0.0001",
+    "stop_time": "0.6",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 5,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "電源電壓",
+      "position": [0, 0],
+      "params": {
+        "final_value": {"value": 12, "unit": "V"},
+        "initial_value": {"value": 0, "unit": "V"},
+        "step_time": {"value": 20, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.sources.step",
+      "type_version": 1,
+      "name": "加工阻力",
+      "position": [0, 220],
+      "params": {
+        "final_value": {"value": 0.5, "unit": "N*m"},
+        "initial_value": {"value": 0, "unit": "N*m"},
+        "step_time": {"value": 250, "unit": "ms"}
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.motors.dc_motor",
+      "type_version": 1,
+      "name": "馬達",
+      "position": [180, 0],
+      "params": {
+        "constant": {"value": 23.4, "unit": "mN*m/A"},
+        "inductance": {"value": 0.24, "unit": "mH"},
+        "inertia": {"value": 11.1, "unit": "g*cm^2"},
+        "kinetic": {"value": 0.6084, "unit": "mN*m"},
+        "outside": true,
+        "resistance": {"value": 2.18, "unit": "ohm"},
+        "static": {"value": 1, "unit": "mN*m"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.mechanical.gear",
+      "type_version": 1,
+      "name": "減速機",
+      "position": [360, 0],
+      "params": {
+        "efficiency": {"value": 75, "unit": "%"},
+        "load": {"value": 0.002, "unit": "kg*m^2"},
+        "ratio": 27.6
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "position": [540, 0],
+      "params": {
+        "inputs": 5
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b4", "added"], "to": ["b3", "added"]},
+    {"from": ["b4", "friction"], "to": ["b3", "friction"]},
+    {"from": ["b4", "t1"], "to": ["b3", "t1"]},
+    {"from": ["b1", "y"], "to": ["b3", "v"]},
+    {"from": ["b3", "angle"], "to": ["b4", "angle1"]},
+    {"from": ["b2", "y"], "to": ["b4", "t2"]},
+    {"from": ["b3", "w"], "to": ["b4", "w1"]},
+    {"from": ["b4", "w2"], "to": ["b5", "u1"]},
+    {"from": ["b3", "i"], "to": ["b5", "u2"]},
+    {"from": ["b3", "w"], "to": ["b5", "u3"]},
+    {"from": ["b4", "angle2"], "to": ["b5", "u4"]},
+    {"from": ["b2", "y"], "to": ["b5", "u5"]}
+  ]
+}

@@ -38,6 +38,7 @@ NAMES = {
     "sg90_steps",
     "two_tank_level",
     "inverted_pendulum",
+    "geared_motor",
 }
 
 
@@ -89,6 +90,7 @@ def test_file_uses_only_builtin_blocks_and_has_no_problems(path):
 # 各示波器訊號由參數推導得到的單位；「-」是係數沒有記錄單位，因此不知道。
 UNITS = {
     "dc_motor_speed": "rad/s rad/s - A N*m",
+    "geared_motor": "rad/s A rad/s rad N*m",
     "inverted_pendulum": "m m 1",
     "mass_spring_damper": "N m m/s",
     "motor_on_board": "rad/s - - N*m",
@@ -518,3 +520,101 @@ def test_falling_pendulum_keeps_its_momentum_and_energy():
     kinetic = (CART + BALL) * v**2 / 2 + BALL * ROD * v * w * np.cos(angle)
     energy = kinetic + BALL * (ROD * w) ** 2 / 2 + BALL * GRAVITY * ROD * np.cos(angle)
     np.testing.assert_allclose(energy, energy[0], rtol=0, atol=2e-4)
+
+
+# --- 直流馬達經減速機帶動轉盤 ---
+
+# 資料手冊的數值（來源見 examples/README.md）；齒輪的慣量已在輸入側，因此和轉子相加。
+GEARED = {
+    "volts": 12.0,
+    "ohms": 2.18,
+    "henries": 0.24e-3,
+    "constant": 23.4e-3,
+    "rotor": (10.3 + 0.8) * 1e-7,
+    "static": 1e-3,
+    "friction": 23.4e-3 * 0.026,  # 無載電流 26 mA
+    "ratio": 138 / 5,
+    "efficiency": 0.75,
+    "table": 0.002,
+    "torque": 0.5,
+}
+POWER_ON, CUTTING = 0.02, 0.25
+
+
+def geared_steady(**changes):
+    """加上阻力後的穩態，由力矩與電壓平衡手算：輸出軸轉速 (rpm) 與電流 (A)。"""
+    p = GEARED | changes
+    current = (p["torque"] / p["ratio"] / p["efficiency"] + p["friction"]) / p["constant"]
+    speed = (p["volts"] - p["ohms"] * current) / p["constant"]
+    return speed / p["ratio"] * 30 / np.pi, current
+
+
+def geared_motion(times, **changes):
+    """以 SciPy 分三段積分：電流推不動轉子、空轉起動、加上阻力；傳回電流與馬達轉速。"""
+    p = GEARED | changes
+    k, inertia = p["constant"], p["rotor"] + p["table"] / p["ratio"] ** 2
+
+    def rates(_, x, moving, torque):
+        i, w = x
+        slope = (p["volts"] - p["ohms"] * i - k * w) / p["henries"]
+        resisting = p["friction"] + torque / p["ratio"] / p["efficiency"]
+        return slope, (k * i - resisting) / inertia if moving else 0.0
+
+    def slips(_, x, *__):
+        return k * x[0] - p["static"]
+
+    slips.terminal = True
+    found = np.zeros((2, len(times)))
+    x, start = np.zeros(2), POWER_ON
+    for stop, *phase in ((CUTTING, False, 0.0), (CUTTING, True, 0.0), (1.0, True, p["torque"])):
+        solution = solve_ivp(
+            rates,
+            (start, stop),
+            x,
+            method="DOP853",
+            args=phase,
+            events=None if phase[0] else slips,
+            dense_output=True,
+            max_step=2e-4,  # 中間時刻的內插也要夠準確
+            rtol=1e-11,
+            atol=1e-13,
+        )
+        inside = (times >= start) & (times <= solution.t[-1])
+        found[:, inside] = solution.sol(times[inside])
+        x, start = solution.y[:, -1], solution.t[-1]
+    return found
+
+
+@pytest.mark.parametrize(
+    "settings, tolerance",
+    [
+        ({}, 4e-3),  # 步長 0.1 ms 接近電氣時間常數 0.11 ms，起動時的誤差最大
+        ({"solver": "rk45", "rtol": 1e-9, "atol": 1e-12}, 1e-8),
+        ({"solver": "radau", "rtol": 1e-8, "atol": 1e-11}, 1e-7),
+    ],
+    ids=["file", "rk45", "radau"],
+)
+def test_geared_motor_matches_scipy(settings, tolerance):
+    t, found = simulate("geared_motor", **settings)
+    current, speed = geared_motion(t)
+    np.testing.assert_allclose(found["馬達：電流"], current, rtol=0, atol=5.5 * tolerance)
+    np.testing.assert_allclose(found["馬達：角速度"], speed, rtol=0, atol=510 * tolerance)
+    np.testing.assert_allclose(
+        found["減速機：輸出角速度"], speed / 27.6, rtol=0, atol=510 / 27.6 * tolerance
+    )
+    rpm, amperes = geared_steady()
+    assert found["減速機：輸出角速度"][-1] * 30 / np.pi == pytest.approx(rpm, rel=1e-5)
+    assert found["馬達：電流"][-1] == pytest.approx(amperes, rel=1e-5)
+
+
+def test_geared_motor_agrees_with_the_rest_of_the_datasheet():
+    """沒有用來建立模型的三個項目：無載轉速 4860 rpm、起動電流 5500 mA、堵轉力矩 129 mNm。"""
+    motor_only = {"減速機": {"ratio": 1e4}, "加工阻力": {"final_value": 0}}
+    _, found = simulate("geared_motor", motor_only)
+    assert found["馬達：角速度"][-1] * 30 / np.pi == pytest.approx(4860, rel=0.005)
+    assert found["馬達：電流"][-1] == pytest.approx(0.026, rel=1e-3)
+    stuck = {"馬達": {"static": 1.0}}  # 靜摩擦大到轉不動
+    _, found = simulate("geared_motor", stuck, stop_time="0.2")
+    assert np.all(found["馬達：角速度"] == 0)
+    assert found["馬達：電流"][-1] == pytest.approx(5.5, rel=0.002)
+    assert found["馬達：電流"][-1] * GEARED["constant"] == pytest.approx(0.129, rel=0.005)

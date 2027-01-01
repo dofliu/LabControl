@@ -513,7 +513,7 @@
 
 ## 從範例開始
 
-[`examples/`](../examples/README.md) 有九個可以直接執行的模型檔，涵蓋電路、機械、馬達控制、水槽液位、倒單擺與伺服機，以及兩組[匯入後分析的資料](../examples/README.md#匯入資料並分析)（振動與感測器校正）：
+[`examples/`](../examples/README.md) 有十個可以直接執行的模型檔，涵蓋電路、機械、馬達控制、馬達與減速機的選擇、水槽液位、倒單擺與伺服機，以及兩組[匯入後分析的資料](../examples/README.md#匯入資料並分析)（振動與感測器校正）：
 
 ```bash
 labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
@@ -755,6 +755,8 @@ print([part.name for part in parts.search("電阻")])
 - 「Python 程式」的分頁是相同的分析，由存檔的模型開始，可以複製到主控台或存成腳本。
 - 使用方塊圖中的參數，不包含操作面板的調整；有調整過的參數時會提醒。
 - 目前的限制：所有參數使用相同的分布，不能直接填入陣列的各個元素，也不能在圖中重疊每一次的波形。
+
+完整的例子見[馬達經減速機帶動轉盤](../examples/README.md#馬達經減速機帶動轉盤-geared_motorlcmodel)：以資料手冊的數值選擇減速比，再檢查公差。
 
 ### 以 Python 掃描參數
 

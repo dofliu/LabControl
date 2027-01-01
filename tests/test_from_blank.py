@@ -21,7 +21,7 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox
 from test_example_panels import curves, drag, run_past
 from test_examples import FOLDER, KI, KP, VOLTS, B, J, K, L, R, motor, second_order
 from test_main_window import WAIT, unlimited, wait_for
@@ -130,6 +130,10 @@ def enter(qtbot, field, content):
             before = field.currentIndex()
             qtbot.keyClick(field, Key.Key_Down)
             assert field.currentIndex() > before, f"沒有選項「{content}」"
+    elif isinstance(field, QCheckBox):
+        if field.isChecked() is not content:
+            qtbot.keyClick(field, Key.Key_Space)
+        assert field.isChecked() is content
     else:
         write(field, content)
 
