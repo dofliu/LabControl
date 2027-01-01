@@ -1,0 +1,101 @@
+{
+  "format": "labcontrol-part",
+  "format_version": 1,
+  "app_version": "0.5.0",
+  "id": "towerpro-sg90-akizuki",
+  "name": "SG90 舵機（秋月電子版本）",
+  "manufacturer": "TowerPro",
+  "description": "和 4.8 V 的版本尺寸與重量相同，但速度、死區與電壓的數值不同。這份資料手冊沒有列出脈波的週期。各批次的差異很大，須由實測修正。",
+  "type": "labcontrol.actuators.position_servo",
+  "type_version": 1,
+  "sources": {
+    "akizuki": {
+      "title": "SG90 9 g Micro Servo 資料手冊（秋月電子通商）",
+      "url": "https://akizukidenshi.com/goodsaffix/SG90_a.pdf",
+      "checked": "2027-01-01"
+    }
+  },
+  "params": {
+    "pulse_low": {
+      "value": {"value": 500, "unit": "us"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "angle_low": {
+      "value": {"value": -90, "unit": "deg"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "pulse_high": {
+      "value": {"value": 2400, "unit": "us"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "angle_high": {
+      "value": {"value": 90, "unit": "deg"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "lower": {
+      "value": {"value": -90, "unit": "deg"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "upper": {
+      "value": {"value": 90, "unit": "deg"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "max_speed": {
+      "value": {"value": 500, "unit": "deg/s"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "工作電壓 3.3 V (~6 V)，資料手冊沒有寫明是哪個電壓的數值",
+      "source": "akizuki",
+      "quote": "Operating speed: 0.12 s/60 degree",
+      "note": "60° / 0.12 s = 500°/s。"
+    },
+    "dead_band": {
+      "value": {"value": 1, "unit": "us"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Dead band width: 1 µs",
+      "note": "其他版本的資料手冊是 10 µs；須由實測確認。"
+    },
+    "stall_torque": {
+      "value": {"value": 1.8, "unit": "kgf*cm"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "工作電壓 3.3 V (~6 V)，資料手冊沒有寫明是哪個電壓的數值",
+      "source": "akizuki",
+      "quote": "Stall torque: 1.8 kgf·cm",
+      "note": ""
+    }
+  }
+}

@@ -627,6 +627,83 @@ print(model.inner(second).node(gain).params["gain"])
 
 `labcontrol library 資料夾` 列出模組庫的內容，並指出無法使用的檔案。`labcontrol check 模型檔 --library 資料夾` 另外列出模型和模組庫不同的地方，不影響能否模擬。省略資料夾時使用環境變數 `LABCONTROL_LIBRARY` 指定的位置，沒有設定時是使用者資料夾下的 `LabControl/library`。
 
+## 元件規格庫
+
+規格庫記錄元件的參數、單位、典型值或保證值、公差、來源與查閱日期，可以直接填入對應的模組。目前以 Python 套用，以命令列查閱；圖形介面尚未完成。
+
+```bash
+labcontrol parts                # 列出全部的元件
+labcontrol parts sg90 --detail  # 搜尋，並列出參數、資料手冊的原文與來源
+```
+
+內建的元件只有 SG90 舵機，分成兩份，因為查到的資料手冊數值不同：
+
+| 識別碼 | 速度 | 死區 | 更新週期 | 堵轉力矩 |
+|---|---|---|---|---|
+| `towerpro-sg90-4v8` | 0.1 s/60° | 10 µs | 20 ms | 1.8 kgf·cm |
+| `towerpro-sg90-akizuki` | 0.12 s/60° | 1 µs | 沒有資料 | 1.8 kgf·cm |
+
+兩份都是轉載的資料手冊，不是原廠的網頁，也沒有和實體比對。請由實測決定要使用哪一份，或加入自己量測的元件。
+
+### 套用與加入元件
+
+```python
+from datetime import date
+
+from labcontrol.apps.partlibrary import (
+    Basis, PartLibrary, PartValue, Source, Tolerance, apply, new_part
+)
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.core.units import Quantity
+
+library = load_library()
+parts = PartLibrary("my_parts", library)  # 內建的元件，加上這個資料夾中自己的元件
+
+model = Model(library)
+servo = model.add("labcontrol.actuators.position_servo", "舵機")
+for row in apply(model, servo, parts.get("towerpro-sg90-akizuki")):
+    if row.item is None:
+        print(f"{row.param.label}：沒有資料，維持 {row.current}")
+print(model.node(servo).params["max_speed"])
+
+mine = new_part(
+    library,
+    "4.7 kΩ 電阻",
+    "labcontrol.electrical.resistor",
+    {
+        "resistance": PartValue(
+            Quantity(4.7, "kohm"), Basis.NOMINAL, source="色碼", tolerance=Tolerance(5, 5)
+        )
+    },
+    {"色碼": Source("電阻上的色碼：黃紫紅金", "", date(2027, 1, 1))},
+)
+parts.add(mine)
+print([part.name for part in parts.search("電阻")])
+```
+
+輸出：
+
+```text
+更新週期：沒有資料，維持 0.02
+更新偏移：沒有資料，維持 0.0
+初始角度：沒有資料，維持 0.0
+正負號：沒有資料，維持 
+500 deg/s
+['4.7 kΩ 電阻']
+```
+
+- **沒有列出的參數是「沒有資料」**，套用時保留模型中的值，不會填入猜測的數值。請逐一確認它們是否適合這個元件。
+- 名稱、位置與連線都不變；任何一個數值不合規定時，整個模組都不變。
+- 每個數值都要寫明單位，並符合模組的範圍。`Basis` 分成典型值、標稱值、保證的最小值與保證的最大值。
+- 公差寫成 `Tolerance(減, 加, 單位)`，省略單位時是 %。溫度不能用 %，改用溫差，例如 `Tolerance(2, 2, "K")`。沒有公差的資料時省略，顯示為「公差沒有資料」，不會當成 0。
+- 自己的元件可以沒有來源，查看時會標明「沒有來源」；內建的元件一定有來源與原文。
+- 文字參數（例如正負號與程式碼）不能列入規格。
+- 規格檔（`.lcpart`）是 JSON 文字檔，可以直接修改或分享。自己的檔案不能取代內建的元件；無法使用的檔案由 `labcontrol parts` 指出。
+- 模型檔不會記錄數值取自哪個元件；規格庫改變時，已套用的模型也不會跟著改變。
+
+`labcontrol parts` 省略 `--folder` 時，使用環境變數 `LABCONTROL_PARTS` 指定的資料夾，沒有設定時是使用者資料夾下的 `LabControl/parts`。
+
 ## 執行中暫停、單步與調整倍速
 
 `Execution` 在背景執行模擬，不必等到結束才能操作。以下接續[下一節](#存檔與載入)建立的 `simulation`；一個模擬同時只能由一個 `Execution` 執行：

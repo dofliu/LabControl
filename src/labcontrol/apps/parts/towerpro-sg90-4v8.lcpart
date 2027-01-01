@@ -1,0 +1,115 @@
+{
+  "format": "labcontrol-part",
+  "format_version": 1,
+  "app_version": "0.5.0",
+  "id": "towerpro-sg90-4v8",
+  "name": "SG90 舵機（4.8 V）",
+  "manufacturer": "TowerPro",
+  "description": "9 g 的小型位置伺服。查到的都是轉載的資料手冊，沒有找到原廠的網頁；各版本與批次的差異很大，也有仿製品，須由實測修正。",
+  "type": "labcontrol.actuators.position_servo",
+  "type_version": 1,
+  "sources": {
+    "friendlywire": {
+      "title": "SG90 9 g Micro Servo 資料手冊（FriendlyWire 提供的副本）",
+      "url": "https://www.friendlywire.com/projects/ne555-servo-safe/SG90-datasheet.pdf",
+      "checked": "2027-01-01"
+    },
+    "akizuki": {
+      "title": "SG90 9 g Micro Servo 資料手冊（秋月電子通商）",
+      "url": "https://akizukidenshi.com/goodsaffix/SG90_a.pdf",
+      "checked": "2027-01-01"
+    }
+  },
+  "params": {
+    "pulse_low": {
+      "value": {"value": 500, "unit": "us"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": "另一份來源的規格表列出 500-2400 µs，但內文寫 1 與 2 ms 對應 -90° 與 90°，互相矛盾；須由實測確認。"
+    },
+    "angle_low": {
+      "value": {"value": -90, "unit": "deg"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "pulse_high": {
+      "value": {"value": 2400, "unit": "us"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": "另一份來源的規格表列出 500-2400 µs，但內文寫 1 與 2 ms 對應 -90° 與 90°，互相矛盾；須由實測確認。"
+    },
+    "angle_high": {
+      "value": {"value": 90, "unit": "deg"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "lower": {
+      "value": {"value": -90, "unit": "deg"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "upper": {
+      "value": {"value": 90, "unit": "deg"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "akizuki",
+      "quote": "Position \"0\" (1.45 ms pulse) is middle, \"90\" (～2.4 ms pulse) is all the way to the right, \"-90\" (～ 0.5 ms pulse) is all the way left.",
+      "note": ""
+    },
+    "max_speed": {
+      "value": {"value": 600, "unit": "deg/s"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "4.8 V，無負載",
+      "source": "friendlywire",
+      "quote": "Operating speed: 0.1 s/60 degree；Speed: 4.8V: 0.10 sec/60°",
+      "note": "60° / 0.1 s = 600°/s。無負載是一般的量測方式，原文沒有寫明。"
+    },
+    "dead_band": {
+      "value": {"value": 10, "unit": "us"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "friendlywire",
+      "quote": "Dead band width: 10 μs",
+      "note": ""
+    },
+    "period": {
+      "value": {"value": 20, "unit": "ms"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "",
+      "source": "friendlywire",
+      "quote": "Pulse Cycle: ca. 20 ms",
+      "note": "實際由送出脈波的控制板決定。"
+    },
+    "stall_torque": {
+      "value": {"value": 1.8, "unit": "kgf*cm"},
+      "basis": "typical",
+      "tolerance": null,
+      "conditions": "4.8 V，資料手冊沒有寫明測試條件",
+      "source": "friendlywire",
+      "quote": "Stall torque: 1.8 kgf·cm；Torque: 4.8V: 25.0 oz-in (1.80 kg-cm)",
+      "note": ""
+    }
+  }
+}

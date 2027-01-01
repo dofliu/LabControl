@@ -153,6 +153,27 @@ def _show_user_library(folder: str | None) -> int:
     return 1 if library.problems else 0
 
 
+def _show_parts(text: str, folder: str | None, detail: bool) -> int:
+    from labcontrol.apps.partlibrary import PartLibrary, default_folder, describe
+    from labcontrol.blocks.library import load_library
+
+    registry = load_library()
+    library = PartLibrary(folder or default_folder(), registry)
+    print(visible(f"使用者的元件：{library.folder}"))
+    parts = library.search(text)
+    for part in parts:
+        if detail:
+            print(visible(f"\n{describe(part, registry)}"))
+        else:
+            label = registry.get(part.type_id).spec.label
+            origin = "內建" if part.builtin else "使用者加入"
+            print(visible(f"  {part.name}（{part.id}，{label}，{origin}）"))
+    print(f"共 {len(parts)} 個元件")
+    for problem in library.problems:
+        print(visible(f"[無法使用] {problem}"))
+    return 1 if library.problems else 0
+
+
 def _check(args: argparse.Namespace) -> int:
     from labcontrol.apps import userlibrary
     from labcontrol.apps.checking import code_listing, count_text, examine
@@ -403,6 +424,11 @@ def build_parser() -> argparse.ArgumentParser:
     library = commands.add_parser("library", help="列出使用者模組庫的模組")
     library.add_argument("folder", metavar="資料夾", nargs="?", help="省略時使用預設的模組庫")
 
+    parts = commands.add_parser("parts", help="搜尋元件規格庫，並查看數值的來源")
+    parts.add_argument("text", metavar="文字", nargs="?", default="", help="省略時列出全部的元件")
+    parts.add_argument("--detail", action="store_true", help="列出參數、公差與來源")
+    parts.add_argument("--folder", metavar="資料夾", help="使用者的元件，省略時使用預設的")
+
     run = commands.add_parser("run", help="執行模型檔，每個記錄模組輸出一個 CSV")
     run.add_argument("model", metavar="模型檔")
     run.add_argument("-o", "--output", metavar="資料夾", default=".", help="預設為目前的資料夾")
@@ -451,6 +477,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _show_devices()
             case "library":
                 return _show_user_library(args.folder)
+            case "parts":
+                return _show_parts(args.text, args.folder, args.detail)
             case "check":
                 return _check(args)
             case "controller":

@@ -34,6 +34,9 @@ serial = "labcontrol.io.serial_port:SerialDriver"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"labcontrol.apps" = ["parts/*.lcpart"]
+
 [tool.setuptools.dynamic]
 version = { attr = "labcontrol.__version__" }
 
