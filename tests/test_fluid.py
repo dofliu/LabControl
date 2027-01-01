@@ -31,6 +31,30 @@ def flow(block, a, b=0.0, *more):
     return block.outputs(0.0, (a, b, *more), NONE, NONE)[0]
 
 
+@pytest.mark.parametrize("transition", [0, 10])
+def test_undefined_pressure_is_not_zero_flow(transition):
+    """NaN 要傳到引擎，才會指出來源；當成沒有流量時，模擬會以錯誤的結果完成。"""
+    valve = Valve("閥", {"transition": transition})
+    pump = Pump("泵", {})
+    for a, b in ((math.nan, 0.0), (0.0, math.nan)):
+        assert math.isnan(flow(valve, a, b, 1.0)) and math.isnan(flow(pump, a, b, 12.0))
+    assert math.isnan(flow(pump, 0.0, 0.0, math.nan))
+    assert flow(valve, 5.0, 5.0, 1.0) == 0
+
+
+@pytest.mark.parametrize("kind", [VALVE, PUMP, PIPE, "pneumatic.valve"])
+def test_undefined_pressure_is_reported_with_its_origin(kind):
+    net = Net()
+    minus = net.add("sources.constant", "負數", {"value": -1.0})
+    root = net.add("math.function", "開根號", {"function": "sqrt"}, u=(minus, "y"))
+    link = net.add(kind, "連接", a=1e5, b=(root, "y"))
+    if kind == PUMP:
+        net.join(link, drive=12.0)
+    total = net.add("continuous.integrator", "積分", u=(link, "q"))
+    with pytest.raises(LabControlError, match="開根號"):
+        net.run((total, "y"), stop=1, step="0.1")
+
+
 # --- 水槽 ---
 
 

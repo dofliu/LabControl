@@ -48,6 +48,14 @@ def nozzle(area, high, low, temperature=293.15):
 # --- 閥 ---
 
 
+@pytest.mark.parametrize("sizing", ["conductance", "area"])
+def test_undefined_pressure_is_not_zero_flow(sizing):
+    """NaN 要傳到引擎，才會指出來源。"""
+    for a, b in ((math.nan, ATM), (5e5, math.nan)):
+        assert math.isnan(flow({"sizing": sizing}, a, b))
+    assert flow({"sizing": sizing}, ATM, ATM) == 0
+
+
 def test_flow_formula_by_hand():
     """C 是 2 dm³/(s·bar)，上游絕對壓力 7 bar：阻塞時是 14 dm³/s 的標準狀態空氣，16.59 g/s。"""
     params = {"conductance": Quantity(2, "dm**3/(s*bar)"), "critical": 0.3, "transition": 0}

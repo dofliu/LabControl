@@ -616,8 +616,7 @@ class _Study:
         values = self.values[index][np.isfinite(self.values[index])]
         if not len(values):
             return None
-        bins = min(40, max(5, math.ceil(math.sqrt(len(values)))))
-        counts, edges = np.histogram(values, bins)
+        counts, edges = _histogram(values)
         top = float(counts.max())
         span = float(edges[-1] - edges[0])
         metric = self.settings.metrics[index]
@@ -683,6 +682,18 @@ class _Study:
             kind = names.temperature(i)
             found.append(Variable(name, self.values[i], names.unit(i), None, kind, note=note))
         return tuple(found)
+
+
+def _histogram(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """每個區間的個數與邊界。"""
+    bins = min(40, max(5, math.ceil(math.sqrt(len(values)))))
+    low, high = float(values.min()), float(values.max())
+    size = max(abs(low), abs(high))
+    if high - low > max(1e-12 * size, 1e-300):
+        return np.histogram(values, bins)
+    # 只差捨入誤差，不能再細分：改用前後 5% 的範圍，區間取奇數個，數值才會全部在正中央。
+    half = 0.05 * size if size > 1e-300 else 0.5
+    return np.histogram(values, bins | 1, (low - half, high + half))
 
 
 def _plain(value: Any) -> Any:

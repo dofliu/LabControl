@@ -339,7 +339,7 @@ class Valve(_Link):
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         drop, opening = u[0] - u[1], min(max(u[2], 0.0), 1.0)
         size = math.hypot(drop, self._transition)
-        root = drop / math.sqrt(size) if size > 0 else 0.0
+        root = drop / math.sqrt(size) if size else 0.0  # NaN 照常傳出
         return (np.float64(self._size * opening * root),)
 
     def zero_crossings(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> np.ndarray:
@@ -522,7 +522,7 @@ class Pump(_Link):
         first = self._linear * speed
         size = math.hypot(excess, self._transition)
         below = first + math.sqrt(first * first + 4 * self._square * size)
-        return 2 * excess / below if below > 0 else 0.0
+        return 2 * excess / below if below else 0.0  # NaN 照常傳出
 
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         flow = self._flow(u)

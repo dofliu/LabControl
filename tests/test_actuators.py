@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
+from test_mechanical import Net, tight
 
 from labcontrol.blocks.library import load_library
 from labcontrol.core.block import InitContext
@@ -723,6 +724,23 @@ def test_load_ports_units_and_marks():
         assert caught.value.fix
     with pytest.raises(ParameterError, match="會改變埠"):
         servo.tune({"signs": "-"})
+
+
+@pytest.mark.parametrize("solver", ["rk45", "dop853", "radau"])
+@pytest.mark.parametrize(
+    ("stall", "step"), [(0.25, "0.125"), (0.3, "0.1"), (0.2, "0.1"), (0.25, "0.1")]
+)
+def test_load_that_passes_exactly_through_the_stall_torque(stall, step, solver):
+    """負載以 1 N·m/s 增加，剛好在某一步或零交越的時刻等於堵轉力矩，之後立刻開始被推動。
+
+    推動的速度是 ``2 (負載 / 堵轉力矩 − 1)`` rad/s，因此角度是 ``(t − t₀)² / t₀``。
+    """
+    params = {"signs": "+", "stall_torque": stall, "max_speed": 2.0, "period": 10}
+    net = Net()
+    load = net.add("sources.ramp", "負載", {"slope": 1.0})
+    servo = net.add("actuators.position_servo", "伺服", params, u=1.5e-3, t1=(load, "y"))
+    t, angle = net.run((servo, "y"), stop=0.5, step=step, solver=solver, **tight(solver))
+    assert angle == pytest.approx(np.maximum(t - stall, 0) ** 2 / stall, abs=1e-12)
 
 
 @pytest.mark.parametrize("pulse", [1e-3, 1.8e-3])

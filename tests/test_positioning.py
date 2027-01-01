@@ -1,6 +1,7 @@
 """速度上限、延遲與死區的估計：以已知的參數加上量測誤差，確認真正的值在不確定度以內。"""
 
 import re
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -513,10 +514,13 @@ def test_stopping_at_the_edge_of_the_band():
 
 @pytest.mark.parametrize("band, most", [(10, 4), (2, 6)])
 def test_dead_band_from_a_compressed_video(tmp_path, band, most):
-    """由影片檔走完：不填讀值的誤差。影片是程式畫出的，不是實際拍攝。"""
+    """由影片檔走完：不填讀值的誤差。影片是程式畫出的，不是實際拍攝。
+
+    使用 MPEG-4：x264 壓縮相同的影像，每次的檔案可能不同，標示的誤差也在 2 到 8 µs 之間改變。
+    """
     pytest.importorskip("av")
     from test_tracking import PIVOT, draw, marker_at, on_arm, pixels
-    from test_video import even, record
+    from test_video import record
 
     from labcontrol.analysis.tracking import track
     from labcontrol.analysis.video import open_video
@@ -526,7 +530,8 @@ def test_dead_band_from_a_compressed_video(tmp_path, band, most):
     for place in places:
         image = ndimage.gaussian_filter(draw(on_arm(place)), (0.8, 0.8, 0))
         images += [pixels(image + random.normal(0, 8, image.shape)) for _ in range(20)]
-    video = open_video(record(tmp_path / "死區.mp4", even(len(images)), images=images))
+    form = {"codec": "mpeg4", "base": Fraction(1, 30), "options": {"b": "2000000"}}
+    video = open_video(record(tmp_path / "死區.mp4", range(len(images)), images=images, **form))
     time = video.times_at(30)
     marker = marker_at(video.frame(0).image, on_arm(places[0]))
     angle = track(video.frames(), marker).angle(time, PIVOT, pivot_error=0).value.to("deg")

@@ -27,6 +27,7 @@ _CATEGORY = "感測與致動"
 _ARRIVED = 1e-9
 # 變化剛好等於死區時不動作，不受捨入誤差影響。
 _TOLERANCE = 1 + 1e-9
+_TINY = np.finfo(np.float64).smallest_subnormal
 _TORQUE = PortSpec("t", "力矩", unit="N*m", feedthrough=False)
 
 
@@ -205,7 +206,8 @@ class PositionServo(Block):
         angle, pull = xc[0], self._pull(u)
         goal, drive, contact, low, high = xd[:5]
         # 正負號使停住時是正、轉動時是負，離開上下限時是正、擋住時是負；切換後就在正確的一側。
-        held = (angle - goal) * drive if drive else 1 - abs(pull)
+        # 負載剛好等於堵轉力矩時仍停住，因此不可以是 0：引擎把 0 當成已經切換，之後就不再停下。
+        held = (angle - goal) * drive if drive else 1 - abs(pull) or _TINY
         free = -contact * (drive + pull) if contact else min(high - angle, angle - low)
         return np.array([held, free], dtype=float)
 

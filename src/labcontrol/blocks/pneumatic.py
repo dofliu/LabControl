@@ -311,10 +311,10 @@ class _Restriction(Block):
     def _flow(self, a: float, b: float) -> float:
         """全開時由 ``a`` 到 ``b`` 的質量流量。"""
         a, b = max(a, 0.0), max(b, 0.0)
+        drop = abs(a - b)
+        if not drop > 0:
+            return drop  # 0，或 NaN：不可以當成沒有流量，引擎才會指出來源
         high, low = max(a, b), min(a, b)
-        drop = high - low
-        if drop <= 0:
-            return 0.0
         part = 1.0
         if low > self._limit * high:
             lost = drop / high  # 1 − 壓力比；直接相減，壓差很小時才準確

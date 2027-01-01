@@ -44,6 +44,14 @@ def drive(net, steps, motor=None, driver=None, supply=24.0, current=None, **inpu
     return block, chip
 
 
+def test_undefined_supply_is_not_unlimited():
+    """NaN 的電源要傳到引擎，才會指出來源，不可以當成電壓足夠。"""
+    va, vb, drawn, _ = StepperDriver("驅動器", {}).outputs(
+        0.0, (0.0, 1.0, math.nan, 0.1, 0.0), np.zeros(0), np.zeros(1)
+    )
+    assert math.isnan(va) and math.isnan(vb) and math.isnan(drawn)
+
+
 # --- 線圈與力矩的手算 ---
 
 
