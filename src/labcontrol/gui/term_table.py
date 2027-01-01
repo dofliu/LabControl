@@ -45,6 +45,30 @@ class EditTable(QTableWidget):
             self.editItem(item)
 
 
+class EntryTable(EditTable):
+    """第一欄是名稱、不能修改；內容改變時發出 ``edited``。"""
+
+    edited = Signal()
+
+    def __init__(self, titles: Sequence[str], widths: Sequence[int], height: int) -> None:
+        super().__init__(titles, height)
+        self.verticalHeader().setDefaultSectionSize(26)
+        self.horizontalHeader().setStretchLastSection(True)
+        for column, width in enumerate(widths):
+            self.setColumnWidth(column, width)
+
+    def put(self, row: int, column: int, text: str, *, editable: bool = False) -> None:
+        item = QTableWidgetItem(text if editable else visible(text))
+        flags = Qt.ItemFlag.ItemIsEnabled
+        if editable:
+            flags |= Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsSelectable
+        item.setFlags(flags)
+        if text and not editable:  # 提示會被當成 HTML；名稱可能來自別人的檔案
+            safe = visible(text).replace("&", "&amp;").replace("<", "&lt;")
+            item.setToolTip(f"<span>{safe}</span>")
+        self.setItem(row, column, item)
+
+
 class TermTable(EditTable):
     """最後一欄是溫度的種類，需要時才顯示；``widths`` 是沒有顯示與顯示時各欄的寬度。"""
 

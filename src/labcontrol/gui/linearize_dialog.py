@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from threading import Event
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -33,7 +33,7 @@ from labcontrol.core.errors import visible
 from labcontrol.core.signals import describe_shape
 from labcontrol.engine.linearization import SignalChoice, SignalKey, StateChoice
 from labcontrol.gui.analysis_dialog import AnalysisDialog, options
-from labcontrol.gui.term_table import EditTable
+from labcontrol.gui.term_table import EntryTable
 
 _TITLES = ("訊號", "輸入", "輸出", "平衡條件", "數值", "單位")
 _NAME, _INPUT, _OUTPUT, _ROLE, _VALUE, _UNIT = range(len(_TITLES))
@@ -183,31 +183,7 @@ class LinearizeDialog(AnalysisDialog):
         super().done(result)
 
 
-class _Table(EditTable):
-    """第一欄是名稱、不能修改；內容改變時發出 ``edited``。"""
-
-    edited = Signal()
-
-    def __init__(self, titles: Sequence[str], widths: Sequence[int], height: int) -> None:
-        super().__init__(titles, height)
-        self.verticalHeader().setDefaultSectionSize(26)
-        self.horizontalHeader().setStretchLastSection(True)
-        for column, width in enumerate(widths):
-            self.setColumnWidth(column, width)
-
-    def put(self, row: int, column: int, text: str, *, editable: bool = False) -> None:
-        item = QTableWidgetItem(text if editable else visible(text))
-        flags = Qt.ItemFlag.ItemIsEnabled
-        if editable:
-            flags |= Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsSelectable
-        item.setFlags(flags)
-        if text and not editable:  # 提示會被當成 HTML；名稱可能來自別人的檔案
-            safe = visible(text).replace("&", "&amp;").replace("<", "&lt;")
-            item.setToolTip(f"<span>{safe}</span>")
-        self.setItem(row, column, item)
-
-
-class SignalTable(_Table):
+class SignalTable(EntryTable):
     """每個訊號一列：是否當成輸入或輸出，以及尋找平衡點時的條件。"""
 
     def __init__(self, signals: Sequence[SignalChoice], before: Mapping[object, SignalRow]) -> None:
@@ -289,7 +265,7 @@ class SignalTable(_Table):
         }
 
 
-class StateTable(_Table):
+class StateTable(EntryTable):
     """尋找平衡點時，各模組狀態的起始值；空白表示使用模組的初始值。"""
 
     def __init__(self, states: Sequence[StateChoice], before: Mapping[object, str]) -> None:

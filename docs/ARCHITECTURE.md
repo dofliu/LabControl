@@ -9,7 +9,7 @@
 | 層（由上往下） | 內容 | 狀態 |
 |---|---|---|
 | `gui` | 方塊圖編輯器、操作面板、分析工作台、裝置管理 | 主視窗（開啟模型檔、執行控制、波形圖、方塊圖的顯示、移動、加入、連接、修改與刪除、訊號目前值、操作面板、錯誤顯示、自訂程式碼的同意、工作區視窗、匯入精靈、主控台、模擬裝置的連線與緊急停止）已實作；其餘未實作 |
-| `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、元件規格庫（`apps/partlibrary.py`）、參數掃描（`apps/sweep.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
+| `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、元件規格庫（`apps/partlibrary.py`）、參數掃描（`apps/sweep.py`）、公差分析（`apps/tolerance.py`）、兩者的介面使用的部分（`apps/sweep_tool.py`）、交給分析的模型副本（`apps/modelsource.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、感測器的共同特性、編碼器、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、電路、馬達、流體、氣壓、熱、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
@@ -344,7 +344,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - **模型檔不記錄數值取自哪個元件**：套用後還可以修改個別的參數，紀錄會變得不正確。要確認時開啟規格庫，逐項和目前的值比較。
 - **介面**（`gui/parts_dialog.py`、`MainWindow._show_parts`）：修改經過畫布的 `update_block`，和以設計的結果更新控制器共用 `_replace_params`，因此復原、各層子系統與放棄操作面板的調整都相同。「套用」不使用 `AcceptRole`：Qt 會把它自動設為預設按鈕，在搜尋欄按 Enter 就會改到模型。
 
-### 參數掃描（核心已實作）
+### 參數掃描（已實作）
 
 程式在 `apps/sweep.py`，不依賴 Qt。`run_sweep` 依序以每一列參數模擬，由紀錄取得指標。
 
@@ -358,7 +358,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - 訊號先換算成指定的單位再計算，溫度的絕對值、均方根值與差值才有明確的意義。
 - 目前依序執行，沒有使用多個處理器。結果只保留指標，完整的紀錄由 `on_case` 取得，避免占用大量記憶體。
 
-### 公差分析（核心已實作）
+### 公差分析（已實作）
 
 程式在 `apps/tolerance.py`，不依賴 Qt。只產生各次的參數與整理結果，模擬全部由 `run_sweep` 執行，因此失敗、中斷與指標的規則相同。
 
@@ -368,6 +368,14 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - **影響最大的參數**以最小平方的直線估計，標準差使用分布的理論值而不是樣本的標準差，因此線性的例子和誤差傳遞的公式完全相同，不受抽樣誤差影響。以調整後的 R² 判斷直線是否適合；沒有另外計算參數之間的互相影響。
 - 合格比例的區間使用 Clopper–Pearson，全部合格時仍有意義。上下限的組合不是抽樣，因此不提供區間、平均與標準差。
 - 假設參數互不相關，不支援同一批元件一起偏移的情形。
+
+**介面**（`apps/sweep_tool.py`、`gui/sweep_dialog.py`，參數掃描與公差分析共用）：
+
+- 沿用運算工作台的對話框，但**按「執行」才開始**，不在設定改變時自動計算：一次分析可能要幾分鐘。修改設定後保留先前的結果並註明，才不會因為誤改一格就失去。
+- 執行中鎖住設定；取消時保留已經完成的各次。Esc 與「關閉」第一次只取消，第二次才關閉；自訂程式碼停住而不能取消時，仍然可以離開。
+- **背景執行緒每計算 5 ms 讓出 0.5 ms**。沒有讓出時，畫面每執行一小段都要等待直譯器鎖，開始後的重畫停頓約 0.3 到 0.5 秒；讓出後約 0.05 秒，執行時間增加約一成。進度存放在和 Qt 無關的物件，對話框不會在背景執行緒中被釋放。
+- 數值以「1 到 4，共 7 個」表示平均分布，不使用冒號的寫法，因為「起點:間隔:終點」與「起點:終點:個數」容易混淆。公差須寫明 % 或單位，不猜測。
+- 圖、表格、變數與程式的名稱都由同一個 `_Names` 產生，主控台執行程式後得到逐位元相同的變數。
 
 ### 編譯（已實作）
 
@@ -1165,7 +1173,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - 在背景執行緒計算，同一時間只有一件，並只留下最後一次的設定。計算完成前與發生錯誤時不能加入工作區，也不留下先前的結果，以免被當成目前設定的結果。
 - 對話框關閉後才把變數交給工作區，因此沿用原有的名稱詢問與復原；取消詢問時回到對話框，設定仍保留。
 - **系統的輸入**（`apps/system_tool.py`、`gui/system_dialog.py`）沿用相同的對話框。修改時，欄位的文字使用最短而能還原相同數值的寫法；係數沒有改變時沿用原本的系統物件，因此由計算得到的系統改名後不會變。檢視（`gui/system_view.py`）和對話框共用 `summary`。
-- **模型線性化**（`apps/linearize_tool.py`、`gui/linearize_dialog.py`）是工作區視窗中唯一讀取模型的分析。主視窗交出模型的副本（`ModelSource`），自訂程式碼由主視窗原有的流程取得同意；引擎另外建立模組，因此執行中也可以使用，也不會寫入裝置。使用模型中的參數，不套用操作面板的調整，結果才和存檔的模型及顯示的程式相同。上次的選擇以識別碼與名稱對應。
+- **模型線性化**（`apps/linearize_tool.py`、`gui/linearize_dialog.py`）和參數掃描一樣讀取主視窗的模型。主視窗交出模型的副本（`apps/modelsource.py` 的 `ModelCopy`，各分析再加上自己需要的清單），自訂程式碼由主視窗原有的流程取得同意；引擎另外建立模組，因此執行中也可以使用，也不會寫入裝置。使用模型中的參數，不套用操作面板的調整，結果才和存檔的模型及顯示的程式相同。上次的選擇以識別碼與名稱對應。
 - **系統的組合**（`apps/compose_tool.py`、`gui/compose_dialog.py`）以表格列出系統與倍率，不用一個算式：順序與回授的位置看得到，也不必處理算式的語法。回授分成前向與回授兩條路徑，控制器、受控體與感測器一次就能接好。計算與程式的文字由同一個走訪產生，避免兩者的順序不同。移除相消的部分時，一律先列出移除前的穩定性，因為移除後的系統看不出內部仍會變大；這項紀錄也寫入系統的說明。
 - 模擬到工作點可能很久，因此設定改變或關閉對話框時中止（`operating_point` 的 `cancelled`），其他分析的計算仍不能中途取消。
 - **頻域分析**（`apps/frequency_tool.py`、`gui/frequency_dialog.py`）由 `workspace.systems` 選擇系統，沿用相同的對話框；多個輸入與輸出時，「元素」的欄位改為選擇一組。由使用者指定系統是開迴路或整個系統，不猜測，因為由係數無法分辨，而選錯時裕度沒有意義。

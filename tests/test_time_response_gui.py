@@ -127,7 +127,7 @@ def equal(wanted, got):
         same_system(wanted.system, getattr(got, "system", got))
         return
     assert (got.name, got.unit, got.temperature) == (wanted.name, wanted.unit, wanted.temperature)
-    assert np.array_equal(got.values, wanted.values)
+    assert np.array_equal(got.values, wanted.values, equal_nan=True)
     assert (got.time is None) == (wanted.time is None)
     assert wanted.time is None or np.array_equal(got.time, wanted.time)
 

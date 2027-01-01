@@ -6,7 +6,6 @@ import enum
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -14,12 +13,10 @@ import numpy as np
 from labcontrol.analysis.namedsystem import NamedSystem
 from labcontrol.analysis.workspace import checked_name
 from labcontrol.apps.entry import parse_values
+from labcontrol.apps.modelsource import ModelCopy
 from labcontrol.apps.system_tool import digits, summary
 from labcontrol.apps.workbench import Outcome, Script, SettingsError
-from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError
-from labcontrol.core.model import Model
-from labcontrol.core.modelfile import SimulationSettings, load_model
 from labcontrol.engine.linearization import (
     Linearization,
     OperatingPoint,
@@ -31,7 +28,6 @@ from labcontrol.engine.linearization import (
 )
 
 _MOST_NOTED = 8  # 說明中最多列出的名稱
-_UNSAVED = "模型.lcmodel"  # 還沒有存檔時，程式中的檔名
 
 
 class PointKind(enum.Enum):
@@ -55,42 +51,12 @@ class Role(enum.Enum):
         return self in (Role.FIXED, Role.FREE, Role.WANTED)
 
 
-class ModelSource:
-    """開啟的模型在某個時刻的副本，之後編輯模型不影響它。
+class ModelSource(ModelCopy):
+    """另外列出可以選擇的訊號與狀態。"""
 
-    自訂程式碼須由使用者先同意，``model`` 的同意狀態會帶過來。``modified`` 表示和 ``path`` 的檔案
-    不同；``adjusted`` 是操作面板調整過、沒有寫入模型的參數個數。
-    """
-
-    def __init__(
-        self,
-        model: Model,
-        settings: SimulationSettings,
-        title: str,
-        path: Path | None = None,
-        modified: bool = False,
-        adjusted: int = 0,
-    ) -> None:
-        if model.pending_code:
-            raise SettingsError(
-                "模型的自訂程式碼還沒有同意執行", fix="檢視程式碼並同意後，再線性化模型"
-            )
-        self.model = model.copy()
-        code = self.model.pending_code
-        self.has_code = bool(code)
-        self.model.approve_code(code)
-        self.settings, self.title, self.path = settings, title, path
-        self.modified, self.adjusted = modified, adjusted
+    def __init__(self, *args: Any, **options: Any) -> None:
+        super().__init__(*args, **options)
         self.signals, self.states = choices(self.model)
-
-    @property
-    def notes(self) -> tuple[str, ...]:
-        if not self.adjusted:
-            return ()
-        return (
-            f"使用方塊圖中的參數，不包含操作面板調整過的 {self.adjusted} 個；"
-            "要使用調整後的數值時，先在方塊圖修改",
-        )
 
 
 @dataclass(frozen=True)
@@ -272,22 +238,12 @@ def program(source: ModelSource, settings: LinearizeSettings) -> str:
     _check(settings)
     name = checked_name(settings.name.strip())
     script = Script(None, (name,))
-    if source.path is None:
-        script.add("# 模型還沒有存檔：先在主視窗儲存，並把下面的檔名改成它的位置")
-    elif source.modified:
-        script.add("# 模型有還沒有儲存的修改：先在主視窗儲存，才會得到相同的結果")
-    opened, model = script.temporary("opened"), script.temporary("model")
-    path = str(source.path or _UNSAVED)
-    library = script.call(load_library)
-    script.add(f"{opened} = {script.call(load_model, repr(path), library)}")
-    script.add(f"{model} = {opened}.model")
-    if source.has_code:
-        script.add(f"{model}.approve_code({model}.pending_code)  # 同意執行模型中的自訂程式碼")
+    model, simulation = source.write_loading(script)
     point, result = script.temporary("point"), script.temporary("result")
     if settings.point is PointKind.BALANCED:
         call = script.call(equilibrium, model, **_point_options(settings))
     else:
-        call = script.call(operating_point, model, repr(settings.time), f"{opened}.settings")
+        call = script.call(operating_point, model, repr(settings.time), simulation)
     script.add(f"{point} = {call}")
     chosen = [repr(list(settings.inputs)), repr(list(settings.outputs))]
     options = {"closed": True} if settings.closed else {}

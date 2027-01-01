@@ -95,7 +95,7 @@ from labcontrol.gui.waveform import Waveform
 from labcontrol.gui.workspace_window import WorkspaceWindow
 
 if TYPE_CHECKING:
-    from labcontrol.apps.linearize_tool import ModelSource
+    from labcontrol.apps.modelsource import ModelCopy
 
 SPEEDS = (0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, None)
 _REFRESH_MS = 50
@@ -1456,7 +1456,7 @@ class MainWindow(FilePrompts, QMainWindow):
                 self._finished_result,
                 self.device_bar.emergency_stop,
                 self._place_block,
-                self._model_to_linearize,
+                self._model_to_analyse,
                 ExistingBlocks(self._blocks_to_update, self._update_block),
             )
         self._workspace.set_result_available(self._has_result)
@@ -1537,18 +1537,16 @@ class MainWindow(FilePrompts, QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
-    def _model_to_linearize(self, parent: QWidget) -> ModelSource | None:
+    def _model_to_analyse[T: ModelCopy](self, parent: QWidget, kind: type[T]) -> T | None:
         """目前的模型的副本；不同意執行自訂程式碼時是 None。執行中也可以使用，不影響執行。"""
-        from labcontrol.apps.linearize_tool import ModelSource  # 會載入 scipy.linalg
-
         if self._opened is None:
             raise SettingsError("還沒有模型", fix="先在主視窗開啟或建立模型")
         if not self._runnable:
-            raise SettingsError("模型有錯誤", fix="依主視窗下方的訊息修正後，再線性化")
+            raise SettingsError("模型有錯誤", fix="依主視窗下方的訊息修正後，再分析模型")
         if not self._approved(parent):
             return None
         modified = self._path is None or self._model_text() != self._saved_text
-        return ModelSource(
+        return kind(
             self._opened.model,
             self._opened.settings,
             self._name,

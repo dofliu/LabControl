@@ -9,9 +9,9 @@
 
 位置伺服的參數可以由[元件規格庫](USER_GUIDE.md#元件規格庫)填入 SG90 的資料手冊數值（`test_partlibrary.py`、`test_parts_gui.py`，M6-11a、M6-11b，沒有和實體比對）；選取模組後按 Ctrl+K 開啟。其他模組還沒有內建的元件，可以加入自己的。
 
-任何模組的數值、整數與選項參數都可以用[參數掃描](USER_GUIDE.md#參數掃描)重複模擬並取得指標（`test_sweep.py`，M6-12a，目前以 Python 使用）。
+任何模組的數值、整數與選項參數都可以用[參數掃描](USER_GUIDE.md#參數掃描)重複模擬並取得指標（`test_sweep.py`、`test_sweep_gui.py`，M6-12a、M6-12c），在工作區視窗按「參數掃描」開啟。
 
-單一數值的參數可以再加上公差，以[公差分析](USER_GUIDE.md#公差分析)估計合格的比例與影響最大的參數（`test_tolerance.py`，M6-12b，目前以 Python 使用）。
+單一數值的參數可以再加上公差，以[公差分析](USER_GUIDE.md#公差分析)估計合格的比例與影響最大的參數（`test_tolerance.py`、`test_sweep_gui.py`，M6-12b、M6-12c）。
 
 檢查模型時由參數推導訊號的單位，用於檢查，也顯示在波形圖、CSV、工作區與面板（M6-2a、M6-2b）；規則寫在各模組的說明，測試在 `test_signalunits.py` 與 `test_derived_units.py`。訊號源、初始值與上下限可以用 °C 輸入。轉移函數、狀態空間、狀態估計、二階區段濾波器與自訂 Python 函數不推導輸出。
 

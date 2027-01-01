@@ -43,8 +43,8 @@ from labcontrol.core.units import Temperature
 from labcontrol.engine.recording import Result
 from labcontrol.gui.analysis_dialog import AnalysisDialog
 from labcontrol.gui.compose_dialog import ComposeDialog
-from labcontrol.gui.convert_dialog import ConvertDialog
 from labcontrol.gui.console_panel import ConsolePanel
+from labcontrol.gui.convert_dialog import ConvertDialog
 from labcontrol.gui.device_bar import STOP_KEY, stop_button
 from labcontrol.gui.entry_dialog import EntryDialog
 from labcontrol.gui.file_prompts import FilePrompts
@@ -63,10 +63,11 @@ from labcontrol.gui.variable_plot import VariablePlot
 Item = Variable | NamedSystem
 
 if TYPE_CHECKING:
-    from labcontrol.apps.linearize_tool import ModelSource
+    from labcontrol.apps.modelsource import ModelCopy
     from labcontrol.gui.linearize_dialog import LinearizeEntries
     from labcontrol.gui.ode_dialog import OdeEntries
     from labcontrol.gui.optimize_dialog import OptimizeEntries
+    from labcontrol.gui.sweep_dialog import StudyEntries
 
 _FILTER = f"LabControl 工作區檔 (*{FORMAT.suffix});;所有檔案 (*)"
 _DATA_FILTER = "文字資料檔 (*.csv *.tsv *.txt *.dat);;所有檔案 (*)"
@@ -89,7 +90,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
     快速鍵在這裡沒有作用，因此也有緊急停止，按下時呼叫 ``emergency_stop``。
     ``place`` 把模組（類型代號、參數與可省略的名稱）加入方塊圖並回傳說明，不能加入時丟出錯誤。
     ``model`` 取得主視窗目前的模型，使用者不同意執行其中的程式碼時回傳 None，沒有模型或模型有錯誤
-    時丟出錯誤；引數是詢問時所在的視窗。``existing`` 是方塊圖中已有、可以更新參數的模組。
+    時丟出錯誤；引數是詢問時所在的視窗，以及副本的類別（``ModelCopy`` 的子類別）。
+    ``existing`` 是方塊圖中已有、可以更新參數的模組。
     """
 
     def __init__(
@@ -97,7 +99,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         result: Callable[[], Result | None],
         emergency_stop: Callable[[], None],
         place: Callable[..., str] | None = None,
-        model: Callable[[QWidget], ModelSource | None] | None = None,
+        model: Callable[[QWidget, type], ModelCopy | None] | None = None,
         existing: ExistingBlocks | None = None,
     ) -> None:
         super().__init__()
@@ -112,6 +114,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._equations: OdeEntries | None = None  # 上次填寫的方程式與數值
         self._optimization: OptimizeEntries | None = None  # 上次填寫的目標與條件
         self._linearization: LinearizeEntries | None = None  # 上次選擇的訊號與工作點
+        self._study: StudyEntries | None = None  # 上次填寫的參數與指標
         self._data_folder = ""  # 上次匯入的資料夾
         self._video_folder = ""  # 上次開啟影片的資料夾
         self._past: list[tuple[Item, ...]] = []
@@ -358,6 +361,14 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.menuBar().addMenu("資料").addActions(
             [self.result_action, self.import_action, self.video_action, self.enter_action]
         )
+        self.sweep_action = action(
+            "參數掃描與公差分析…",
+            "參數掃描",
+            "Ctrl+Shift+M",
+            self.sweep_model,
+            "以不同的參數重複模擬主視窗的模型，比較指標，或估計公差造成的範圍與合格的比例",
+        )
+        self.sweep_action.setEnabled(self._model is not None)
         analyses = [
             self.time_action,
             self.spectrum_action,
@@ -370,7 +381,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             self.compare_action,
             self.positioning_action,
         ]
-        self.menuBar().addMenu("分析").addActions(analyses)
+        self.menuBar().addMenu("分析").addActions([self.sweep_action, *analyses])
         self._designs = [
             self.system_action,
             self.linearize_action,
@@ -410,6 +421,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.insertToolBarBreak(control)
         control.setMovable(False)
         control.toggleViewAction().setEnabled(False)
+        control.addAction(self.sweep_action)  # 和線性化一樣使用主視窗的模型；第一列放不下
         control.addActions(self._designs)
         bar = self.addToolBar("緊急停止")
         bar.setMovable(False)
@@ -627,22 +639,40 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
 
     def linearize_model(self) -> bool:
         """由主視窗的模型求線性系統，不需要先有變數；回傳是否加入了系統。"""
-        if self._model is None:
-            return False
-        try:
-            source = self._model(self)
-        except LabControlError as error:
-            self._show_error("無法線性化模型", error)
-            return False
+        from labcontrol.apps.linearize_tool import ModelSource  # 會載入 scipy.linalg
+        from labcontrol.gui.linearize_dialog import LinearizeDialog
+
+        source = self._model_copy("無法線性化模型", ModelSource)
         if source is None:
             return False
-        from labcontrol.gui.linearize_dialog import LinearizeDialog  # 使用時才載入
-
         name = usable_name("P", self.workspace)
         dialog = LinearizeDialog(source, name, self._linearization, self)
         added = self._add_from(dialog)
         self._linearization = dialog.entries  # 修改模型後再次開啟時，由上次的選擇開始
         return added
+
+    def sweep_model(self) -> bool:
+        """以不同的參數重複模擬主視窗的模型，不需要先有變數；回傳是否加入了結果。"""
+        from labcontrol.apps.sweep_tool import StudySource  # 使用時才載入
+        from labcontrol.gui.sweep_dialog import StudyDialog
+
+        source = self._model_copy("無法掃描參數", StudySource)
+        if source is None:
+            return False
+        dialog = StudyDialog(source, self._study, self)
+        added = self._add_from(dialog)
+        self._study = dialog.entries
+        return added
+
+    def _model_copy[T: ModelCopy](self, failure: str, kind: type[T]) -> T | None:
+        """主視窗目前的模型；不能使用時說明原因，``failure`` 是標題。"""
+        if self._model is None:
+            return None
+        try:
+            return self._model(self, kind)
+        except LabControlError as error:
+            self._show_error(failure, error)
+            return None
 
     def identify_system(self) -> bool:
         """開啟系統識別，由選取的輸出與輸入開始；回傳是否加入了結果。"""
