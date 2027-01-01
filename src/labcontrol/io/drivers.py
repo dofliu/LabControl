@@ -196,7 +196,7 @@ class SimulatedDriver(Driver):
                 "讀值",
                 0.0,
                 unit="1",
-                description="輸入傳回的值，使用通道的單位；數位填 0 或 1",
+                description="輸入傳回的值，使用通道的單位；數位填 0 或 1，計數填累計的整數",
             )
         ),
         Setting(

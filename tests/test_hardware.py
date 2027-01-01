@@ -29,7 +29,7 @@ LONG = 20.0  # 只用來避免測試卡住
 # 二進位可以精確表示，假時鐘的計算沒有誤差。各項測試的週期都在 0.02 秒以內，較長的等待使用真實時鐘。
 H = 1 / 1024
 ANALOG, DIGITAL, PWM = ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.PWM
-SERVO = ChannelKind.SERVO
+SERVO, COUNTER = ChannelKind.SERVO, ChannelKind.COUNTER
 IN, OUT = Direction.INPUT, Direction.OUTPUT
 KINDS = {
     "analog_input": ("AI0", ANALOG, IN),
@@ -38,6 +38,7 @@ KINDS = {
     "digital_output": ("DO0", DIGITAL, OUT),
     "pwm_output": ("PWM0", PWM, OUT),
     "servo_output": ("SERVO0", SERVO, OUT),
+    "counter_input": ("CNT0", COUNTER, IN),
 }
 
 
@@ -71,8 +72,9 @@ def test_channel_follows_the_parameters(kind):
         DIGITAL: (None, None, None),
         PWM: (0, 1, "1"),
         SERVO: (0.001, 0.002, "s"),
+        COUNTER: (-32768, 32767, "1"),
     }[channel_kind]
-    given = limits if channel_kind in (ANALOG, SERVO) else ()
+    given = limits if channel_kind in (ANALOG, SERVO, COUNTER) else ()
     spec = ChannelSpec(name, channel_kind, direction, *given)
     assert block.channel == spec
     assert (spec.minimum, spec.maximum, spec.unit) == limits
@@ -95,6 +97,9 @@ def test_channel_follows_the_parameters(kind):
         ("servo_output", {"minimum": 0.002}, "範圍不合規定"),
         ("analog_input", {"offset": 0.1}, "沒有小於"),
         ("digital_input", {"period": 0.0}, "超出範圍"),
+        ("counter_input", {"bits": 49}, "超出範圍"),
+        ("counter_input", {"bits": 7}, "超出範圍"),
+        ("counter_input", {"range": "turn"}, "turn"),
     ],
 )
 def test_bad_parameters_name_the_block(kind, params, message):
@@ -158,6 +163,7 @@ def test_digital_samples(kind):
         ("analog_input", {}, 0.0),
         ("analog_input", {"minimum": 1.0}, 1.0),
         ("digital_input", {}, False),
+        ("counter_input", {}, 0.0),
     ],
 )
 def test_input_without_a_simulated_value(kind, params, expected):
@@ -167,7 +173,9 @@ def test_input_without_a_simulated_value(kind, params, expected):
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
-@pytest.mark.parametrize("kind", ["analog_input", "analog_output", "pwm_output", "servo_output"])
+@pytest.mark.parametrize(
+    "kind", ["analog_input", "analog_output", "pwm_output", "servo_output", "counter_input"]
+)
 def test_values_that_are_not_finite_are_not_hidden(kind, bad):
     model = Model(LIBRARY)
     block = model.node(model.add(f"labcontrol.hardware.{kind}")).block

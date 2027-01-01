@@ -818,6 +818,10 @@ CASES = [
             "offset": 0.02,
         },
     ),
+    (
+        "hardware.counter_input",
+        {"channel": "C2", "range": "unsigned", "bits": 9, "period": 0.05, "offset": 0.02},
+    ),
 ]
 
 

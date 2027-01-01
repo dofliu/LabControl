@@ -1,4 +1,4 @@
-"""硬體 I/O 模組：類比、數值與數位的輸入／輸出、PWM 輸出、伺服輸出。
+"""硬體 I/O 模組：類比、數值與數位的輸入／輸出、PWM 輸出、伺服輸出、計數輸入。
 
 模組不接觸裝置，只說明要使用哪個通道。輸入模組在模擬時輸出「模擬值」，連接裝置時由引擎把
 「模擬值」換成實際的讀值；輸出模組算出命令，由引擎經過安全管理送出。因此同一個模型不必修改
@@ -330,6 +330,49 @@ class ServoOutput(_Ranged):
         return u if self.channel.stops(u[0]) else super().outputs(t, u, xc, xd)
 
 
+class CounterInput(HardwareBlock):
+    """讀取累計的計數；超過範圍時由另一端繼續，和實際的計數器相同。"""
+
+    spec = _spec(
+        ChannelKind.COUNTER,
+        Direction.INPUT,
+        "CNT",
+        "讀取編碼器等計數器的累計值，到達位元數的上下限時由另一端繼續；模擬時改用接入的模擬值",
+        "1",
+        (
+            ParamSpec(
+                "range",
+                "計數的範圍",
+                "signed",
+                ParamKind.CHOICE,
+                choices={"signed": "有正負號的整數", "unsigned": "沒有負數的整數"},
+                description="須和裝置的計數器相同",
+            ),
+            ParamSpec(
+                "bits",
+                "位元數",
+                16,
+                ParamKind.INTEGER,
+                minimum=8,
+                maximum=48,
+                description="須和裝置的計數器相同；超出範圍時由另一端繼續",
+            ),
+        ),
+    )
+
+    def define_channel(self) -> ChannelSpec:
+        p = self.params
+        size = 2 ** p["bits"]
+        low = -size // 2 if p["range"] == "signed" else 0
+        return ChannelSpec(p["channel"], ChannelKind.COUNTER, Direction.INPUT, low, low + size - 1)
+
+    def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
+        value = u[0]
+        if math.isfinite(value):  # 其他數值表示計算有問題，照原樣輸出
+            value = np.float64(self.channel.wrap(np.floor(value + 0.5)))
+        return (value,)
+
+
 BLOCKS: tuple[type[Block], ...] = (
     AnalogInput,
     AnalogOutput,
@@ -339,4 +382,5 @@ BLOCKS: tuple[type[Block], ...] = (
     DigitalOutput,
     PwmOutput,
     ServoOutput,
+    CounterInput,
 )

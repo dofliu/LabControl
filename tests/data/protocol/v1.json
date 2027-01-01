@@ -15,5 +15,7 @@
   {"name": "RESET", "type": 7, "session": 2864434397, "sequence": 11, "payload": "78563412", "wire": "00080107ddccbbaa0b010109785634127828b88c00"},
   {"name": "RESET 的回應", "type": 135, "session": 2864434397, "sequence": 11, "payload": "", "wire": "00080187ddccbbaa0b0101057c1b420500"},
   {"name": "STEP：第 1 步，1.5 與 -2.0", "type": 8, "session": 2864434397, "sequence": 12, "payload": "01000000 0000c03f 000000c0", "wire": "00080108ddccbbaa0c010102010101010103c03f010106c0838e9db600"},
-  {"name": "STEP 的回應：0.25", "type": 136, "session": 2864434397, "sequence": 12, "payload": "0000803e", "wire": "00080188ddccbbaa0c0101010107803e6d0cac7500"}
+  {"name": "STEP 的回應：0.25", "type": 136, "session": 2864434397, "sequence": 12, "payload": "0000803e", "wire": "00080188ddccbbaa0c0101010107803e6d0cac7500"},
+  {"name": "DESCRIBE 的回應：CNT0，32 位元有正負號的計數", "type": 130, "session": 2864434397, "sequence": 13, "payload": "04 00 00000080 ffffffff 04 434e5430 01 31 02 4432", "wire": "00080182ddccbbaa0d010102040101011480ffffffff04434e543001310244329de2ab6000"},
+  {"name": "READ 的回應：1 s，計數 -2、16777217 與類比 2.5", "type": 132, "session": 2864434397, "sequence": 14, "payload": "40420f0000000000 feffffff 01000001 00002040", "wire": "00080184ddccbbaa0e01010440420f0101010106feffffff010102010107204047ed6e5b00"}
 ]

@@ -130,9 +130,13 @@ def test_vector_payloads_match_the_messages():
     assert payloads[4] == pack_setup(500, {0: 0.0, 4: 0.0})
     assert payloads[7] == pack_reading(1234567, [2.5, 1.0])
     assert payloads[8] == pack_items({4: 2.5})
-    assert payloads[-5] == ControllerInfo(2, 1, 0x12345678).pack()
-    assert payloads[-2] == pack_step(1, [1.5, -2.0])
-    assert payloads[-1] == pack_results([0.25])
+    assert payloads[12] == ControllerInfo(2, 1, 0x12345678).pack()
+    assert payloads[15] == pack_step(1, [1.5, -2.0])
+    assert payloads[16] == pack_results([0.25])
+    low, high = -(2**31), 2**31 - 1
+    counter = ChannelSpec("CNT0", ChannelKind.COUNTER, Direction.INPUT, low, high, pin="D2")
+    assert payloads[17] == pack_channel(counter)
+    assert payloads[18] == pack_reading(1_000_000, [-2, 2**24 + 1, 2.5], {0, 1})
 
 
 def test_random_frames_match_the_reference_in_any_chunks():

@@ -122,6 +122,26 @@
 - **變化率**以每秒改變多少脈寬（s/s）計算。例如 0.5 ms 對應 45° 時，每秒 0.001 大約是每秒 90°。停止脈波後不知道實際的角度，因此下一個脈寬直接送出，不受變化率限制，伺服會以全速轉到那裡。回到不是 0 的安全值時也是全速。
 - 脈寬太短或太長會使伺服頂住機構的端點，持續頂住可能燒毀。先使用 1 到 2 ms，確認後再加大。
 
+## 計數輸入 `counter_input`
+
+讀取計數器的累計值，例如控制板對編碼器 A、B 相的計數。接到[編碼器換算](encoder.md#編碼器換算-encoder_reading)得到角度與轉速。
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `channel` | 通道 | `CNT0` | 同類比輸入 |
+| `range` | 計數的範圍 | `signed` | `signed`：有正負號的整數；`unsigned`：沒有負數的整數 |
+| `bits` | 位元數 | 16 | 8 到 48，須和裝置的計數器相同；控制板的通訊協定最多 32 |
+| `period` | 取樣週期 | 0.1 s | 至少 1 ns |
+| `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
+
+- **到達上下限時由另一端繼續**，不會停住：16 位元有正負號時，32767 再加 1 是 −32768。模擬值也依相同的規則處理，因此模擬與實機的溢位相同；不是整數的模擬值取最接近的整數。
+- **範圍必須和裝置完全相同**，較大也不行，因為溢位的位置不同時，換算後的位移會錯誤。不同時不能連線。「編碼器換算」的範圍與位元數也要填相同的數值；這一項不會自動檢查。
+- **略過讀取不會遺失脈波**：計數留在裝置端，下一次讀到的仍是累計值。條件是兩次成功的讀取之間，移動不到範圍的一半。角度仍然正確，但「編碼器換算」以固定的取樣週期計算轉速，因此略過週期後的那一次轉速會偏高。
+- **讀取逾時**：執行會停止並說明原因，和其他輸入相同。控制板重新開機時計數歸零，會視為連線中斷，不會當成轉回原點。
+- **模擬裝置**依模型加上相同名稱與範圍的通道，讀值填入累計的整數，可以超出範圍。
+- 計數不能套用校正，也不能加入雜訊。單圈的絕對式編碼器每轉的格數是 2 的次方時，選 `unsigned` 與對應的位元數；不是時改用[數值輸入](#數值輸入-value_input)。
+- **目前控制板的韌體還沒有計數通道**，只能使用模擬值、模擬裝置與模擬的韌體。
+
 ## 例子
 
 比例控制器把時間常數 1 s 的系統控制在 2 V，每 0.1 s 取樣一次，步長 0.01 s。先以模擬值執行，再把同一個模型接到模擬裝置；裝置的 `A0` 固定為 1.5 V，因此控制量固定是 `4 × (2 - 1.5) = 2` V。
@@ -258,4 +278,54 @@ for series in simulation.result["示波器"].series:
 ```text
 溫度：323.15 K
 功率：20.00 W
+```
+
+第三個例子以計數輸入讀取編碼器。每轉 400 格，裝置每秒轉 2 圈；8 位元的計數器（−128 到 127）不到半秒就溢位，換算的角度仍然連續。
+
+```python
+import math
+
+from labcontrol.apps.hardware import needs, simulated_channels
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.execution import Execution
+from labcontrol.engine.realtime import RealTime
+from labcontrol.engine.simulation import Simulation
+from labcontrol.io.safety import SafeOutputs
+from labcontrol.io.simulated import SimulatedDevice
+
+model = Model(load_library())
+counter = {"range": "signed", "bits": 8, "period": 0.1}
+count = model.add("labcontrol.hardware.counter_input", "計數", counter)
+reading = model.add("labcontrol.sensors.encoder_reading", "換算", {"pulses": 100, **counter})
+scope = model.add("labcontrol.output.scope", "示波器", {"inputs": 2})
+model.connect((count, "y"), (reading, "count"))
+model.connect((count, "y"), (scope, "u1"))
+model.connect((reading, "angle"), (scope, "u2"))
+
+simulation = Simulation(compile_model(model), step=0.1)
+device = SimulatedDevice(channels=simulated_channels(needs(simulation.plan)))
+samples = iter(range(0, 1000, 80))  # 每 0.1 秒 80 格；以讀取的次序代替實際的時間
+device.set_input("CNT0", lambda t: next(samples))
+with SafeOutputs(device, {}) as outputs:
+    execution = Execution(simulation, 0.5, realtime=RealTime(outputs))
+    outputs.connect("CNT0")
+    with execution:
+        execution.start()
+        execution.wait()
+record = simulation.result["示波器"]
+for t, seen, angle in zip(record.time, *(s.values for s in record.series), strict=True):
+    print(f"{t:.1f} s：計數 {seen:4.0f}，角度 {math.degrees(angle):3.0f}°")
+```
+
+輸出：
+
+```text
+0.0 s：計數    0，角度   0°
+0.1 s：計數   80，角度  72°
+0.2 s：計數  -96，角度 144°
+0.3 s：計數  -16，角度 216°
+0.4 s：計數   64，角度 288°
+0.5 s：計數 -112，角度 360°
 ```

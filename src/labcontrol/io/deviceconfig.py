@@ -330,9 +330,10 @@ def _encode_channel(channel: ListedChannel) -> dict[str, Any]:
         "kind": spec.kind.value,
         "direction": spec.direction.value,
     }
-    if spec.kind in (ChannelKind.ANALOG, ChannelKind.SERVO):  # 其他種類的範圍是固定的
-        found["minimum"] = float(spec.minimum)
-        found["maximum"] = float(spec.maximum)
+    if spec.kind.ranged:  # 其他種類的範圍是固定的
+        number = int if spec.kind is ChannelKind.COUNTER else float
+        found["minimum"] = number(spec.minimum)
+        found["maximum"] = number(spec.maximum)
         found["unit"] = spec.unit
     if spec.pin != spec.name:
         found["pin"] = spec.pin

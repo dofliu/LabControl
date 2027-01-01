@@ -13,7 +13,7 @@ from labcontrol.core.spec import SampleTime
 from labcontrol.core.units import same_unit
 from labcontrol.engine.compiler import Plan, common_divisor
 from labcontrol.engine.simulation import Simulation, SimulationError
-from labcontrol.io.device import ChannelSpec, Direction
+from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
 from labcontrol.io.safety import SafeOutputs
 from labcontrol.io.safetygroup import SafeOutputGroup
 
@@ -54,6 +54,14 @@ def mismatch(wanted: ChannelSpec, name: str, found: ChannelSpec | None) -> tuple
             f"單位是 {wanted.unit}，但裝置的通道「{name}」是 {found.unit}",
             "改用單位相同的通道",
         )
+    if wanted.kind is ChannelKind.COUNTER:
+        if (found.minimum, found.maximum) != (wanted.minimum, wanted.maximum):
+            return (
+                f"計數的範圍是 {wanted.minimum} 到 {wanted.maximum}，但裝置的通道「{name}」是 "
+                f"{found.minimum} 到 {found.maximum}，溢位後會得到錯誤的位移",
+                "把計數輸入與編碼器換算的「計數的範圍」與「位元數」改成和裝置相同",
+            )
+        return None
     if wanted.minimum is not None and not (
         found.minimum <= wanted.minimum and wanted.maximum <= found.maximum
     ):

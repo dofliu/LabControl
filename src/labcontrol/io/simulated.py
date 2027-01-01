@@ -20,6 +20,7 @@ from labcontrol.io.device import (
     Direction,
     Fallback,
     Reading,
+    is_integer,
     is_number,
 )
 
@@ -67,7 +68,7 @@ class SimulatedDevice(Device):
     """沒有硬體的裝置。
 
     - 輸入由 ``set_input`` 設定固定值或時間的函數；超出通道範圍時，讀值停在上下限，
-      和實際的類比輸入相同。
+      和實際的類比輸入相同。計數填入累計的整數，超出範圍時由另一端繼續，和實際的計數器相同。
     - ``output`` 是裝置目前的輸出，還沒寫入過時為 None。重新連線會清除，和重置的板子相同；
       關閉或斷線不會清除，因此可以確認裝置最後收到的值。這裡沒有看門狗。
     - ``latency`` 是每次讀寫所花的時間，達到 ``timeout`` 就逾時。
@@ -220,15 +221,18 @@ class SimulatedDevice(Device):
             source = self._physical(channel, source(now))
         if channel.kind is ChannelKind.DIGITAL:
             return source
+        if channel.kind is ChannelKind.COUNTER:
+            return channel.wrap(int(source))
         deviation = self._noise.get(channel.name, 0.0)
         if deviation > 0:
             source += self._random.normal(0.0, deviation)
         return min(max(source, channel.minimum), channel.maximum)
 
     def _physical(self, channel: ChannelSpec, value: Any) -> float | bool:
-        """實際的物理量可以超出量測範圍，但型別必須正確且為有限的數值。"""
+        """實際的物理量可以超出量測範圍，但型別必須正確且為有限的數值；計數須是整數。"""
         problem = channel.problem(value)
         beyond = channel.kind is ChannelKind.ANALOG and is_number(value) and math.isfinite(value)
+        beyond = beyond or channel.kind is ChannelKind.COUNTER and is_integer(value)
         if problem is not None and not beyond:
             raise self._error(ChannelError, *problem, channel=channel.name)
         return channel.convert(value)

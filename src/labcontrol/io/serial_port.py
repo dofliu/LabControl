@@ -135,6 +135,9 @@ class SerialDevice(Device):
         self.port = port
         self.welcome = welcome
         self._indices = {channel.name: index for index, channel in enumerate(self.channels)}
+        self._counters = {
+            self._indices[c.name]: c.minimum for c in self.channels if c.kind is ChannelKind.COUNTER
+        }
         self._link: _Link | None = None
 
     def _open(self, channels: tuple[ChannelSpec, ...], fallback: Fallback | None) -> None:
@@ -160,7 +163,9 @@ class SerialDevice(Device):
         )
 
     def _read(self, channels: tuple[ChannelSpec, ...]) -> Reading:
-        time, values = self._link.client.read(self._indices[c.name] for c in channels)
+        time, values = self._link.client.read(
+            (self._indices[c.name] for c in channels), self._counters
+        )
         return Reading(
             {c.name: _value(c, value) for c, value in zip(channels, values, strict=True)}, time
         )

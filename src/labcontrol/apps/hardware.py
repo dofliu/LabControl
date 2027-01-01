@@ -89,16 +89,19 @@ class Choice:
 
 
 def simulated_channels(found: Iterable[Need]) -> tuple[ChannelSpec, ...]:
-    """模擬裝置的通道：通用的通道，加上模型以 V 以外的單位使用的通道。
+    """模擬裝置的通道：通用的通道，加上模型以 V 以外的單位使用的通道，以及計數通道。
 
-    這些通道的單位由使用者決定，無法事先列出，因此依模型的名稱、單位與範圍產生。名稱和通用的
-    通道相同時加上底線。
+    這些通道的單位或計數的範圍由使用者決定，無法事先列出，因此依模型的名稱、單位與範圍產生。
+    名稱和通用的通道相同時加上底線。計數的範圍不可合併：不同時溢位的位置不同，檢查時會指出。
     """
     channels = {channel.name: channel for channel in GENERIC_CHANNELS}
     for need in found:
-        wanted = [p.wanted for p in need.points if p.wanted.kind is ChannelKind.ANALOG]
+        kinds = (ChannelKind.ANALOG, ChannelKind.COUNTER)
+        wanted = [p.wanted for p in need.points if p.wanted.kind in kinds]
         if not wanted or wanted[0].unit == "V":
             continue
+        if wanted[0].kind is ChannelKind.COUNTER:
+            wanted = wanted[:1]
         name = need.name
         while name in channels:
             name += "_"

@@ -196,6 +196,18 @@ def test_random_values_travel_both_ways(plug):
     assert board.firmware.outputs == {"DO1": False, "AO0": 1.0, "PWM1": 0.0}
 
 
+def test_counts_are_exact_over_the_serial_port(plug):
+    """超過 2^24 的整數不可經過單精度；和電壓在同一個要求讀取。"""
+    counter = ChannelSpec("CNT0", ChannelKind.COUNTER, Direction.INPUT, -(2**31), 2**31 - 1)
+    board = plug(channels=[*GENERIC_CHANNELS, counter])
+    with identify(board).connect("AI0", "CNT0") as device:
+        for count in (2**24 + 1, -(2**24) - 1, 2**31 - 1, -(2**31), 0):
+            board.firmware.inputs = {"AI0": 2.5, "CNT0": count}
+            assert device.read().values == {"AI0": 2.5, "CNT0": count}
+        board.firmware.inputs = {"CNT0": 2**31}
+        assert device.read("CNT0").values == {"CNT0": -(2**31)}
+
+
 def test_board_may_reset_when_the_port_opens(plug):
     board = plug()
     board.boot = 0.6

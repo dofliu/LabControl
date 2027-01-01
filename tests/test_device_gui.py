@@ -706,3 +706,36 @@ def test_dialog_shows_the_unit_of_a_value(qtbot):
     assert "單位是 K，但裝置的通道「AI0」是 V" in dialog.message.text()
     enter(dialog, T={"channel": "T"})
     assert dialog.connect_button.isEnabled(), dialog.message.text()
+
+
+def counting(model):
+    """計數輸入 → 編碼器換算 → 示波器；每轉 400。"""
+    options = {"bits": 8, "period": 0.02}
+    count = model.add("labcontrol.hardware.counter_input", "計數", options)
+    reading = model.add("labcontrol.sensors.encoder_reading", "換算", {"pulses": 100, **options})
+    scope = model.add("labcontrol.output.scope", "示波器", {"inputs": 2})
+    model.connect((count, "y"), (reading, "count"))
+    model.connect((count, "y"), (scope, "u1"))
+    model.connect((reading, "angle"), (scope, "u2"))
+
+
+def test_counter_runs_on_the_simulated_device(window, qtbot, tmp_path):
+    """讀值填入累計的 130；8 位元的計數器傳回 -126，不可停在上限 127。"""
+    assert window.open_file(save(tmp_path / "a.lcmodel", counting, stop_time="0.1"))
+    device = connect(qtbot, window, rows={"CNT0": {"reading": "130"}})
+    assert device.channels[-1].label == "計數輸入"
+    window.run_action.trigger()
+    wait_for(qtbot, window, RunState.FINISHED)
+    count, angle = window._execution.simulation.result["示波器"].series
+    assert set(count.values) == {-126.0}
+    assert angle.values == pytest.approx(-126 * math.tau / 400)
+
+
+def test_dialog_explains_wrong_counts(qtbot):
+    dialog = DeviceDialog(found_of(("counter_input", "CNT0", {})))
+    qtbot.addWidget(dialog)
+    row = dialog.rows["CNT0"]
+    assert "CNT0（計數輸入）" in row.label.text() and not row.calibrate.isEnabled()
+    assert dialog.connect_button.isEnabled(), dialog.message.text()
+    enter(dialog, CNT0={"reading": "1.5"})
+    assert "不是整數" in dialog.message.text() and not dialog.connect_button.isEnabled()

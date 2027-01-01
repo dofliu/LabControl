@@ -46,7 +46,7 @@ from labcontrol.io.drivers import (
 from labcontrol.io.safety import OutputLimit, SafeOutputs
 from labcontrol.io.simulated import SimulatedDevice
 
-ANALOG, DIGITAL, PWM, SERVO = ChannelKind
+ANALOG, DIGITAL, PWM, SERVO, COUNTER = ChannelKind
 INPUT, OUTPUT = Direction
 DAY = date(2026, 12, 31)
 
@@ -132,14 +132,17 @@ def random_config(rng):
 
     channels = []
     for name in names[: rng.randint(0, 5)]:
-        kind = rng.choice([ANALOG, DIGITAL, PWM, SERVO])
+        kind = rng.choice([ANALOG, DIGITAL, PWM, SERVO, COUNTER])
         direction = OUTPUT if kind in (PWM, SERVO) else rng.choice([INPUT, OUTPUT])
+        direction = INPUT if kind is COUNTER else direction
         limits = {}
         if kind is ANALOG:
             low = number()
             limits = {"minimum": low, "maximum": low + 1 + rng.random(), "unit": rng.choice("VKA")}
         elif kind is SERVO:
             limits = {"minimum": 0.0005, "maximum": 0.001 + rng.random()}
+        elif kind is COUNTER:
+            limits = {"minimum": -rng.randrange(2**53), "maximum": rng.randint(1, 2**53)}
         spec = ChannelSpec(name, kind, direction, **limits, pin=rng.choice(["", "D9"]))
         channels.append(ListedChannel(spec, settings()))
     calibrations = {}
@@ -184,6 +187,13 @@ def test_file_is_plain_text():
     assert data["format"] == "labcontrol-device" and data["format_version"] == 1
     assert data["channels"][0]["settings"] == {"register": 7}
     assert "gain" not in text  # 係數重新計算，不會和校正點不一致
+
+
+def test_counter_range_is_written_as_integers():
+    spec = ChannelSpec("C0", COUNTER, INPUT, -(2**31), 2**31 - 1)
+    text = dump_config(bus(channels=[ListedChannel(spec, {"register": 1})]))
+    assert '"minimum": -2147483648' in text and '"maximum": 2147483647,' in text
+    assert parse_config(text).channels[0].spec == spec
 
 
 def edited(change, config=None):
@@ -512,6 +522,8 @@ def test_simulated_device_from_a_file_runs_through_safe_outputs():
         (ChannelSpec("DI0", DIGITAL, INPUT), {"value": 0.5}, "不能是 0.5"),
         (ChannelSpec("DI0", DIGITAL, INPUT), {"noise": 0.5}, "不能加入雜訊"),
         (ChannelSpec("PWM0", PWM, OUTPUT), {"value": 0.5}, "不能設定讀值"),
+        (ChannelSpec("C0", COUNTER, INPUT, 0, 255), {"value": 0.5}, "0.5 不是整數"),
+        (ChannelSpec("C0", COUNTER, INPUT, 0, 255), {"noise": 0.5}, "不能加入雜訊"),
     ],
 )
 def test_simulated_device_refuses_settings_it_cannot_use(spec, settings, reason):

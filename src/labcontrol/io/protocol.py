@@ -9,9 +9,10 @@ from __future__ import annotations
 import math
 import struct
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
+from types import MappingProxyType
 
 import numpy as np
 
@@ -33,7 +34,15 @@ _ITEM = struct.Struct("<Bf")
 _CONTROLLER = struct.Struct("<BBI")
 _MAX_ENCODED = _HEADER.size + MAX_PAYLOAD + _CHECK.size + 1
 
-_KINDS = (ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.PWM, ChannelKind.SERVO)
+_COUNT = 2**32  # 計數以 32 位元整數傳送，不使用單精度：超過 2^24 的整數會不準確
+
+_KINDS = (
+    ChannelKind.ANALOG,
+    ChannelKind.DIGITAL,
+    ChannelKind.PWM,
+    ChannelKind.SERVO,
+    ChannelKind.COUNTER,
+)
 _DIRECTIONS = (Direction.INPUT, Direction.OUTPUT)
 
 
@@ -199,15 +208,22 @@ class Welcome:
 
 
 def pack_channel(channel: ChannelSpec) -> bytes:
-    """通道的規格；數位通道的上下限填 0 與 1。"""
-    digital = channel.kind is ChannelKind.DIGITAL
-    return struct.pack(
-        "<BBff",
-        _KINDS.index(channel.kind),
-        _DIRECTIONS.index(channel.direction),
-        0.0 if digital else channel.minimum,
-        1.0 if digital else channel.maximum,
-    ) + b"".join(_pack_text(text) for text in (channel.name, channel.unit or "", channel.pin))
+    """通道的規格；數位通道的上下限填 0 與 1，計數填下限與「上限減下限」兩個整數。"""
+    if channel.kind is ChannelKind.COUNTER:
+        span = channel.maximum - channel.minimum
+        if channel.minimum < -_COUNT // 2 or span >= _COUNT:
+            raise PayloadError("計數的範圍超過 32 位元")
+        limits = struct.pack("<iI", channel.minimum, span)
+    elif channel.kind is ChannelKind.DIGITAL:
+        limits = struct.pack("<ff", 0.0, 1.0)
+    else:
+        limits = struct.pack("<ff", channel.minimum, channel.maximum)
+    kind = bytes([_KINDS.index(channel.kind), _DIRECTIONS.index(channel.direction)])
+    return (
+        kind
+        + limits
+        + b"".join(_pack_text(text) for text in (channel.name, channel.unit or "", channel.pin))
+    )
 
 
 def unpack_channel(payload: bytes) -> ChannelSpec:
@@ -218,7 +234,10 @@ def unpack_channel(payload: bytes) -> ChannelSpec:
     if kind >= len(_KINDS) or direction >= len(_DIRECTIONS):
         raise PayloadError("不認得通道的種類或方向")
     limits = {}
-    if _KINDS[kind] in (ChannelKind.ANALOG, ChannelKind.SERVO):
+    if _KINDS[kind] is ChannelKind.COUNTER:
+        low, span = struct.unpack_from("<iI", payload, 2)
+        limits = {"minimum": low, "maximum": low + span, "unit": unit}
+    elif _KINDS[kind].ranged:
         limits = {"minimum": single(minimum), "maximum": single(maximum), "unit": unit}
     try:
         return ChannelSpec(name, _KINDS[kind], _DIRECTIONS[direction], pin=pin, **limits)
@@ -252,18 +271,32 @@ def unpack_setup(payload: bytes) -> tuple[int, dict[int, float]]:
     return struct.unpack_from("<H", payload)[0], unpack_items(payload[2:])
 
 
-def pack_reading(microseconds: int, values: Iterable[float]) -> bytes:
-    """裝置的時間與讀值，順序和要求的通道相同。"""
-    return struct.pack("<Q", microseconds) + b"".join(struct.pack("<f", v) for v in values)
+def pack_reading(
+    microseconds: int, values: Iterable[float], counters: Container[int] = ()
+) -> bytes:
+    """裝置的時間與讀值，順序和要求的通道相同。``counters`` 是第幾個讀值是計數。"""
+    return struct.pack("<Q", microseconds) + b"".join(
+        struct.pack("<I", v % _COUNT) if i in counters else struct.pack("<f", v)
+        for i, v in enumerate(values)
+    )
 
 
-def unpack_reading(payload: bytes, count: int) -> tuple[int, tuple[float, ...]]:
+def unpack_reading(
+    payload: bytes, count: int, counters: Mapping[int, int] = MappingProxyType({})
+) -> tuple[int, tuple[float, ...]]:
+    """``counters`` 是第幾個讀值是計數，以及那個通道的下限；它決定最高的位元是否代表負數。"""
     if len(payload) != 8 + 4 * count:
         raise PayloadError("讀值的數量不符")
-    time, *values = struct.unpack(f"<Q{count}f", payload)
-    if not all(math.isfinite(value) for value in values):
-        raise PayloadError("讀值不是有限的數值")
-    return time, tuple(single(value) for value in values)
+    formats = "".join("I" if i in counters else "f" for i in range(count))
+    time, *values = struct.unpack(f"<Q{formats}", payload)
+    for i, value in enumerate(values):
+        if i in counters:
+            values[i] = (value - counters[i]) % _COUNT + counters[i]
+        elif math.isfinite(value):
+            values[i] = single(value)
+        else:
+            raise PayloadError("讀值不是有限的數值")
+    return time, tuple(values)
 
 
 @dataclass(frozen=True)

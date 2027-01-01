@@ -53,6 +53,7 @@ _KINDS = (
     (ChannelKind.DIGITAL, Direction.OUTPUT),
     (ChannelKind.PWM, Direction.OUTPUT),
     (ChannelKind.SERVO, Direction.OUTPUT),
+    (ChannelKind.COUNTER, Direction.INPUT),
 )
 _UNIT_FIX = "使用 SI 單位，例如 V、Pa、K、rad/s；沒有單位時填 1"
 
@@ -156,7 +157,7 @@ class ChannelDialog(QDialog):
             self.name.setText(spec.name)
             self._pin = "" if spec.pin == spec.name else spec.pin
             self.kind.setCurrentIndex(_KINDS.index((spec.kind, spec.direction)))
-            if spec.kind in (ChannelKind.ANALOG, ChannelKind.SERVO):
+            if spec.kind.ranged:
                 self.low.setText(exact_number(float(spec.minimum)))
                 self.high.setText(exact_number(float(spec.maximum)))
             if spec.kind is ChannelKind.ANALOG:
@@ -205,7 +206,7 @@ class ChannelDialog(QDialog):
         if name in self._taken:
             raise LabControlError(f"已經有通道「{name}」", fix="改用其他名稱")
         limits: dict[str, Any] = {}
-        if kind in (ChannelKind.ANALOG, ChannelKind.SERVO):
+        if kind.ranged:
             for key, box, label in (("minimum", self.low, "下限"), ("maximum", self.high, "上限")):
                 if not normalized(box.text()):
                     raise LabControlError(f"沒有填寫{label}", fix="填入裝置可以使用的範圍")
@@ -231,8 +232,10 @@ class ChannelDialog(QDialog):
     def _explain(self, *_: object) -> None:
         kind = self.kind.currentData()[0]
         self._rows.setRowVisible(self.unit, kind is ChannelKind.ANALOG)
-        self._rows.setRowVisible(self._range, kind in (ChannelKind.ANALOG, ChannelKind.SERVO))
-        unit = "s" if kind is ChannelKind.SERVO else self.unit.text().strip()
+        self._rows.setRowVisible(self._range, kind.ranged)
+        unit = {ChannelKind.SERVO: "s", ChannelKind.COUNTER: "1"}.get(
+            kind, self.unit.text().strip()
+        )
         label = self._rows.labelForField(self._range)
         label.setText(f"範圍（{visible(unit)}）" if unit not in ("", "1") else "範圍")
         try:
@@ -569,6 +572,7 @@ def _next_name(name: str) -> str:
 
 def _renamed(spec: ChannelSpec, name: str, pin: str) -> ChannelSpec:
     # 數位與 PWM 的範圍由種類決定，不可再指定。
-    ranged = spec.kind in (ChannelKind.ANALOG, ChannelKind.SERVO)
-    limits = {"minimum": spec.minimum, "maximum": spec.maximum, "unit": spec.unit} if ranged else {}
+    limits = {}
+    if spec.kind.ranged:
+        limits = {"minimum": spec.minimum, "maximum": spec.maximum, "unit": spec.unit}
     return ChannelSpec(name, spec.kind, spec.direction, pin=pin, **limits)

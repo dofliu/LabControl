@@ -61,7 +61,8 @@ class SimulatedFirmware:
     """一塊模擬的控制板。
 
     ``receive`` 收到位元組並傳回要送出的位元組；``poll`` 檢查看門狗，實際的韌體在主迴圈中
-    持續執行。``inputs`` 以通道名稱設定輸入的實際值，或以開機後秒數為引數的函數；``outputs``
+    持續執行。``inputs`` 以通道名稱設定輸入的實際值，或以開機後秒數為引數的函數；計數填入累計的
+    整數，超過範圍時由另一端繼續。``outputs``
     是目前的輸出，還沒有驅動的腳位不在其中。
     """
 
@@ -182,7 +183,11 @@ class SimulatedFirmware:
             now = self._clock() - self._start
             for index in payload:
                 self._require(index, Direction.INPUT)
-            return pack_reading(round(now * 1e6), [self._measure(i, now) for i in payload])
+            counters = {
+                i for i, n in enumerate(payload) if self.channels[n].kind is ChannelKind.COUNTER
+            }
+            values = [self._measure(index, now) for index in payload]
+            return pack_reading(round(now * 1e6), values, counters)
         if kind == MessageType.WRITE:
             return self._write(payload)
         if kind == MessageType.CONTROLLER:
@@ -310,7 +315,10 @@ class SimulatedFirmware:
     def _measure(self, index: int, now: float) -> float:
         channel = self.channels[index]
         source = self.inputs.get(channel.name, 0.0)
-        value = float(source(now) if callable(source) else source)
+        value = source(now) if callable(source) else source
+        if channel.kind is ChannelKind.COUNTER:
+            return channel.wrap(int(value))
+        value = float(value)
         if channel.kind is ChannelKind.DIGITAL:
             return value
         return min(max(value, channel.minimum), channel.maximum)

@@ -90,10 +90,26 @@ class ChannelKind(Enum):
     DIGITAL = "digital"
     PWM = "pwm"
     SERVO = "servo"
+    COUNTER = "counter"
 
     @property
     def label(self) -> str:
-        return {"analog": "類比", "digital": "數位", "pwm": "PWM", "servo": "伺服"}[self.value]
+        return {
+            "analog": "類比",
+            "digital": "數位",
+            "pwm": "PWM",
+            "servo": "伺服",
+            "counter": "計數",
+        }[self.value]
+
+    @property
+    def ranged(self) -> bool:
+        """範圍由各通道指定；數位與 PWM 的範圍是固定的。"""
+        return self in (ChannelKind.ANALOG, ChannelKind.SERVO, ChannelKind.COUNTER)
+
+
+MAX_COUNT = 2**53
+"""計數的大小不可超過這個值，否則模擬使用的倍精度無法準確表示每個整數。"""
 
 
 @dataclass(frozen=True)
@@ -102,6 +118,7 @@ class ChannelSpec:
 
     類比通道須有範圍與 SI 單位；數位通道的值是布林；PWM 只能輸出，值是 0 到 1 的占空比。
     伺服也只能輸出，值是每個週期的脈寬（秒），須有範圍；範圍之外另外可以是 0，代表停止脈波。
+    計數只能輸入，值是累計的整數；範圍是計數器的上下限，超過一端時由另一端繼續。
     同一支腳位可以有多種用途時，各列成一個通道並填相同的 ``pin``，一次只能選用其中一個；
     省略 ``pin`` 時，腳位就是通道名稱。
     """
@@ -145,7 +162,7 @@ class ChannelSpec:
             )
         else:
             require(
-                self.kind is ChannelKind.SERVO or limits == (None, None) and self.unit is None,
+                self.kind.ranged or limits == (None, None) and self.unit is None,
                 "不能設定範圍或單位",
                 "移除 minimum、maximum 與 unit；數位的值是布林，PWM 固定為 0 到 1",
             )
@@ -164,6 +181,19 @@ class ChannelSpec:
             )
             require(self.unit in (None, "s"), "的單位不是 s", "脈寬的單位使用 s")
             object.__setattr__(self, "unit", "s")
+        if self.kind is ChannelKind.COUNTER:
+            require(self.direction is Direction.INPUT, "是計數，不能當作輸出", "改為輸入")
+            require(
+                all(is_integer(x) and abs(x) <= MAX_COUNT for x in limits)
+                and self.minimum <= 0 <= self.maximum
+                and self.minimum < self.maximum,
+                "的範圍不合規定",
+                "填入計數器的最小與最大值，都是整數且範圍包含 0，例如 16 位元是 -32768 到 32767",
+            )
+            require(self.unit in (None, "1"), "是計數，不能有單位", "移除單位")
+            object.__setattr__(self, "minimum", int(self.minimum))
+            object.__setattr__(self, "maximum", int(self.maximum))
+            object.__setattr__(self, "unit", "1")
         if not self.pin:
             object.__setattr__(self, "pin", self.name)
 
@@ -192,6 +222,15 @@ class ChannelSpec:
             return f"的值是 {float(value)}，不是有限的數值", "先找出計算發散或除以零的原因"
         if self.stops(value):
             return None
+        if self.kind is ChannelKind.COUNTER:
+            if not is_integer(value):
+                return f"的值 {float(value):g} 不是整數", "計數使用整數"
+            if not self.minimum <= value <= self.maximum:
+                return (
+                    f"的值 {int(value)} 超出範圍",
+                    f"使用 {self.minimum} 到 {self.maximum}",
+                )
+            return None
         if not self.minimum <= value <= self.maximum:
             unit = "" if self.unit == "1" else f" {self.unit}"
             return (
@@ -205,14 +244,25 @@ class ChannelSpec:
         """這個值是否代表停止伺服的脈波；它在範圍之外，不可和脈寬一起比較或逐步改變。"""
         return self.kind is ChannelKind.SERVO and value == 0
 
+    def wrap(self, count: float) -> float:
+        """計數器累計到 ``count`` 時的讀值：超過一端時由另一端繼續。"""
+        return (count - self.minimum) % (self.maximum - self.minimum + 1) + self.minimum
+
     def convert(self, value: Any) -> float | bool:
-        """把檢查過的值轉成 Python 的標準型別。"""
+        """把檢查過的值轉成 Python 的標準型別；計數是 ``int``。"""
+        if self.kind is ChannelKind.COUNTER:
+            return int(value)
         return bool(value) if self.kind is ChannelKind.DIGITAL else float(value)
 
 
 def is_number(value: object) -> bool:
     """單一的實數，不含布林；可能是 NaN 或無限大。"""
     return isinstance(value, Real) and not isinstance(value, bool)
+
+
+def is_integer(value: object) -> bool:
+    """單一的整數，可以是 3.0 這樣的浮點數。"""
+    return is_number(value) and math.isfinite(value) and value == math.floor(value)
 
 
 class DeviceState(Enum):

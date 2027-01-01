@@ -10,6 +10,7 @@ import math
 import secrets
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import MappingProxyType
 from typing import Protocol, TypeVar
 
 from labcontrol.io.device import (
@@ -119,12 +120,18 @@ class Client:
             raise DeviceError("看門狗的時間不合規定", fix="使用 0.001 到 65.535 秒")
         self._confirm(MessageType.SETUP, pack_setup(milliseconds, channels))
 
-    def read(self, channels: Iterable[int]) -> tuple[float, tuple[float, ...]]:
-        """裝置的時間（秒）與讀值，順序和 ``channels`` 相同；數位是 0 或 1。"""
+    def read(
+        self, channels: Iterable[int], counters: Mapping[int, int] = MappingProxyType({})
+    ) -> tuple[float, tuple[float, ...]]:
+        """裝置的時間（秒）與讀值，順序和 ``channels`` 相同；數位是 0 或 1。
+
+        ``counters`` 是計數通道的編號與下限；計數以整數傳送，沒有列出時會被當成單精度的數值。
+        """
         indices = bytes(channels)
+        lows = {i: counters[index] for i, index in enumerate(indices) if index in counters}
         payload = self._request(MessageType.READ, indices)
         microseconds, values = self._unpacked(
-            lambda data: unpack_reading(data, len(indices)), payload
+            lambda data: unpack_reading(data, len(indices), lows), payload
         )
         return microseconds / 1e6, values
 

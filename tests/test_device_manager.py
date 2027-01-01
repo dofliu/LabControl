@@ -49,7 +49,7 @@ from labcontrol.io.drivers import (
 )
 from labcontrol.io.simulated import GENERIC_CHANNELS, SimulatedDevice
 
-ANALOG, DIGITAL, PWM, SERVO = ChannelKind
+ANALOG, DIGITAL, PWM, SERVO, COUNTER = ChannelKind
 INPUT, OUTPUT = Direction
 
 
@@ -277,13 +277,16 @@ def random_bus(rng):
     channels, calibrations = [], {}
     for n in range(rng.randint(1, 5)):
         kind, way = rng.choice(
-            [(ANALOG, INPUT), (ANALOG, OUTPUT), (DIGITAL, INPUT), (PWM, OUTPUT), (SERVO, OUTPUT)]
+            [(ANALOG, INPUT), (ANALOG, OUTPUT), (DIGITAL, INPUT), (PWM, OUTPUT), (SERVO, OUTPUT),
+             (COUNTER, INPUT)]
         )
         name, limits = f"C{n}", {}
         if kind is ANALOG:
             limits = {"minimum": -rng.random(), "maximum": rng.uniform(1, 1e6), "unit": "V"}
         if kind is SERVO:
             limits = {"minimum": rng.uniform(1e-4, 1e-3), "maximum": 0.0025}
+        if kind is COUNTER:
+            limits = {"minimum": rng.choice([0, -(2**31)]), "maximum": 2**31 - 1}
         settings = {"register": rng.randint(0, 65535)}
         if rng.random() < 0.5:
             settings["format"] = rng.choice(["int16", "float32"])
@@ -354,6 +357,29 @@ def test_everything_that_is_missing_is_explained(editor, qtbot):
     click(qtbot, dialog.save_button)
     (config,) = dialog.stored
     assert config == bus(address="10.0.0.5", channels=[listed(low=5.0, register=0)])
+
+
+def test_counter_channel_is_entered_with_the_mouse(editor, qtbot):
+    dialog = editor()
+    write(qtbot, dialog.name, "轉軸")
+
+    def channel(d):
+        d.kind.setCurrentIndex(d.kind.findText("計數輸入"))
+        write(qtbot, d.name, "CNT0")
+        label = d._rows.labelForField(d._range)
+        assert label.text() == "範圍" and not d.unit.isVisible()
+        write(qtbot, d.low, "1")
+        write(qtbot, d.high, "255")
+        assert "範圍包含 0" in d.message.text()
+        write(qtbot, d.low, "0")
+        write(qtbot, d.form.fields["value"], "300")  # 累計的計數可以超出範圍
+        assert d.message.text() == "", d.message.text()
+        qtbot.mouseClick(d.ok_button, LEFT)
+
+    press(qtbot, dialog.add_button, channel)
+    click(qtbot, dialog.save_button)
+    ((found,),) = [config.channels for config in dialog.stored]
+    assert found.spec == ChannelSpec("CNT0", COUNTER, INPUT, 0, 255)
 
 
 def test_channels_are_renamed_copied_and_removed_with_their_calibrations(editor, qtbot):

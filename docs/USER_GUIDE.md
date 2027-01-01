@@ -278,7 +278,7 @@ with SafeOutputs(device, {"PWM0": limit}) as outputs:
 - **限制**：直接以物理量填寫，或以 `convert_limit` 由原始值換算。查表各段的斜率不同時，變化率以最平緩的一段計算，因此裝置收到的命令不會改變得比原本的限制快，其他段則較慢。
 - **單位**：校正點可以用 mV、bar、degC、rpm 等填寫，結果都換成 SI。`K` 與 `degC` 是溫度，溫差使用 `delta_degC`。
 - **模型**：校正後的通道使用[數值輸入與數值輸出](blocks/hardware.md#數值輸入-value_input)，包含 PWM。通道原本的單位不再出現。
-- 可以用於類比與 PWM 通道。數位沒有單位；伺服的脈寬 0 代表停止，沒有對應的物理量，因此不能使用。
+- 可以用於類比與 PWM 通道。數位沒有單位；計數是累計的整數，由「編碼器換算」處理；伺服的脈寬 0 代表停止，沒有對應的物理量，因此不能使用。
 - `pressure.to_dict()` 的內容可以存成 JSON，以 `Calibration.from_dict` 還原。它和模型檔分開，換感測器時不必修改模型。
 
 ### 裝置管理
@@ -833,7 +833,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [氣壓](blocks/pneumatic.md)：氣壓缸、氣壓閥與方向閥，用於壓縮空氣，包含阻塞流；活塞的力接到「質量」，行程的終點使用「擋塊」。壓力是絕對壓力，和流體的表壓不同。同樣列在「流體與熱」。
 - [熱](blocks/thermal.md)：熱容、熱阻、對流與輻射、加熱器，由功率計算溫度；電路與馬達的發熱功率可以直接接上。溫度以 K 計算，輸入時須寫明單位，例如 `25 degC`。同樣列在「流體與熱」。
 - [自訂](blocks/custom.md)：Python 函數。
-- [硬體 I/O](blocks/hardware.md)：類比、可以選擇單位的數值、數位、PWM 與伺服；可以使用模擬值、模擬裝置或控制板，尚未實機驗證。
+- [硬體 I/O](blocks/hardware.md)：類比、可以選擇單位的數值、數位、PWM、伺服與計數；可以使用模擬值、模擬裝置或控制板，尚未實機驗證。
 
 可以組成並模擬連續系統，例如[質量－彈簧－阻尼](blocks/continuous.md#例子)，也可以用離散控制器控制連續的受控體，例如[取樣控制](blocks/discrete.md#例子)，以遲滯模組做[溫度開關](blocks/nonlinear.md#例子)，或以 [PID](blocks/control.md) 控制受控體，包含輸出限制與手動自動切換。要取得模擬資料時，把訊號接到示波器資料或記錄到工作區模組，模擬後由 `simulation.result` 讀取時間、名稱、單位與數值，寫法見[取得結果](blocks/output.md#取得結果)。也可以用 `on_step` 在每一步執行自己的函式。
 
