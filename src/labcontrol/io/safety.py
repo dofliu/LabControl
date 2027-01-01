@@ -13,6 +13,7 @@ import atexit
 import math
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -114,7 +115,12 @@ class SafeOutputs:
 
     可以由多個執行緒使用。``emergency_stop`` 立即擋下之後的命令，但要等進行中的讀寫完成才能
     送出安全值，因此最久約需兩個裝置的逾時時間。
+
+    ``on_disabled`` 在輸出由啟用變成停用時以原因呼叫，早於送出安全值；呼叫時持有鎖，因此不可
+    等待。同時使用多個裝置時，由 ``SafeOutputGroup`` 用來停用其他裝置。
     """
+
+    on_disabled: Callable[[str], None] | None = None
 
     def __init__(
         self,
@@ -152,6 +158,7 @@ class SafeOutputs:
         # 緊急停止不等待鎖就設定，因此和 _state 分開。
         self._stopped = False
         self._requested = False  # 有 request_stop 還沒處理
+        self._disabling: deque[str] = deque()  # request_disable 還沒處理的原因
         self._wake = threading.Event()  # 讓背景執行緒立即檢查
         self._confirmed = False
         self._touched = False  # 曾經連線成功，因此輸出可能不是安全值
@@ -163,9 +170,17 @@ class SafeOutputs:
     # 狀態
 
     @property
+    def name(self) -> str:
+        return self._device.name
+
+    @property
     def state(self) -> OutputState:
         """緊急停止會一直保留到 ``reset``，關閉與重新連線都不會解除。"""
-        return OutputState.STOPPED if self._stopped or self._requested else self._state
+        if self._stopped or self._requested:
+            return OutputState.STOPPED
+        if self._disabling and self._state is OutputState.ENABLED:
+            return OutputState.DISABLED
+        return self._state
 
     @property
     def channels(self) -> Mapping[str, ChannelSpec]:
@@ -267,6 +282,14 @@ class SafeOutputs:
                 return
             self._raise_unconfirmed(self._trip(reason))
 
+    def request_disable(self, reason: str) -> None:
+        """和 ``disable`` 相同，但不等待，也不回報是否送達；輸出沒有啟用時不做任何事。
+
+        之後的命令立即擋下；安全值的送出和 ``request_stop`` 相同。
+        """
+        self._disabling.append(reason)
+        self._wake.set()
+
     def emergency_stop(self) -> bool:
         """立即擋下之後的命令並送出安全值；回傳裝置是否確認收到。
 
@@ -275,6 +298,7 @@ class SafeOutputs:
         """
         self._stopped = True
         with self._lock:
+            self._requested = False  # 由這裡一併處理；之後的要求仍會保留
             self._stopped = True  # 等待期間可能被 reset 解除
             if self._state is OutputState.CLOSED:
                 self._reason = "緊急停止"
@@ -305,12 +329,8 @@ class SafeOutputs:
         輸出。變化率以兩次命令的間隔計算，因此還沒到達目標時，須繼續送出命令。
         """
         with self._lock:
-            self._settle()
-            self._require_connection("寫入")
-            self._expire()
+            self.validate(values)
             try:
-                for name, value in values.items():
-                    self._check_command(name, value)
                 if self.state is not OutputState.ENABLED:
                     return None
                 if not values:
@@ -323,11 +343,24 @@ class SafeOutputs:
                 self._confirmed = False
                 self._device.write(sent)
             except BaseException as error:
-                self._trip(_reason_of(error))
+                self._trip(reason_of(error))
                 raise
             self._last.update({name: (value, now) for name, value in sent.items()})
             self._commanded = now
             return MappingProxyType(sent)
+
+    def validate(self, values: Mapping[str, float | bool]) -> None:
+        """檢查命令但不送出；不合規定時和 ``write`` 相同，停用輸出並丟出錯誤。"""
+        with self._lock:
+            self._settle()
+            self._require_connection("寫入")
+            self._expire()
+            try:
+                for name, value in values.items():
+                    self._check_command(name, value)
+            except BaseException as error:
+                self._trip(reason_of(error))
+                raise
 
     def read(self, *names: str) -> Reading:
         """讀取輸入；輸出關閉時也可以使用。任何錯誤都會停用輸出。"""
@@ -337,7 +370,7 @@ class SafeOutputs:
             try:
                 return self._device.read(*names)
             except BaseException as error:
-                self._trip(_reason_of(error))
+                self._trip(reason_of(error))
                 raise
 
     def check(self) -> None:
@@ -401,7 +434,7 @@ class SafeOutputs:
     # 內部；都在取得鎖之後呼叫
 
     def _settle(self) -> None:
-        """緊急停止還沒處理時，由目前取得鎖的執行緒先送出安全值。"""
+        """緊急停止或停用還沒處理時，由目前取得鎖的執行緒先送出安全值。"""
         requested, self._requested = self._requested, False
         if requested:
             self._stopped = True  # 要求之後可能被進行中的 reset 解除
@@ -410,6 +443,10 @@ class SafeOutputs:
                 self._reason = "緊急停止"
         elif requested or self._stopped and self._state is OutputState.ENABLED:
             self._trip("緊急停止")
+        while self._disabling:
+            reason = self._disabling.popleft()
+            if self._state is OutputState.ENABLED:
+                self._trip(reason)
 
     def _expire(self) -> None:
         if (
@@ -421,9 +458,12 @@ class SafeOutputs:
 
     def _trip(self, reason: str, *, attempts: int = 1) -> Exception | None:
         """停用輸出並送出安全值；回傳送不出去的原因。"""
-        if self._state is OutputState.ENABLED or self._stopped:
+        enabled = self._state is OutputState.ENABLED
+        if enabled or self._stopped:
             self._reason = "緊急停止" if self._stopped else reason
         self._state = OutputState.DISABLED
+        if enabled and self.on_disabled is not None:
+            self.on_disabled(self._reason)
         return self._send_safe(attempts)
 
     def _send_safe(self, attempts: int = 1) -> Exception | None:
@@ -544,7 +584,8 @@ class SafeOutputs:
         self.close()
 
 
-def _reason_of(error: BaseException) -> str:
+def reason_of(error: BaseException) -> str:
+    """錯誤造成停用時，顯示給操作者的原因。"""
     if isinstance(error, DeviceError):
         return str(error).partition("\n")[0]
     return f"程式錯誤：{type(error).__name__}"

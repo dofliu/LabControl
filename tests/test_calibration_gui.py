@@ -182,7 +182,7 @@ def test_known_gain_and_offset_from_reading_to_output(window, qtbot, tmp_path, m
     set_up(qtbot, window, act)
     bar = window.device_bar
     qtbot.waitUntil(lambda: bar.connected and bar.connection.status.busy == "", timeout=WAIT)
-    device = bar.connection._device._device
+    device = bar.connection.devices[0]._device
     assert set(opens[-1]) == {"AI0", "PWM0"}
     assert device.output("PWM0") == pytest.approx(0.04, abs=1e-12)  # 安全值 0 W
 
@@ -214,7 +214,7 @@ def test_known_gain_and_offset_from_reading_to_output(window, qtbot, tmp_path, m
     click(qtbot, bar.link_button)
     qtbot.waitUntil(lambda: bar.idle, timeout=WAIT)
     connect(qtbot, window, rows={})  # 校正和其他設定一樣會填回
-    assert set(bar.connection._device.calibrations) == {"AI0", "PWM0"}
+    assert set(bar.connection.devices[0].calibrations) == {"AI0", "PWM0"}
 
 
 def test_random_noisy_sensors_match_the_least_squares(qtbot):

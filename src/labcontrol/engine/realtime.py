@@ -15,6 +15,7 @@ from labcontrol.engine.compiler import Plan, common_divisor
 from labcontrol.engine.simulation import Simulation, SimulationError
 from labcontrol.io.device import ChannelSpec, Direction
 from labcontrol.io.safety import SafeOutputs
+from labcontrol.io.safetygroup import SafeOutputGroup
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,8 @@ class RealTime:
 
     填入 ``outputs`` 時，模型中的硬體 I/O 模組和裝置交換資料；省略時使用模擬值，只依實際時間
     執行並量測。``wiring`` 是「模型的通道 → 裝置的通道」，沒有列出的使用相同的名稱；它屬於這台
-    電腦的設定，不存在模型中。
+    電腦的設定，不存在模型中。使用多個裝置時，``outputs`` 是 ``SafeOutputGroup``，裝置的通道寫成
+    「裝置名稱/通道名稱」；讀寫都算在同一個週期內。
 
     ``exchange`` 是模組自行和外部交換資料的週期，例如由控制板計算的控制器；即時執行的週期會
     配合它。這類模組開始時要先確認外部的狀態，因此時刻 0 不列入工作時間與逾時。
@@ -82,7 +84,7 @@ class RealTime:
 
     def __init__(
         self,
-        outputs: SafeOutputs | None = None,
+        outputs: SafeOutputs | SafeOutputGroup | None = None,
         wiring: Mapping[str, str] | None = None,
         *,
         exchange: Fraction | None = None,
@@ -174,7 +176,7 @@ class Link:
     def __init__(
         self,
         simulation: Simulation,
-        outputs: SafeOutputs | None,
+        outputs: SafeOutputs | SafeOutputGroup | None,
         points: list[Point],
         channel: Callable[[Point], str],
         period: Fraction,

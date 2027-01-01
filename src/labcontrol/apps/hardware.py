@@ -17,6 +17,7 @@ from labcontrol.engine.simulation import SimulationError
 from labcontrol.io.calibration import CalibratedDevice
 from labcontrol.io.device import ChannelKind, ChannelSpec, Device, DeviceState, WatchdogError
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs
+from labcontrol.io.safetygroup import SafeOutputGroup, qualified
 from labcontrol.io.simulated import GENERIC_CHANNELS
 
 DEFAULT_TIMEOUT = 0.5
@@ -77,10 +78,14 @@ def suggested_timeout(found: Iterable[Need]) -> float:
 
 @dataclass(frozen=True)
 class Choice:
-    """使用者為模型的一個通道所選的裝置通道；輸出另外要有限制。"""
+    """使用者為模型的一個通道所選的裝置通道；輸出另外要有限制。
+
+    ``device`` 是裝置的名稱，同時使用多個裝置時才需要。
+    """
 
     channel: str
     limit: OutputLimit | None = None
+    device: str = ""
 
 
 def simulated_channels(found: Iterable[Need]) -> tuple[ChannelSpec, ...]:
@@ -137,51 +142,89 @@ class SetupError(LabControlError):
         self.issues = issues
 
 
+def _devices(device: Device | Iterable[Device]) -> tuple[Device, ...]:
+    return (device,) if isinstance(device, Device) else tuple(device)
+
+
+def _find_device(devices: tuple[Device, ...], choice: Choice) -> Device | None:
+    """選擇的裝置；只有一個裝置時可以省略名稱。"""
+    if len(devices) == 1 and not choice.device:
+        return devices[0]
+    return next((device for device in devices if device.name == choice.device), None)
+
+
 def check(
     found: Iterable[Need],
-    device: Device,
+    device: Device | Iterable[Device],
     choices: Mapping[str, Choice],
     command_timeout: float,
 ) -> tuple[Issue, ...]:
     """列出全部的問題；空的代表可以連線。不和裝置通訊。
 
-    ``choices`` 的鍵是模型的通道名稱；模型沒有使用的不檢查，也不會連線。
+    ``choices`` 的鍵是模型的通道名稱；模型沒有使用的不檢查，也不會連線。``device`` 可以是多個
+    裝置，此時每個選擇都要指定裝置的名稱，而且每個裝置都要用到。
     """
-    found = tuple(found)
+    found, devices = tuple(found), _devices(device)
     if not found:
         return (Issue("模型沒有硬體 I/O 模組，不會使用裝置", "加入硬體 I/O 模組，或改用模擬"),)
+    if not devices:
+        return (Issue("沒有選擇裝置", "加入至少一個裝置"),)
+    names = [device.name for device in devices]
+    if len(set(names)) < len(names):
+        again = "、".join(dict.fromkeys(n for n in names if names.count(n) > 1))
+        return (Issue(f"裝置的名稱重複：{again}", "每個裝置使用不同的名稱"),)
+    several = len(devices) > 1
+    chosen = {  # 模型的通道 → 所選的裝置
+        need.name: _find_device(devices, choices[need.name])
+        for need in found
+        if need.name in choices
+    }
     issues = []
-    timed = True
-    try:
-        SafeOutputs(device, {}, command_timeout=command_timeout)
-    except LabControlError as error:
-        issues.append(Issue(error.reason.removeprefix("的"), error.fix))
-        timed = False
-    if any(need.writes for need in found):
+    timed = set()  # 命令時限符合規定的裝置
+    for item in devices:
+        where = f"「{item.name}」" if several else ""
+        used = [need for need in found if chosen.get(need.name) is item]
+        if several and not used:
+            fix = "把模型的通道對應到這個裝置，或移除這個裝置"
+            issues.append(Issue(f"模型沒有使用裝置{where}", fix))
+        writes = any(need.writes for need in (used if several else found))
         try:
-            device.check_watchdog()
-        except WatchdogError as error:
-            issues.append(Issue(f"裝置{error.reason}", error.fix))
-    available = {channel.name: channel for channel in device.channels}
-    pins: dict[str, tuple[Need, str]] = {}  # 腳位 → 先使用它的通道
+            limit = _timeout_for(item, command_timeout, several and not writes)
+            SafeOutputs(item, {}, command_timeout=limit)
+            timed.add(item.name)
+        except LabControlError as error:
+            prefix = f"裝置{where}：" if several else ""
+            issues.append(Issue(prefix + error.reason.removeprefix("的"), error.fix))
+        if writes:
+            try:
+                item.check_watchdog()
+            except WatchdogError as error:
+                issues.append(Issue(f"裝置{where}{error.reason}", error.fix))
+    pins: dict[tuple[str, str], tuple[Need, str]] = {}  # 裝置與腳位 → 先使用它的通道
     for need in found:
         choice = choices.get(need.name)
         if choice is None:
-            if any(need.usable_kind(channel) for channel in device.channels):
+            if any(need.usable_kind(channel) for device in devices for channel in device.channels):
                 issues.append(Issue("還沒有選擇裝置的通道", f"選擇{need.label}通道", need))
             else:
                 fix = "改用有這種通道的裝置，或在模型改用其他的硬體 I/O 模組"
                 issues.append(Issue(f"裝置沒有{need.label}通道", fix, need))
             continue
-        channel = available.get(choice.channel)
+        device = chosen[need.name]
+        if device is None:
+            reason = f"沒有裝置「{choice.device}」" if choice.device else "還沒有選擇裝置"
+            issues.append(Issue(reason, f"選擇其中一個裝置：{'、'.join(names)}", need))
+            continue
+        channel = next((c for c in device.channels if c.name == choice.channel), None)
         problem = need.problem(choice.channel, channel)
         if problem is not None:
             issues.append(Issue(*problem, need))
             continue
-        first, name = pins.setdefault(channel.pin, (need, channel.name))
+        first, name = pins.setdefault((device.name, channel.pin), (need, channel.name))
         # 兩個輸入可以讀取同一個通道；同一支腳位的不同用途，以及兩個輸出，都不可以。
         if first is not need and (need.writes or name != channel.name):
-            text = f"和通道「{first.name}」使用裝置的同一支腳位「{channel.pin}」"
+            where = f"「{device.name}」" if several else ""
+            text = f"和通道「{first.name}」使用裝置{where}的同一支腳位「{channel.pin}」"
             issues.append(Issue(text, "改用不同的通道", need))
         if not need.writes:
             continue
@@ -195,7 +238,7 @@ def check(
             except LabControlError as error:
                 issues.append(Issue(error.reason.removeprefix("的"), error.fix, need))
         period = need.points[0].time.period  # 一個通道只能由一個輸出模組使用
-        if timed and 2 * period > command_timeout:
+        if device.name in timed and 2 * period > command_timeout:
             text = f"取樣週期 {float(period):g} 秒太長，略過一次就會超過命令的時限"
             fix = "縮短取樣週期"
             if 2 * period <= device.max_command_timeout:
@@ -205,12 +248,37 @@ def check(
     return tuple(issues)
 
 
+def _timeout_for(device: Device, command_timeout: float, reads_only: bool) -> float:
+    """同時使用多個裝置時，只讀取的裝置不會收到命令，因此不受它的看門狗時限限制。"""
+    return min(command_timeout, device.max_command_timeout) if reads_only else command_timeout
+
+
+@dataclass(frozen=True)
+class DeviceStatus:
+    """同時使用多個裝置時，其中一個的情形；各欄位的意義和 ``ConnectionStatus`` 相同。
+
+    ``writes`` 是模型是否由它輸出；只讀取的裝置沒有安全值，因此 ``uncertain`` 一律是假。
+    """
+
+    device: str
+    simulated: bool
+    verification: str
+    link: DeviceState
+    output: OutputState
+    uncertain: bool
+    reason: str
+    writes: bool
+
+
 @dataclass(frozen=True)
 class ConnectionStatus:
     """某一刻的連線情形。``busy`` 是進行中的動作，沒有時是空的。
 
     ``error`` 是最近一次動作失敗的原因，下一個動作開始時清除。``uncertain`` 是應該已是安全值但
     無法確認，須提醒使用者切斷動力，重新連線成功後才清除；``reason`` 是輸出停用的原因。
+
+    使用多個裝置時是合併的情形：全部都是模擬裝置時 ``simulated`` 才是真，任何一個斷線或輸出不明
+    都會列出。各裝置的情形在 ``devices``。
     """
 
     device: str
@@ -222,6 +290,7 @@ class ConnectionStatus:
     reason: str
     busy: str
     error: Exception | None
+    devices: tuple[DeviceStatus, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -232,7 +301,9 @@ class _Job:
 
 
 class Connection:
-    """已選好通道的裝置。除了 ``wait``，各方法都不等待通訊，因此可以由介面的執行緒呼叫。
+    """已選好通道的一個或多個裝置。
+
+    除了 ``wait``，各方法都不等待通訊，因此可以由介面的執行緒呼叫。
 
     動作依序在背景執行，結果看 ``status``。可以在 ``close`` 之後再次 ``connect``，緊急停止仍然
     保留；換成新的 ``Connection`` 時，須先對它呼叫 ``emergency_stop`` 才會保留。
@@ -240,24 +311,37 @@ class Connection:
 
     def __init__(
         self,
-        device: Device,
+        device: Device | Iterable[Device],
         found: Iterable[Need],
         choices: Mapping[str, Choice],
         *,
         command_timeout: float | None = None,
     ) -> None:
-        found = tuple(found)
+        found, devices = tuple(found), _devices(device)
         timeout = suggested_timeout(found) if command_timeout is None else command_timeout
-        issues = check(found, device, choices, timeout)
+        issues = check(found, devices, choices, timeout)
         if issues:
             raise SetupError(issues)
-        self._device = device
-        self._wiring = {need.name: choices[need.name].channel for need in found}
+        self._devices = {device.name: device for device in devices}
+        several = len(devices) > 1
+        self._wiring = {
+            need.name: qualified(choice.device, choice.channel) if several else choice.channel
+            for need in found
+            for choice in (choices[need.name],)
+        }
         self._inputs = tuple(
             dict.fromkeys(self._wiring[need.name] for need in found if not need.writes)
         )
-        limits = {self._wiring[n.name]: choices[n.name].limit for n in found if n.writes}
-        self.outputs = SafeOutputs(device, limits, command_timeout=timeout)
+        self._members = []
+        for item in devices:
+            limits = {
+                choices[need.name].channel: choices[need.name].limit
+                for need in found
+                if need.writes and _find_device(devices, choices[need.name]) is item
+            }
+            own = _timeout_for(item, timeout, several and not limits)
+            self._members.append(SafeOutputs(item, limits, command_timeout=own))
+        self.outputs = SafeOutputGroup(self._members) if several else self._members[0]
         # 只保護下面的資料；和裝置通訊時不持有，因此介面不會等待。
         self._changed = threading.Condition()
         self._jobs: list[_Job] = []
@@ -267,24 +351,51 @@ class Connection:
         self._error: Exception | None = None
 
     @property
+    def devices(self) -> tuple[Device, ...]:
+        return tuple(self._devices.values())
+
+    @property
     def status(self) -> ConnectionStatus:
         with self._changed:
-            outputs = self.outputs
+            outputs, devices = self.outputs, tuple(map(self._status_of, self._members))
+            labels = [d.verification for d in devices]
+            if len(devices) > 1:
+                labels = [f"{d.device}：{d.verification}" for d in devices]
             return ConnectionStatus(
-                self._device.name,
-                self._device.simulated,
-                self._device.verification_label(),
+                "、".join(self._devices),
+                all(d.simulated for d in devices),
+                "；".join(labels),
                 outputs.device_state,
                 outputs.state,
                 outputs.uncertain,
                 outputs.reason,
                 self._busy or (self._jobs[0].label if self._jobs else ""),
                 self._error,
+                devices,
             )
 
+    def _status_of(self, outputs: SafeOutputs) -> DeviceStatus:
+        device, writes = self._devices[outputs.name], bool(outputs.channels)
+        return DeviceStatus(
+            device.name,
+            device.simulated,
+            device.verification_label(),
+            outputs.device_state,
+            outputs.state,
+            outputs.uncertain and (writes or len(self._members) == 1),
+            outputs.reason,
+            writes,
+        )
+
     def describe_watchdog(self) -> str:
-        """電腦停止控制後由誰送出安全值，供操作者在啟用前核對。"""
-        return self._device.describe_watchdog(self.outputs.command_timeout)
+        """電腦停止控制後由誰送出安全值，供操作者在啟用前核對。多個裝置時只列出有輸出的。"""
+        if len(self._members) == 1:
+            return self.devices[0].describe_watchdog(self.outputs.command_timeout)
+        return "\n".join(
+            f"{m.name}：{self._devices[m.name].describe_watchdog(m.command_timeout)}"
+            for m in self._members
+            if m.channels
+        )
 
     def describe_outputs(self) -> tuple[str, ...]:
         """每個輸出的通道與限制，供操作者在啟用前核對。校正過的通道另外列出對應的原始值。"""
@@ -309,7 +420,10 @@ class Connection:
 
     def _describe_raw(self, name: str, limit: OutputLimit) -> str:
         """校正過的輸出實際送到裝置的值，以及校正的日期與依據；沒有校正時是空的。"""
-        device = self._device
+        device = self.devices[0]
+        if len(self._devices) > 1:
+            owner, _, name = name.rpartition("/")
+            device = self._devices[owner]
         if not isinstance(device, CalibratedDevice) or name not in device.calibrations:
             return ""
         calibration, channel = device.calibrations[name], device.raw_channel(name)

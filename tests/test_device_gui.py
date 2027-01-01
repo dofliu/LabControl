@@ -113,7 +113,7 @@ def connect(qtbot, window, rows=LIMITS):
     set_up(qtbot, window, rows=rows)
     bar = window.device_bar
     qtbot.waitUntil(lambda: bar.connected and bar.connection.status.busy == "", timeout=WAIT)
-    return bar.connection._device
+    return bar.connection.devices[0]
 
 
 def click(qtbot, button):

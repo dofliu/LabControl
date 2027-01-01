@@ -610,7 +610,7 @@ def test_whole_flow_with_the_mouse(window, qtbot, tmp_path, monkeypatch):  # noq
     bar = window.device_bar
     qtbot.waitUntil(lambda: bar.connected and bar.connection.status.busy == "", timeout=WAIT)
     assert bar.mode.text() == "模擬裝置"
-    device = bar.connection._device._device
+    device = bar.connection.devices[0]._device
     window.run_action.trigger()
     enable(qtbot, window)
     # 1.75 V → 50 °C；2 × (60 - 50) = 20 W → (20 + 2) / 50

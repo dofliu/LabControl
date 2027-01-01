@@ -150,6 +150,7 @@ def test_only_the_safety_layer_writes_to_devices():
     reviewed = {
         Path("io/deviceconfig.py"),
         Path("io/safety.py"),
+        Path("io/safetygroup.py"),
         Path("io/serial_port.py"),
         Path("io/calibration.py"),
         Path("engine/realtime.py"),

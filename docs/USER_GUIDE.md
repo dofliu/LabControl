@@ -367,6 +367,75 @@ with device.connect("AI0"):
 - **輸出的限制不存檔**：安全值、上下限與變化率每次連線前都須填寫。輸出仍須經過 `SafeOutputs`，不可直接使用 `device`。
 - 沒有安裝驅動時仍可開啟與儲存，但不能產生裝置。
 
+### 同時使用多個裝置
+
+> **尚未實機驗證**，只以模擬裝置測試過。目前只能用 Python 操作，圖形介面一次連接一個裝置。
+
+模型的通道可以分別對應到不同的裝置，例如由控制板輸出，另一個裝置作為獨立的量測基準。把全部裝置交給 `Connection`，並在每個 `Choice` 以 `device` 填寫裝置的名稱：
+
+```python
+import math
+
+from labcontrol.apps.hardware import Choice, Connection, needs
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.execution import Execution
+from labcontrol.engine.simulation import Simulation
+from labcontrol.io.safety import OutputLimit
+from labcontrol.io.simulated import SimulatedDevice
+
+model = Model(load_library())
+read = model.add("labcontrol.hardware.analog_input", "量測", {"period": 0.01})
+gain = model.add("labcontrol.math.gain", "增益", {"gain": 0.1})
+write = model.add("labcontrol.hardware.pwm_output", "輸出", {"period": 0.01})
+model.connect((read, "y"), (gain, "u"))
+model.connect((gain, "y"), (write, "u"))
+plan = compile_model(model)
+
+board, meter = SimulatedDevice("控制板"), SimulatedDevice("量測裝置")
+meter.set_input("AI0", 3.0)
+choices = {
+    "AI0": Choice("AI0", device="量測裝置"),
+    "PWM0": Choice("PWM0", OutputLimit(safe=0.0, maximum=0.5, rate=math.inf), device="控制板"),
+}
+connection = Connection([board, meter], needs(plan), choices)
+print("\n".join(connection.describe_outputs()))
+connection.connect()
+connection.enable()
+connection.wait()
+if connection.status.error is not None:
+    raise connection.status.error
+
+execution = Execution(Simulation(plan, "0.01"), realtime=connection.realtime(plan))
+execution.start()
+execution.wait(0.3)
+print(f"執行中的占空比：{board.output('PWM0'):.2f}")
+meter.unplug()  # 量測裝置斷線
+execution.wait()
+print(f"斷線後的占空比：{board.output('PWM0'):.2f}")
+for device in connection.status.devices:
+    print(f"{device.device}：{device.link.label}、{device.output.label}")
+connection.close()
+connection.wait()
+```
+
+輸出：
+
+```text
+控制板/PWM0（模型的「PWM0」）：0 到 0.5，安全值 0，每秒最多改變：不限制
+執行中的占空比：0.30
+斷線後的占空比：0.00
+控制板：已連線、輸出關閉
+量測裝置：連線中斷、輸出關閉
+```
+
+- **一起停用**：任何一個裝置讀寫失敗、逾時、斷線，或收到不合規定的命令時，全部裝置都送出安全值並停用輸出。啟用也是全部一起，有一個不能啟用就全部維持停用。
+- **緊急停止**同時通知全部裝置；一個裝置沒有回應時，其他裝置仍立即收到安全值。它**不能取代實體急停**。
+- **裝置的名稱不可重複**，而且每個裝置都要用到；沒有用到的要移除。
+- **只讀取的裝置**可以沒有看門狗；要輸出的裝置仍然必須有。
+- **取樣的時刻不同**：各裝置依序讀取，後面的裝置較晚。一個週期的時間是全部裝置讀寫的總和，裝置愈多，可以使用的週期愈長；以執行時量測的工作時間與逾時次數為準。
+
 ### 由控制板計算控制器
 
 > **尚未實機驗證。** 只以虛擬序列埠和模擬的韌體測試過。
