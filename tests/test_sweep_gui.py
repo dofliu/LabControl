@@ -35,6 +35,7 @@ from labcontrol.apps.sweep_tool import (
     MetricEntry,
     StudySettings,
     StudySource,
+    _histogram,
     _reading_text,
     analyse,
     check,
@@ -698,6 +699,42 @@ def test_histogram_counts_every_sample():
     assert chart.traces[1].x == pytest.approx([final_rpm()] * 2, rel=1e-5)
     assert any("上限離結果很遠" in note for note in found.notes)
     assert (np.diff(bars.x) >= 0).all()
+
+
+@pytest.mark.parametrize("size", [1.0, -3.0, 0.0, 1e-9, 1e17])
+@pytest.mark.parametrize("gap", [0, 1, 3])
+def test_histogram_of_rounding_errors(size, gap):
+    """指標和參數無關時，各次只差捨入誤差，不能再分成更小的區間。"""
+    low = size
+    for _ in range(gap):
+        low = np.nextafter(low, -np.inf)
+    values = np.array([low] * 3 + [size] * 5)
+    counts, edges = _histogram(values)
+    assert counts.sum() == 8 and np.count_nonzero(counts) == 1
+    assert edges[0] < low and edges[-1] > size and np.all(np.diff(edges) > 0)
+
+
+def test_metric_that_only_changes_by_rounding():
+    """同一個數值先加後減，真正的結果不隨參數改變。"""
+    model = Model(LIBRARY)
+    source = model.add("labcontrol.sources.constant", "來源", {"value": 0.3})
+    inner = model.add("labcontrol.math.sum", "加", {"signs": "++"})
+    outer = model.add("labcontrol.math.sum", "減", {"signs": "+-"})
+    fixed = model.add("labcontrol.sources.constant", "固定", {"value": 1.0})
+    scope = model.add("labcontrol.output.scope", "示波器")
+    model.connect((fixed, "y"), (inner, "u1"))
+    model.connect((source, "y"), (inner, "u2"))
+    model.connect((inner, "y"), (outer, "u1"))
+    model.connect((source, "y"), (outer, "u2"))
+    model.connect((outer, "y"), (scope, "u1"))
+    found = source_of(model, SimulationSettings(solver="rk4", step="0.1", stop_time="0.1"))
+    metric = Metric(Measure.FINAL, found.traces[0].trace)
+    item = Toleranced(Parameter(source, "value"), Tolerance(10, 10))
+    outcome = analyse(found, StudySettings(Kind.SAMPLING, (metric,), items=(item,), count=50))
+    values = outcome.variables[1].values
+    assert 0 < np.ptp(values) < 1e-15  # 只有捨入誤差
+    assert outcome.charts[0].traces[0].y.max() == 50
+    assert any("沒有隨參數改變" in row[3] for row in outcome.rows)
 
 
 def test_failures_in_tolerance_analysis():

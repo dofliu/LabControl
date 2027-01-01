@@ -553,6 +553,8 @@ class StepperDriver(Block):
     def outputs(self, t: float, u: Signals, xc: np.ndarray, xd: np.ndarray) -> Signals:
         supply, a, b = u[2:]
         wanted = self._wanted(u, xd[0])
+        if math.isnan(supply):  # 不可以當成沒有限制，引擎才會指出來源
+            wanted = supply, supply
         va, vb = (min(max(v, -supply), supply) for v in wanted)
         drawn = (va * a + vb * b) / supply if supply else 0.0
         limited = max(abs(v) for v in wanted) > supply
