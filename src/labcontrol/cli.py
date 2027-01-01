@@ -80,6 +80,27 @@ def _show_drivers() -> None:
         print(visible(f"[停用] {problem}"))
 
 
+def _check_device(path: str) -> int:
+    """檢查裝置設定檔，不連線。"""
+    from labcontrol.io.deviceconfig import find_problems, load_config
+    from labcontrol.io.drivers import load_drivers
+
+    config = load_config(path)
+    driver = load_drivers(simulated=True).get(config.driver)
+    print(visible(f"{config.name}：{driver.name}（{driver.device.verification_label()}）"))
+    print(visible(f"位址：{config.address}"))
+    for channel in config.channels:
+        print(visible(f"通道 {channel.spec.name}：{channel.spec.label}"))
+    for name, calibration in config.calibrations.items():
+        print(visible(f"校正 {name}：{calibration.method.label}，{calibration.day.isoformat()}"))
+    issues = find_problems(config, driver)
+    for issue in issues:
+        print(visible(f"[錯誤] {issue}"))
+    if not issues:
+        print("設定沒有問題（沒有連線，不代表裝置可以使用）")
+    return 1 if issues else 0
+
+
 def _show_devices() -> int:
     from labcontrol.io.drivers import load_drivers
 
@@ -413,7 +434,8 @@ def build_parser() -> argparse.ArgumentParser:
     gui.add_argument("model", metavar="模型檔", nargs="?", help="開啟後直接載入")
     commands.add_parser("info", help="顯示版本、套件安裝情形與外掛狀態")
 
-    commands.add_parser("devices", help="列出可以嘗試連線的位置，例如序列埠；不會連線")
+    devices = commands.add_parser("devices", help="列出可以嘗試連線的位置，例如序列埠；不會連線")
+    devices.add_argument("config", metavar="設定檔", nargs="?", help="改為檢查裝置設定檔，不會連線")
 
     check = commands.add_parser("check", help="檢查模型檔，不執行模擬")
     check.add_argument("model", metavar="模型檔")
@@ -474,7 +496,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             case "info":
                 return _show_info()
             case "devices":
-                return _show_devices()
+                return _check_device(args.config) if args.config else _show_devices()
             case "library":
                 return _show_user_library(args.folder)
             case "parts":

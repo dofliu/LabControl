@@ -204,7 +204,7 @@
 - 讀取時只選用這一個輸入通道，所有輸出都維持關閉；讀完就關閉連線。控制板可能因為重新連線而重新開機。
 - 已有可以使用的校正時，讀取後也顯示換算的結果，可以用另外的點檢查誤差；檢查後刪除這一點，就不會用於校正。
 - 校正屬於裝置的通道：兩個模型通道使用同一個裝置通道時共用，改選其他通道時不會跟著套用。
-- 校正目前**不存檔**，開啟其他模型或關閉程式後須重新填寫。按「取消」時不改變原有的校正；要回到原始值時按「移除校正」。
+- 在圖形介面填寫的校正目前**不存檔**，開啟其他模型或關閉程式後須重新填寫；以 Python 可以存成[裝置設定檔](#裝置設定檔)。按「取消」時不改變原有的校正；要回到原始值時按「移除校正」。
 - 再次開啟時，參考值以 SI 顯示，例如以 °C 填寫的會顯示 K。
 - 使用模擬裝置時，以「模擬的原始值」設定讀值，可以先練習整個流程。
 
@@ -279,6 +279,65 @@ with SafeOutputs(device, {"PWM0": limit}) as outputs:
 - **模型**：校正後的通道使用[數值輸入與數值輸出](blocks/hardware.md#數值輸入-value_input)，包含 PWM。通道原本的單位不再出現。
 - 可以用於類比與 PWM 通道。數位沒有單位；伺服的脈寬 0 代表停止，沒有對應的物理量，因此不能使用。
 - `pressure.to_dict()` 的內容可以存成 JSON，以 `Calibration.from_dict` 還原。它和模型檔分開，換感測器時不必修改模型。
+
+### 裝置設定檔
+
+把驅動、位址、通道的對應與校正存成一個文字檔（`.lcdevice`），下次直接使用。目前只能以 Python 與命令列操作，圖形介面尚未支援；「連接裝置」填寫的內容仍然不存檔。
+
+> **尚未實機驗證**，只以模擬裝置測試過。
+
+```python
+from datetime import date
+
+from labcontrol.io.calibration import Method, calibrate
+from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
+from labcontrol.io.deviceconfig import DeviceConfig, create_device, load_config, save_config
+from labcontrol.io.drivers import ListedChannel, load_drivers
+
+# 示範用的數值，不是實測資料
+sensor = ChannelSpec("AI0", ChannelKind.ANALOG, Direction.INPUT, 0, 5, "V")
+pressure = calibrate(
+    Method.TWO_POINT,
+    [0.5, 4.5],
+    [0, 10],
+    raw_unit="V",
+    unit="bar",
+    day=date(2026, 12, 31),
+    basis="示範：標準壓力計",
+)
+config = DeviceConfig(
+    name="練習用的壓力感測器",
+    driver="labcontrol.simulated",
+    address="simulated",
+    channels=[ListedChannel(sensor, {"value": 2.5})],
+    calibrations={"AI0": pressure},
+)
+save_config(config, "sensor.lcdevice")
+
+config = load_config("sensor.lcdevice")
+driver = load_drivers(simulated=True).get(config.driver)
+device = create_device(config, driver)
+with device.connect("AI0"):
+    print(f"壓力：{device.read().values['AI0'] / 1e5:.3f} bar")
+```
+
+輸出：
+
+```text
+壓力：5.000 bar
+```
+
+`labcontrol devices sensor.lcdevice` 檢查檔案並列出全部的問題，不會連線；沒有問題只代表填寫正確，不代表裝置可以使用。
+
+| 驅動 | `driver` | `address` | `channels` |
+|---|---|---|---|
+| 模擬裝置 | `labcontrol.simulated` | 任意文字 | 由使用者列出，設定有 `value`（讀值）與 `noise`（雜訊的標準差），都使用通道的單位 |
+| 序列埠控制板 | `labcontrol.serial` | 連接埠，例如 `COM3` | 不填，由控制板查得 |
+
+- **序列埠控制板**：`create_device` 會開啟連接埠讀取通道，控制板可能因此重新開機。檔案只記錄通道名稱，無法分辨相同型號的板子；校正屬於接在上面的感測器，換板子或感測器後須確認校正仍然適用。
+- **密碼不存檔**：檔案中出現密碼、金鑰或權杖的欄位，或網址含有帳號密碼時，存檔與開啟都會拒絕。這是依欄位的名稱判斷，填在其他文字（例如裝置名稱）裡的密碼無法發現。需要密碼的驅動由 `create_device` 的 `secrets` 或環境變數提供，缺少時訊息會說明變數的名稱；目前的兩種驅動都不需要。
+- **輸出的限制不存檔**：安全值、上下限與變化率每次連線前都須填寫。輸出仍須經過 `SafeOutputs`，不可直接使用 `device`。
+- 沒有安裝驅動時仍可開啟與儲存，但不能產生裝置。
 
 ### 由控制板計算控制器
 
@@ -3968,7 +4027,7 @@ labcontrol check tank.lcmodel --show-code
 | 代碼 | 意義 |
 |---|---|
 | 0 | 完成；`check` 沒有發現錯誤（可能有警告） |
-| 1 | `check` 發現錯誤，模型不能模擬；`library` 發現無法使用的檔案；`devices` 有停用的驅動 |
+| 1 | `check` 發現錯誤，模型不能模擬；`library` 發現無法使用的檔案；`devices` 有停用的驅動，或裝置設定檔有問題 |
 | 2 | 檔案無法開啟、選項錯誤，或模擬中途停止 |
 | 130 | 以 Ctrl+C 中斷 |
 

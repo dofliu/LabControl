@@ -6,6 +6,7 @@ import random
 import select
 import threading
 import time
+from datetime import date
 from types import SimpleNamespace
 
 import numpy as np
@@ -21,6 +22,7 @@ from labcontrol.blocks.library import load_library
 from labcontrol.core.model import Model
 from labcontrol.engine.compiler import compile_model
 from labcontrol.io import serial_port
+from labcontrol.io.calibration import Calibration, Method
 from labcontrol.io.client import ProtocolVersionError
 from labcontrol.io.device import (
     ChannelError,
@@ -34,6 +36,7 @@ from labcontrol.io.device import (
     Direction,
     Fallback,
 )
+from labcontrol.io.deviceconfig import DeviceConfig, create_device, load_config, save_config
 from labcontrol.io.drivers import load_drivers
 from labcontrol.io.protocol import Welcome
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs, UnsafeStateError
@@ -131,6 +134,31 @@ def test_identify_reads_the_channels_without_driving_outputs(plug):
     assert device.state is DeviceState.CLOSED
     assert device.verification_label() == "尚未實機驗證" and not device.simulated
     assert board.firmware.outputs == {}
+
+
+def test_device_config_works_with_this_driver(plug, tmp_path):
+    """驅動沒有為設定檔修改：存檔、載入並套用校正後，讀值與輸出和手算相同。"""
+    board = plug()
+    board.firmware.inputs = {"AI0": 2.5}
+    day = date(2026, 12, 31)
+    two = Method.TWO_POINT
+    calibrations = {
+        "AI0": Calibration(two, (0.0, 5.0), (0.0, 1e6), "V", "Pa", day, "示範"),
+        "AO0": Calibration(two, (0.0, 5.0), (0.0, 50.0), "V", "W", day, "示範"),
+    }
+    path = tmp_path / "a.lcdevice"
+    save_config(
+        DeviceConfig("板", "labcontrol.serial", board.port, 0.5, calibrations=calibrations), path
+    )
+    config = load_config(path)
+    device = create_device(config, load_drivers().get(config.driver))
+    assert board.firmware.outputs == {} and not device.simulated
+    with SafeOutputs(device, {"AO0": OutputLimit(0.0, rate=FREE)}) as outputs:
+        outputs.connect("AI0")
+        assert outputs.read("AI0").values["AI0"] == pytest.approx(5e5, rel=1e-3)
+        outputs.enable()
+        outputs.write({"AO0": 20.0})
+        assert board.firmware.outputs["AO0"] == pytest.approx(2.0, abs=1e-6)
 
 
 def test_random_values_travel_both_ways(plug):

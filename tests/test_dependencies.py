@@ -146,7 +146,9 @@ def test_only_the_safety_layer_writes_to_devices():
     # 其他檔案改為呼叫 SafeOutputs.write 時，逐一確認對象後列在這裡。
     # serial_port.py 是驅動本身，由 Device.write 呼叫，寫入的是傳輸層。
     # calibration.py 也是裝置，同樣由 Device.write 呼叫，換算後交給原本的裝置。
+    # deviceconfig.py 寫入的是設定檔，不是裝置。
     reviewed = {
+        Path("io/deviceconfig.py"),
         Path("io/safety.py"),
         Path("io/serial_port.py"),
         Path("io/calibration.py"),
