@@ -3,8 +3,8 @@
 連線後輸出保持在安全值，操作者明確啟用才會送出命令。通訊失敗、不合規定的命令、太久沒有
 新的命令、關閉與緊急停止，都會送出安全值並停用輸出。
 
-這是軟體的保護：斷線、程式當掉或電腦當機時送不出安全值，須由韌體的看門狗處理；它也不能
-取代實體的急停開關。
+這是軟體的保護：斷線、程式當掉或電腦當機時送不出安全值，須由裝置端的看門狗處理，因此沒有
+看門狗的裝置只能讀取；它也不能取代實體的急停開關。
 """
 
 from __future__ import annotations
@@ -108,7 +108,8 @@ class _Output:
 class SafeOutputs:
     """一個裝置的安全管理。
 
-    ``limits`` 列出要使用的每個輸出通道；沒有列出的輸出不能使用。``command_timeout`` 是啟用後
+    ``limits`` 列出要使用的每個輸出通道；沒有列出的輸出不能使用。裝置沒有看門狗時不能列出任何
+    輸出，會丟出 ``WatchdogError``；只讀取輸入不受影響。``command_timeout`` 是啟用後
     兩次命令之間最長的秒數，超過就送出安全值並停用，須大於控制迴路的週期。
 
     可以由多個執行緒使用。``emergency_stop`` 立即擋下之後的命令，但要等進行中的讀寫完成才能
@@ -143,6 +144,8 @@ class SafeOutputs:
         self._outputs = {
             name: self._checked(name, available.get(name), limit) for name, limit in limits.items()
         }
+        if self._outputs:
+            device.check_watchdog()
         self._safe = {name: output.safe for name, output in self._outputs.items()}
         self._lock = threading.RLock()
         self._state = OutputState.CLOSED

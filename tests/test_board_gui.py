@@ -74,6 +74,7 @@ def connect(qtbot, window, board=None):  # noqa: F811
                 choose(dialog, board.port)
                 read(qtbot, dialog)
                 enter(dialog, **LIMIT)
+            assert "由控制板的韌體送出安全值" in dialog.watchdog.text()
             seen.append(dialog.message.text())
             click(qtbot, dialog.connect_button)
         finally:
@@ -142,6 +143,7 @@ def test_whole_flow_with_unplugging_and_reconnecting(opened, qtbot, plug):  # no
     text = enable(qtbot, window)
     assert "尚未實機驗證" in text and "不能取代實體急停" in text
     assert "AO0（模型的「AO0」）：0 到 5 V，安全值 0.5 V，每秒最多改變：不限制" in text
+    assert "看門狗：電腦停止控制約 0.75 秒後，由控制板的韌體送出安全值" in text
     qtbot.waitUntil(lambda: board.firmware.outputs["AO0"] == 2.0, timeout=WAIT)  # 4 ×（2 − 1.5）
     qtbot.waitUntil(lambda: "週期" in window.speed_label.text(), timeout=WAIT)
     assert "設定 20 ms" in window.speed_label.text()

@@ -267,6 +267,7 @@ class DeviceBar(QWidget):
         text = (
             f"啟用後，命令會送到實際的硬體「{status.device}」（{status.verification}）。\n\n"
             f"{outputs}\n\n"
+            f"看門狗：{connection.describe_watchdog()}。\n\n"
             "確認以下各項後才啟用：\n"
             "・接線、電源與上列的限制都已由人員檢查\n"
             "・設備的動作範圍內沒有人\n"

@@ -25,6 +25,8 @@ from labcontrol.io.device import (
     Fallback,
     Reading,
     Verification,
+    Watchdog,
+    WatchdogError,
 )
 from labcontrol.io.simulated import GENERIC_CHANNELS, FaultKind, Operation, SimulatedDevice
 
@@ -626,6 +628,80 @@ def test_drivers_are_unverified_unless_recorded():
         verification = Verification(date(2027, 1, 2), "型號", "人員")
 
     assert Checked().verification_label() == "已實機驗證（2027-01-02，型號，人員）"
+
+
+class Real(SimulatedDevice):
+    """當作會驅動硬體的裝置；沒有說明看門狗。"""
+
+    simulated = False
+
+
+WATCHDOG = Watchdog("測試用的韌體", 10.0, 0.25)
+SAFE = Fallback({"AO0": 0.0}, 0.5)
+
+
+@pytest.mark.parametrize("value", [None, True, "有", 5.0, Watchdog])
+def test_outputs_need_a_declared_watchdog(value):
+    """漏填或填錯型別都視為沒有，仍然可以讀取。"""
+    device = Real()
+    device.watchdog = value
+    for fallback in (None, SAFE):
+        with pytest.raises(WatchdogError, match="沒有看門狗.*只能讀取") as caught:
+            device.connect("AI0", "AO0", fallback=fallback)
+        assert device.state is DeviceState.CLOSED and "watchdog" in caught.value.fix
+    device.set_input("AI0", 1.5)
+    assert device.connect("AI0").read().values["AI0"] == 1.5
+    assert device.output("AO0") is None
+    device.close()
+
+
+def test_declared_watchdog_allows_outputs():
+    device = Real()
+    device.watchdog = WATCHDOG  # 同一種驅動可以依實際的裝置決定
+    assert device.max_command_timeout == 10.0
+    device.connect("AO0", fallback=SAFE).write({"AO0": 1.0})
+    assert device.output("AO0") == 1.0
+    assert Real().watchdog is None
+
+
+def test_simulated_devices_need_no_watchdog():
+    device = SimulatedDevice().connect("AO0")
+    assert device.watchdog is None and device.max_command_timeout == math.inf
+    assert device.describe_watchdog().startswith("不需要")
+
+
+def test_old_attribute_is_not_a_watchdog():
+    """只填寫舊的 ``max_command_timeout`` 的外掛，也視為沒有說明。"""
+
+    class Old(Real):
+        max_command_timeout = 5.0
+
+    with pytest.raises(WatchdogError):
+        Old().connect("AO0", fallback=SAFE)
+
+
+def test_watchdog_description():
+    assert WATCHDOG.describe(0.5) == "電腦停止控制約 0.75 秒後，由測試用的韌體送出安全值"
+    assert "超過命令時限再過 0.25 秒後" in WATCHDOG.describe()
+    assert "超過命令時限後" in Watchdog("PLC 程式", math.inf).describe()
+    assert "只能讀取" in Real().describe_watchdog(0.5)
+
+
+@pytest.mark.parametrize(
+    ("values", "words"),
+    [
+        ((" ", 1.0), "由誰負責"),
+        ((None, 1.0), "由誰負責"),
+        (("韌體", 0.0), "上限"),
+        (("韌體", math.nan), "上限"),
+        (("韌體", True), "上限"),
+        (("韌體", 1.0, -0.1), "多等待"),
+        (("韌體", 1.0, math.inf), "多等待"),
+    ],
+)
+def test_bad_watchdogs(values, words):
+    with pytest.raises(SpecError, match=words):
+        Watchdog(*values)
 
 
 def test_threads_take_turns():

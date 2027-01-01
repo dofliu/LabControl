@@ -200,7 +200,7 @@
 | 控制板韌體：Arduino Uno、Nano | 完成並編譯成功 | `test_firmware.py`：核心和參考實作比對；Uno 的執行檔以 simavr 執行；Nano 只編譯過 | **尚未實機驗證** | M7a-7 |
 | 控制板韌體：ESP32 | 完成並編譯成功 | `test_firmware.py`：核心和參考實作比對；操作腳位的程式只編譯過，沒有執行過 | **尚未實機驗證** | M7a-7 |
 
-所有輸出都經過安全管理（`io/safety.py`，M7a-2，`test_safety.py`）；它只以模擬裝置測試過，尚未實機驗證。依實際時間讀寫由軟即時執行負責（`engine/realtime.py`，M7a-3，`test_realtime.py`），同樣尚未實機驗證。
+所有輸出都經過安全管理（`io/safety.py`，M7a-2，`test_safety.py`）；它只以模擬裝置測試過，尚未實機驗證。沒有看門狗的裝置只能讀取（M7-1）。依實際時間讀寫由軟即時執行負責（`engine/realtime.py`，M7a-3，`test_realtime.py`），同樣尚未實機驗證。
 
 控制板的[通訊協定](PROTOCOL.md)（M7a-5，`test_protocol.py`）在電腦上與 Uno 的模擬器中測試過，尚未實機驗證，由序列埠驅動使用。
 

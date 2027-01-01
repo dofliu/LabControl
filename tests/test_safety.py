@@ -20,6 +20,8 @@ from labcontrol.io.device import (
     DeviceState,
     DeviceStateError,
     DeviceTimeoutError,
+    Watchdog,
+    WatchdogError,
 )
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs, UnsafeStateError
 from labcontrol.io.simulated import FaultKind, Operation, SimulatedDevice
@@ -1110,3 +1112,29 @@ def test_device_receives_the_safe_values_and_the_command_timeout():
     (fallback,) = seen
     assert dict(fallback.values) == {"AO0": 0.5, "DO0": True}
     assert fallback.command_timeout == 0.3
+
+
+def test_outputs_are_refused_without_a_watchdog():
+    class Real(SimulatedDevice):
+        simulated = False
+
+    limits = {"AO0": OutputLimit(0.5, rate=math.inf)}
+    with pytest.raises(WatchdogError, match="沒有看門狗"):
+        SafeOutputs(Real(), limits)
+    device = Real()
+    device.set_input("AI0", 2.0)
+    with SafeOutputs(device, {}).connect("AI0") as outputs:
+        assert outputs.read().values["AI0"] == 2.0
+        outputs.enable()  # 沒有輸出可以送出
+        with pytest.raises(ChannelError, match="沒有設定輸出的限制"):
+            outputs.write({"AO0": 1.0})
+    assert device.output("AO0") is None
+    device = Real()
+    device.watchdog = Watchdog("測試用的韌體", 1.0)
+    with pytest.raises(DeviceError, match="最長只能配合 1 秒"):
+        SafeOutputs(device, limits, command_timeout=1.5)
+    with SafeOutputs(device, limits, command_timeout=1.0).connect() as outputs:
+        outputs.enable()
+        outputs.write({"AO0": 3.0})
+        assert device.output("AO0") == 3.0
+    assert device.output("AO0") == 0.5

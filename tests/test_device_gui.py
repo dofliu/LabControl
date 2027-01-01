@@ -21,7 +21,7 @@ from labcontrol.engine.execution import RunState
 from labcontrol.gui import device_dialog
 from labcontrol.gui.device_dialog import DeviceDialog, Setup
 from labcontrol.gui.main_window import SPEEDS, MainWindow
-from labcontrol.io.device import DeviceState
+from labcontrol.io.device import DeviceState, Watchdog
 from labcontrol.io.safety import OutputLimit, OutputState, UnsafeStateError
 from labcontrol.io.simulated import FaultKind, Operation, SimulatedDevice
 
@@ -411,11 +411,64 @@ def test_real_device_is_marked_as_unverified(opened, qtbot, monkeypatch):
 
     class Real(SimulatedDevice):
         simulated = False
+        watchdog = Watchdog("測試用的韌體", math.inf)
 
     monkeypatch.setattr(device_dialog, "SimulatedDevice", Real)
     connect(qtbot, opened)
     assert opened.device_bar.mode.text() == "實機（尚未實機驗證）"
     assert "會輸出到實際的硬體" in opened.device_bar.mode.toolTip()
+
+
+class Undeclared(SimulatedDevice):
+    """當作實機，但沒有說明看門狗；沒有真的連接硬體。"""
+
+    simulated = False
+
+
+def test_outputs_are_refused_without_a_watchdog(opened, qtbot, monkeypatch):
+    monkeypatch.setattr(device_dialog, "SimulatedDevice", Undeclared)
+    seen = []
+
+    def act(dialog):
+        enter(dialog, **LIMITS)
+        seen.extend([dialog.watchdog.text(), dialog.message.text()])
+        assert not dialog.connect_button.isEnabled()
+        dialog.accept()  # 按 Enter 也不可略過
+        assert dialog.connection is None and dialog.isVisible()
+        dialog.reject()
+
+    set_up(qtbot, opened, act)
+    label, message = seen
+    assert label.startswith("沒有") and "只能讀取" in label
+    assert message.count("看門狗，或驅動") == 1 and message.startswith("裝置沒有看門狗")
+    assert "移除模型的輸出模組" in message
+    assert opened.device_bar.idle
+
+
+def test_reading_works_without_a_watchdog(window, qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(device_dialog, "SimulatedDevice", Undeclared)
+    window.open_file(save(tmp_path / "a.lcmodel", reader))
+    connect(qtbot, window, rows=READING)
+    assert window.device_bar.mode.text() == "實機（尚未實機驗證）"
+    assert not window.device_bar.output_button.isEnabled()
+
+
+def test_dialog_shows_when_the_watchdog_acts(qtbot, monkeypatch):
+    class Real(Undeclared):
+        watchdog = Watchdog("測試用的韌體", 10.0, 0.25)
+
+    found = found_of(("analog_output", "AO0"))
+    dialog = DeviceDialog(found)
+    qtbot.addWidget(dialog)
+    assert dialog.watchdog.text().startswith("不需要，模擬裝置")
+    monkeypatch.setattr(device_dialog, "SimulatedDevice", Real)
+    dialog = DeviceDialog(found)
+    qtbot.addWidget(dialog)
+    assert dialog.watchdog.text() == "電腦停止控制約 0.75 秒後，由測試用的韌體送出安全值"
+    for text, words in [("2", "約 2.25 秒後"), ("11", "超過命令時限再過 0.25 秒後"), ("x", "超過")]:
+        dialog.timeout.setText(text)
+        dialog.timeout.textEdited.emit(text)
+        assert words in dialog.watchdog.text()
 
 
 def test_inputs_only_cannot_enable(window, qtbot, tmp_path):

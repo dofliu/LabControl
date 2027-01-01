@@ -57,6 +57,7 @@ class Gate(Device):
     def __init__(self, device: Device) -> None:
         super().__init__(device.name, device.channels, timeout=device.timeout)
         self._device = device
+        self.simulated, self.watchdog = device.simulated, device.watchdog
         self.blocked = False
 
     def _open(self, channels: tuple[ChannelSpec, ...], fallback: Fallback | None) -> None:

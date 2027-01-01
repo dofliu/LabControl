@@ -70,6 +70,10 @@ class ChannelError(DeviceError):
     """選錯通道，或寫入通道不接受的值。"""
 
 
+class WatchdogError(DeviceError):
+    """裝置沒有說明看門狗，因此不能使用輸出。"""
+
+
 class Direction(Enum):
     """以電腦的角度區分：輸入是讀取，輸出是寫入。"""
 
@@ -250,6 +254,50 @@ class Fallback:
     command_timeout: float
 
 
+@dataclass(frozen=True)
+class Watchdog:
+    """電腦停止控制後，由裝置端自行送出安全值的機制。
+
+    ``provider`` 說明由誰負責，例如「控制板的韌體」；會顯示給操作者。``max_command_timeout`` 是
+    ``Fallback`` 的命令時限最長幾秒，由看門狗能設定的時間決定，確實沒有限制時填 ``math.inf``。
+    ``margin`` 是超過命令時限後再等幾秒才動作，讓電腦先處理。
+    """
+
+    provider: str
+    max_command_timeout: float
+    margin: float = 0.0
+
+    def __post_init__(self) -> None:
+        def require(condition: bool, reason: str, fix: str) -> None:
+            if not condition:
+                raise SpecError(f"看門狗{reason}", fix=fix)
+
+        require(
+            isinstance(self.provider, str) and bool(self.provider.strip()),
+            "沒有說明由誰負責",
+            "在 provider 填入名稱，例如「控制板的韌體」",
+        )
+        require(
+            is_number(self.max_command_timeout) and self.max_command_timeout > 0,
+            f"的命令時限上限「{self.max_command_timeout}」不合規定",
+            "填入大於 0 的秒數；確實沒有限制時填 math.inf",
+        )
+        require(
+            is_number(self.margin) and math.isfinite(self.margin) and self.margin >= 0,
+            f"多等待的時間「{self.margin}」不合規定",
+            "填入 0 以上的秒數",
+        )
+
+    def describe(self, command_timeout: float | None = None) -> str:
+        """動作的時間與負責者；沒有合用的命令時限時只說明規則。"""
+        if command_timeout is None:
+            extra = f"再過 {self.margin:g} 秒" if self.margin else ""
+            when = f"超過命令時限{extra}"
+        else:
+            when = f"約 {command_timeout + self.margin:g} 秒"
+        return f"電腦停止控制{when}後，由{self.provider}送出安全值"
+
+
 class Device(ABC):
     """一個裝置。驅動實作 ``_open``、``_read``、``_write`` 與 ``_close``。
 
@@ -259,6 +307,9 @@ class Device(ABC):
       只完成一半的連線。
     - ``fallback`` 是 None 代表沒有經過安全管理。會驅動實際硬體的驅動，此時必須拒絕選用輸出；
       裝置有看門狗時，須以 ``fallback`` 設定。
+    - ``watchdog`` 說明電腦停止後由誰送出安全值。沒有填寫就視為沒有看門狗，只能讀取，不能
+      選用輸出；只有模擬裝置不需要。同一種驅動的裝置可能不同時，在 ``__init__`` 依實際的裝置
+      設定。連線時才發現看門狗沒有作用時，``_open`` 須丟出 ``DeviceError``。
     - 讀寫的等待不可超過 ``self.timeout`` 秒；連線可以較久，例如等待控制板開機。
       逾時丟出 ``TimeoutError``，連線中斷丟出其他 ``OSError``，由基底類別換成有說明的錯誤；
       也可以直接丟出 ``DeviceError``。
@@ -269,8 +320,7 @@ class Device(ABC):
 
     simulated: ClassVar[bool] = False
     verification: ClassVar[Verification | None] = None
-    max_command_timeout: ClassVar[float] = math.inf
-    """``Fallback`` 的命令時限最長幾秒，由看門狗能設定的時間決定；安全管理會先檢查。"""
+    watchdog: Watchdog | None = None
 
     def __init__(self, name: str, channels: Iterable[ChannelSpec], *, timeout: float = 1.0) -> None:
         if not isinstance(name, str) or not name.strip():
@@ -350,6 +400,31 @@ class Device(ABC):
         v = cls.verification
         return f"已實機驗證（{v.day.isoformat()}，{v.model}，{v.tester}）"
 
+    @property
+    def max_command_timeout(self) -> float:
+        """``Fallback`` 的命令時限最長幾秒；安全管理會先檢查。"""
+        watchdog = self.watchdog
+        return watchdog.max_command_timeout if isinstance(watchdog, Watchdog) else math.inf
+
+    def check_watchdog(self) -> None:
+        """不能使用輸出時丟出 ``WatchdogError``；模擬裝置不會輸出到硬體，因此不需要看門狗。"""
+        if not (self.simulated or isinstance(self.watchdog, Watchdog)):
+            raise self._error(
+                WatchdogError,
+                "沒有看門狗，或驅動沒有說明，因此只能讀取，不能使用輸出："
+                "電腦當機或斷線時，沒有人送出安全值",
+                "移除模型的輸出模組後只讀取，或改用有看門狗的裝置；"
+                "裝置確實有看門狗時，由驅動的開發者在 watchdog 說明",
+            )
+
+    def describe_watchdog(self, command_timeout: float | None = None) -> str:
+        """介面標示的看門狗情形。"""
+        if self.simulated:
+            return "不需要，模擬裝置不會輸出到任何硬體"
+        if not isinstance(self.watchdog, Watchdog):
+            return "沒有，或驅動沒有說明；只能讀取，不能使用輸出"
+        return self.watchdog.describe(command_timeout)
+
     def connect(self, *names: str, fallback: Fallback | None = None) -> Self:
         """連線並選用這些通道；沒有選用的通道不能讀寫。``fallback`` 由安全管理填入。"""
         with self._lock:
@@ -362,6 +437,8 @@ class Device(ABC):
                 )
             chosen = {name: self._find(name, self._available) for name in names}
             self._check_pins(chosen.values())
+            if any(channel.direction is Direction.OUTPUT for channel in chosen.values()):
+                self.check_watchdog()
             if fallback is not None:
                 self._check_fallback(chosen.values(), fallback)
             try:

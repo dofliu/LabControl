@@ -8,8 +8,9 @@ import pytest
 from labcontrol import cli
 from labcontrol.core.errors import SpecError
 from labcontrol.io import drivers
-from labcontrol.io.device import ChannelKind, ChannelSpec, DeviceDataError, Direction
+from labcontrol.io.device import ChannelKind, ChannelSpec, DeviceDataError, Direction, WatchdogError
 from labcontrol.io.drivers import Driver, DriverRegistry, Target, UnknownDriverError
+from labcontrol.io.safety import OutputLimit, SafeOutputs
 from labcontrol.io.simulated import SimulatedDevice
 
 
@@ -97,3 +98,26 @@ def test_software_works_without_pyserial(prepare):
         assert "[停用] 外掛「labcontrol：serial」已停用" in result.stdout
         assert "pip install pyserial" in result.stdout
         assert "[驅動]" not in result.stdout
+
+
+def test_plugin_without_a_watchdog_can_only_read():
+    """外掛漏填時，經由驅動取得的裝置也不能輸出。"""
+
+    class Plugin(SimulatedDevice):
+        simulated = False
+
+    class Careless(Sample):
+        device = Plugin
+
+        def _identify(self, address, timeout):
+            return Plugin(address, timeout=timeout)
+
+    registry = DriverRegistry()
+    registry.register(Careless)
+    device = registry.get("sample.a").identify("P1")
+    with pytest.raises(WatchdogError):
+        SafeOutputs(device, {"AO0": OutputLimit(0.0, rate=1.0)})
+    with pytest.raises(WatchdogError):
+        device.connect("AO0")
+    with device.connect("AI0"):
+        assert device.read().values["AI0"] == 0.0

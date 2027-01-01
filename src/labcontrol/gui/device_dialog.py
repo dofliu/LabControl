@@ -412,6 +412,8 @@ class DeviceDialog(QDialog):
         self.timeout.setMaximumWidth(120)
         self.timeout.setAccessibleName(_TIMEOUT)
         self.timeout.setToolTip("啟用輸出後，超過這個時間沒有新的命令，就送出安全值並關閉輸出")
+        self.watchdog = plain_label()
+        self.watchdog.setToolTip("電腦當機或斷線時，由裝置端自行送出安全值；沒有時只能讀取")
         self.about = plain_label()
         self.message = Hint()
         self.message.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -423,6 +425,7 @@ class DeviceDialog(QDialog):
         buttons.rejected.connect(self.reject)
         times = QFormLayout()
         times.addRow(f"{_TIMEOUT}（秒）", self.timeout)
+        times.addRow("看門狗", self.watchdog)
         self._area = self._scrolled(QWidget())
         layout = QVBoxLayout(self)
         layout.addWidget(self.sources)
@@ -554,6 +557,7 @@ class DeviceDialog(QDialog):
         for row in self.rows.values():
             row.show_range()
         problems = self._examine()[2]
+        self._show_watchdog()
         self.connect_button.setEnabled(not problems)
         if self.sources.busy:
             self.message.show_text(self.sources.busy)
@@ -562,6 +566,18 @@ class DeviceDialog(QDialog):
         if self._device is not None and not self._simulating:
             ready = f"已讀取「{self._device.name}」的通道。{ready}"
         self.message.show_text("\n\n".join(map(str, problems)) or ready, problem=bool(problems))
+
+    def _show_watchdog(self) -> None:
+        if self._device is None:
+            self.watchdog.setText("讀取通道後顯示")
+            return
+        try:
+            timeout = parse_number(self.timeout.text(), _TIMEOUT)
+        except LabControlError:
+            timeout = None
+        if timeout is not None and not 0 < timeout <= self._device.max_command_timeout:
+            timeout = None  # 不能使用的時限另外說明
+        self.watchdog.setText(visible(self._device.describe_watchdog(timeout)))
 
     def accept(self) -> None:
         choices, timeout, problems = self._examine()

@@ -26,7 +26,7 @@ from labcontrol.engine.compiler import CompileError, compile_model
 from labcontrol.engine.execution import Execution, RunState
 from labcontrol.engine.realtime import RealTime
 from labcontrol.engine.simulation import Simulation, SimulationError
-from labcontrol.io.device import ChannelKind, ChannelSpec, DeviceState, Direction
+from labcontrol.io.device import ChannelKind, ChannelSpec, DeviceState, Direction, Watchdog
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs, UnsafeStateError
 from labcontrol.io.simulated import FaultKind, Operation, SimulatedDevice
 
@@ -461,3 +461,25 @@ def test_command_timeout_defaults_to_the_suggestion():
     connection = Connection(SimulatedDevice(), needs(plan), CHOICES)
     assert connection.outputs.command_timeout == 1.5
     assert hardware.DEFAULT_TIMEOUT == 0.5
+
+
+def test_missing_watchdog_is_reported_once_with_the_other_problems():
+    class Real(SimulatedDevice):
+        simulated = False
+
+    found = needs(plan_of(("analog_input", "AI0"), ("pwm_output", "PWM0"), ("pwm_output", "PWM1")))
+    choices = {
+        "AI0": Choice("AI0"),
+        "PWM0": Choice("PWM0", PWM_LIMIT),
+        "PWM1": Choice("PWM1", OutputLimit(safe=2.0, rate=math.inf)),
+    }
+    first, *others = check(found, Real(), choices, 0.5)
+    assert first.need is None and first.reason.startswith("裝置沒有看門狗")
+    assert [issue.need.name for issue in others] == ["PWM1"] and "安全值" in others[0].reason
+    with pytest.raises(SetupError, match="沒有看門狗"):
+        Connection(Real(), found[:2], choices)
+    assert check(found[:1], Real(), choices, 0.5) == ()
+    device = Real()
+    device.watchdog = Watchdog("測試用的韌體", 10.0, 0.25)
+    connection = Connection(device, found[:2], choices, command_timeout=1.0)
+    assert "約 1.25 秒後，由測試用的韌體" in connection.describe_watchdog()

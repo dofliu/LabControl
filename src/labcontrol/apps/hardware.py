@@ -14,7 +14,7 @@ from labcontrol.core.errors import LabControlError
 from labcontrol.engine.compiler import Plan
 from labcontrol.engine.realtime import Point, RealTime, mismatch, points_of
 from labcontrol.engine.simulation import SimulationError
-from labcontrol.io.device import ChannelKind, ChannelSpec, Device, DeviceState
+from labcontrol.io.device import ChannelKind, ChannelSpec, Device, DeviceState, WatchdogError
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs
 
 DEFAULT_TIMEOUT = 0.5
@@ -136,6 +136,11 @@ def check(
     except LabControlError as error:
         issues.append(Issue(error.reason.removeprefix("的"), error.fix))
         timed = False
+    if any(need.writes for need in found):
+        try:
+            device.check_watchdog()
+        except WatchdogError as error:
+            issues.append(Issue(f"裝置{error.reason}", error.fix))
     available = {channel.name: channel for channel in device.channels}
     pins: dict[str, tuple[Need, str]] = {}  # 腳位 → 先使用它的通道
     for need in found:
@@ -164,6 +169,8 @@ def check(
         else:
             try:
                 SafeOutputs(device, {channel.name: choice.limit})
+            except WatchdogError:
+                pass  # 和個別的通道無關，上面已經說明
             except LabControlError as error:
                 issues.append(Issue(error.reason.removeprefix("的"), error.fix, need))
         period = need.points[0].time.period  # 一個通道只能由一個輸出模組使用
@@ -253,6 +260,10 @@ class Connection:
                 self._busy or (self._jobs[0].label if self._jobs else ""),
                 self._error,
             )
+
+    def describe_watchdog(self) -> str:
+        """電腦停止控制後由誰送出安全值，供操作者在啟用前核對。"""
+        return self._device.describe_watchdog(self.outputs.command_timeout)
 
     def describe_outputs(self) -> tuple[str, ...]:
         """每個輸出的通道與限制，供操作者在啟用前核對。"""

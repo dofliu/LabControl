@@ -23,6 +23,7 @@ from labcontrol.io.device import (
     Direction,
     Fallback,
     Reading,
+    Watchdog,
 )
 from labcontrol.io.drivers import Driver, Target
 from labcontrol.io.protocol import ControllerInfo, Welcome
@@ -119,7 +120,8 @@ class SerialDevice(Device):
     通道以先前讀到的為準。重新連線時若控制板不同就拒絕，否則限制與安全值可能用在別的腳位。
     """
 
-    max_command_timeout = MAX_COMMAND_TIMEOUT
+    # 看門狗是通訊協定的一部分，使用這個協定的韌體都有。
+    watchdog = Watchdog("控制板的韌體", MAX_COMMAND_TIMEOUT, WATCHDOG_MARGIN)
 
     def __init__(
         self,
