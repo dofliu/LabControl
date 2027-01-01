@@ -83,6 +83,13 @@ uint8_t unstuff(uint8_t *data, uint8_t size) {
   return length;
 }
 
+// 通道與數值的清單中是否有這個通道。
+bool listed(const uint8_t *items, uint8_t size, uint8_t index) {
+  for (uint8_t i = 0; i < size; i += ITEM_SIZE)
+    if (items[i] == index) return true;
+  return false;
+}
+
 // 通道與數值的清單：長度須是整數個，而且通道不可重複。
 bool wellFormed(const uint8_t *items, uint8_t size) {
   if (size % ITEM_SIZE) return false;
@@ -140,7 +147,11 @@ void Firmware::reply(uint8_t type, uint32_t session, uint32_t sequence) {
 void Firmware::putFloat(float value) {
   uint32_t bits;
   memcpy(&bits, &value, 4);
-  store32(out_ + HEADER_SIZE + length_, bits);
+  putInteger(bits);
+}
+
+void Firmware::putInteger(uint32_t value) {
+  store32(out_ + HEADER_SIZE + length_, value);
   length_ += 4;
 }
 
@@ -234,12 +245,19 @@ uint8_t Firmware::describe(const uint8_t *data, uint8_t size) {
   const Channel &channel = info_.channels[data[0]];
   const bool analog = channel.type == ANALOG_IN || channel.type == ANALOG_OUT;
   const bool servo = channel.type == SERVO_OUT;
-  put(analog ? 0 : channel.type == PWM_OUT ? 2 : servo ? 3 : 1);
+  const bool counter = channel.type == COUNTER_IN;
+  put(analog ? 0 : channel.type == PWM_OUT ? 2 : servo ? 3 : counter ? 4 : 1);
   put(channel.output());
-  putFloat(servo ? SERVO_MINIMUM : 0);
-  putFloat(servo ? SERVO_MAXIMUM : analog ? info_.analogMaximum : 1);
+  if (counter) {  // 下限，以及上限減下限
+    const uint32_t half = uint32_t(1) << (info_.counterBits - 1);
+    putInteger(~half + 1);
+    putInteger(half - 1 + half);
+  } else {
+    putFloat(servo ? SERVO_MINIMUM : 0);
+    putFloat(servo ? SERVO_MAXIMUM : analog ? info_.analogMaximum : 1);
+  }
 
-  char text[9];
+  char text[16];  // 兩支腳位的名稱與中間的加號
   char *end = text;
   if (channel.type == PWM_OUT) {
     *end++ = 'P';
@@ -248,6 +266,9 @@ uint8_t Firmware::describe(const uint8_t *data, uint8_t size) {
   } else if (servo) {
     strcpy(end, "SERVO");
     end += 5;
+  } else if (counter) {
+    strcpy(end, "CNT");
+    end += 3;
   } else {
     *end++ = analog ? 'A' : 'D';
     *end++ = channel.output() ? 'O' : 'I';
@@ -257,8 +278,13 @@ uint8_t Firmware::describe(const uint8_t *data, uint8_t size) {
   *end++ = '0' + channel.number % 10;
   *end = 0;
   putText(text);
-  putText(analog ? "V" : channel.type == PWM_OUT ? "1" : servo ? "s" : "");
+  putText(analog ? "V" : channel.type == PWM_OUT || counter ? "1" : servo ? "s" : "");
   board_.pinName(channel.pin, text);
+  if (counter) {
+    end = text + strlen(text);
+    *end++ = '+';
+    board_.pinName(channel.second, end);
+  }
   putText(text);
   return ACCEPTED;
 }
@@ -275,7 +301,7 @@ uint8_t Firmware::setup(const uint8_t *data, uint8_t size) {
     const Channel &channel = info_.channels[items[i]];
     for (uint8_t j = 0; j < i; j += ITEM_SIZE) {
       const Channel &other = info_.channels[items[j]];
-      if (other.pin == channel.pin) return BAD_CHANNEL;
+      if (other.overlaps(channel)) return BAD_CHANNEL;
       if (info_.conflict(other, channel)) return BAD_CONFLICT;
     }
     const float safe = loadFloat(items + i + 1);
@@ -285,6 +311,8 @@ uint8_t Firmware::setup(const uint8_t *data, uint8_t size) {
   // 先前的輸出停在原本的安全值；新的腳位等到第一次寫入才驅動。
   park();
   for (uint8_t i = 0; i < info_.count; i++) {
+    const bool counting = selected_[i] && info_.channels[i].type == COUNTER_IN;
+    if (counting && !listed(items, size, i)) board_.release(info_.channels[i]);
     selected_[i] = false;
     if (drive_[i] == DRIVEN) drive_[i] = PARKED;
   }
@@ -297,7 +325,7 @@ uint8_t Firmware::setup(const uint8_t *data, uint8_t size) {
     if (drive_[i] == IDLE || selected_[i]) continue;
     for (uint8_t j = 0; j < size; j += ITEM_SIZE) {
       const Channel &wanted = info_.channels[items[j]];
-      if (wanted.pin != info_.channels[i].pin && !info_.conflict(wanted, info_.channels[i]))
+      if (!wanted.overlaps(info_.channels[i]) && !info_.conflict(wanted, info_.channels[i]))
         continue;
       board_.release(info_.channels[i]);
       drive_[i] = IDLE;
@@ -321,6 +349,11 @@ uint8_t Firmware::read(const uint8_t *data, uint8_t size) {
   for (uint8_t i = 0; i < 8; i++) put(now >> (8 * i));
   for (uint8_t i = 0; i < size; i++) {
     const Channel &channel = info_.channels[data[i]];
+    if (channel.type == COUNTER_IN) {
+      const uint32_t count = board_.count(channel);
+      putInteger(info_.counterBits == 16 ? uint32_t(int32_t(int16_t(count))) : count);
+      continue;
+    }
     float value = board_.read(channel);
     const float maximum = channel.type == ANALOG_IN ? info_.analogMaximum : 1;
     if (value < 0) value = 0;
@@ -343,9 +376,7 @@ uint8_t Firmware::write(const uint8_t *data, uint8_t size) {
     // 只有把全部輸出都確認為安全值，才能恢復接受命令。
     for (uint8_t i = 0; i < info_.count; i++) {
       if (drive_[i] != DRIVEN) continue;
-      bool included = false;
-      for (uint8_t j = 0; j < size; j += ITEM_SIZE) included |= data[j] == i;
-      if (!included) safe = false;
+      if (!listed(data, size, i)) safe = false;
     }
     if (!safe) return WATCHDOG;
     tripped_ = false;

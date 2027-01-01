@@ -15,6 +15,7 @@ void setup() {
 
 void loop() {
   feedHardwareWatchdog();
+  board.poll();
   firmware.poll();
   // 一次只處理一個位元組，資料持續送來時仍會檢查看門狗。
   if (Serial.available() > 0) firmware.receive(Serial.read());

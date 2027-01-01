@@ -120,7 +120,7 @@ class ChannelSpec:
     伺服也只能輸出，值是每個週期的脈寬（秒），須有範圍；範圍之外另外可以是 0，代表停止脈波。
     計數只能輸入，值是累計的整數；範圍是計數器的上下限，超過一端時由另一端繼續。
     同一支腳位可以有多種用途時，各列成一個通道並填相同的 ``pin``，一次只能選用其中一個；
-    省略 ``pin`` 時，腳位就是通道名稱。
+    省略 ``pin`` 時，腳位就是通道名稱；使用多支腳位時以加號分開，例如編碼器的 ``D2+D3``。
     """
 
     name: str
@@ -196,6 +196,11 @@ class ChannelSpec:
             object.__setattr__(self, "unit", "1")
         if not self.pin:
             object.__setattr__(self, "pin", self.name)
+
+    @property
+    def pins(self) -> tuple[str, ...]:
+        """使用的每一支腳位；任何一支相同的兩個通道不能同時選用。"""
+        return tuple(self.pin.split("+"))
 
     @property
     def label(self) -> str:
@@ -664,14 +669,15 @@ class Device(ABC):
     def _check_pins(self, channels: Iterable[ChannelSpec]) -> None:
         owners: dict[str, ChannelSpec] = {}
         for channel in channels:
-            other = owners.setdefault(channel.pin, channel)
-            if other is not channel:
-                raise self._error(
-                    ChannelError,
-                    f"和通道「{other.name}」使用同一支腳位「{channel.pin}」",
-                    "只選用其中一個，或改接其他腳位",
-                    channel=channel.name,
-                )
+            for pin in channel.pins:
+                other = owners.setdefault(pin, channel)
+                if other is not channel:
+                    raise self._error(
+                        ChannelError,
+                        f"和通道「{other.name}」使用同一支腳位「{pin}」",
+                        "只選用其中一個，或改接其他腳位",
+                        channel=channel.name,
+                    )
 
     def _check_fallback(self, channels: Iterable[ChannelSpec], fallback: Fallback) -> None:
         for channel in channels:

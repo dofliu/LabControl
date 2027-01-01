@@ -400,3 +400,34 @@ def test_simulated_channels_follow_the_model():
     assert channels[-1] == made
     (issue,) = check([need], SimulatedDevice(channels=channels), {"CNT0": Choice("CNT0")}, 0.5)
     assert "範圍是 0 到 511，但裝置的通道「CNT0」是 0 到 255" in issue.reason
+
+
+# --- 使用兩支腳位的通道 ---
+
+WIRED = (
+    channel(pin="D2+D3"),
+    ChannelSpec("DI2", ChannelKind.DIGITAL, IN, pin="D2"),
+    ChannelSpec("DI3", ChannelKind.DIGITAL, IN, pin="D3"),
+    ChannelSpec("DI4", ChannelKind.DIGITAL, IN, pin="D4"),
+)
+
+
+@pytest.mark.parametrize("names", [("CNT0", "DI2"), ("CNT0", "DI3"), ("DI3", "CNT0")])
+def test_both_pins_are_reserved(names):
+    assert WIRED[0].pins == ("D2", "D3") and WIRED[3].pins == ("D4",)
+    with pytest.raises(ChannelError, match=f"同一支腳位「D{max(names)[-1]}」"):
+        SimulatedDevice(channels=WIRED).connect(*names)
+    SimulatedDevice(channels=WIRED).connect("CNT0", "DI4").close()
+
+
+def test_both_pins_are_checked_before_connecting():
+    model = Model(LIBRARY)
+    model.add("labcontrol.hardware.counter_input", "計數")
+    model.add("labcontrol.hardware.digital_input", "開關", {"channel": "DI3"})
+    found = needs(compile_model(model))
+    assert set(propose(found, WIRED)) == {"CNT0"}  # 第二個通道的腳位已經使用
+    assert set(propose(found[::-1], WIRED)) == {"DI3"}
+    device = SimulatedDevice(channels=WIRED)
+    issues = check(found, device, {"CNT0": Choice("CNT0"), "DI3": Choice("DI3")}, 0.5)
+    assert ["同一支腳位「D3」" in issue.reason for issue in issues] == [True]
+    assert not check(found, device, {"CNT0": Choice("CNT0"), "DI3": Choice("DI4")}, 0.5)

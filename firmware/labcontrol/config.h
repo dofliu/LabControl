@@ -8,6 +8,12 @@
 
 #include "firmware.h"
 
+// 計數的位元數：16 或 32。模型的「計數輸入」與「編碼器換算」須填相同的數值。
+#ifndef LC_COUNTER_BITS
+#define LC_COUNTER_BITS 16
+#endif
+static_assert(LC_COUNTER_BITS == 16 || LC_COUNTER_BITS == 32, "計數的位元數只能是 16 或 32");
+
 #if defined(ARDUINO_AVR_UNO) || defined(ARDUINO_AVR_NANO)
 
 #if defined(ARDUINO_AVR_NANO)
@@ -21,7 +27,7 @@
 const float LC_ANALOG_MAXIMUM = 5.0f;
 
 // 沒有真正的類比輸出，analogWrite 是 PWM。D13 接板上的 LED，因此不作為輸入。
-const labcontrol::Channel LC_CHANNELS[] = {
+constexpr labcontrol::Channel LC_CHANNELS[] = {
     // A0 到 A5（腳位編號 14 到 19）
     {labcontrol::ANALOG_IN, 0, 14},
     {labcontrol::ANALOG_IN, 1, 15},
@@ -62,6 +68,9 @@ const labcontrol::Channel LC_CHANNELS[] = {
     // 伺服只能使用計時器 1 的兩支腳位
     {labcontrol::SERVO_OUT, 9, 9},
     {labcontrol::SERVO_OUT, 10, 10},
+    // 編碼器的 A 相與 B 相。只有 2 與 3 有外部中斷，因此只能有這一個計數通道；
+    // 方向相反時在模型的「編碼器換算」選反向，或對調兩相的接線。
+    {labcontrol::COUNTER_IN, 0, 2, 3},
 };
 
 // 9 與 10 共用計時器 1，不能一個輸出 PWM、另一個控制伺服。
@@ -82,7 +91,7 @@ const uint8_t LC_PWM_BITS = 12;
 
 // 沒有列出：6 到 11（快閃記憶體）、1 與 3（USB 序列埠）、0、5、12、15（決定開機方式）、
 // 14（開機時會有訊號）、16 與 17（有些模組用於 PSRAM）。類比輸入只用 ADC1。
-const labcontrol::Channel LC_CHANNELS[] = {
+constexpr labcontrol::Channel LC_CHANNELS[] = {
     // 34、35、36、39 只能作為輸入
     {labcontrol::ANALOG_IN, 32, 32},
     {labcontrol::ANALOG_IN, 33, 33},
@@ -130,6 +139,10 @@ const labcontrol::Channel LC_CHANNELS[] = {
     {labcontrol::SERVO_OUT, 19, 19},
     {labcontrol::SERVO_OUT, 21, 21},
     {labcontrol::SERVO_OUT, 22, 22},
+    // 編碼器的 A 相與 B 相，最多 8 個。34 與 35 沒有內部的上拉電阻
+    {labcontrol::COUNTER_IN, 0, 18, 19},
+    {labcontrol::COUNTER_IN, 1, 22, 23},
+    {labcontrol::COUNTER_IN, 2, 34, 35},
 };
 
 // PWM 與伺服使用不同的計時器，沒有衝突。
@@ -145,5 +158,5 @@ const uint8_t LC_CHANNEL_COUNT = sizeof LC_CHANNELS / sizeof LC_CHANNELS[0];
 static_assert(sizeof LC_CHANNELS / sizeof LC_CHANNELS[0] <= labcontrol::MAX_CHANNELS,
               "通道太多：減少通道，或提高 MAX_CHANNELS 並確認記憶體足夠");
 
-const labcontrol::Info LC_INFO = {LC_BOARD_NAME,    "0.3.0",           LC_CHANNELS,
-                                  LC_CHANNEL_COUNT, LC_ANALOG_MAXIMUM, LC_CONFLICT};
+const labcontrol::Info LC_INFO = {LC_BOARD_NAME,     "0.4.0",         LC_CHANNELS, LC_CHANNEL_COUNT,
+                                  LC_ANALOG_MAXIMUM, LC_COUNTER_BITS, LC_CONFLICT};

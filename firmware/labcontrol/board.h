@@ -13,19 +13,61 @@
 #error "需要 esp32 函式庫 3.0 以上：在開發板管理員更新 esp32"
 #endif
 #include <driver/gpio.h>
+#include <driver/pulse_cnt.h>
 #include <esp_random.h>
 #include <esp_timer.h>
 #endif
 
 using labcontrol::Channel;
 
+#if defined(ARDUINO_ARCH_AVR)
+
+// 正交解碼由 INT0 與 INT1 的中斷處理，兩相的每次變化都計數。中斷直接讀取腳位，
+// 不經過 attachInterrupt，因為它的額外時間會降低可用的最高頻率。
+constexpr bool usesInterrupts(const Channel *channel, const Channel *end) {
+  return channel == end || ((channel->type != labcontrol::COUNTER_IN ||
+                             (channel->pin == 2 && channel->second == 3)) &&
+                            usesInterrupts(channel + 1, end));
+}
+static_assert(usesInterrupts(LC_CHANNELS, LC_CHANNELS + LC_CHANNEL_COUNT),
+              "Uno 與 Nano 的計數通道只能使用 2（A 相）與 3（B 相），因為只有它們有外部中斷");
+
+static volatile uint32_t quadratureCount = 0;
+static volatile uint8_t quadratureLast;
+
+static inline uint8_t quadratureNow() {
+  const uint8_t pins = PIND;
+  return labcontrol::quadraturePhase(pins & _BV(PD2), pins & _BV(PD3));
+}
+
+ISR(INT0_vect) {
+  const uint8_t now = quadratureNow();
+  quadratureCount += labcontrol::quadratureStep(quadratureLast, now);
+  quadratureLast = now;
+}
+ISR(INT1_vect, ISR_ALIASOF(INT0_vect));
+
+#endif
+
 class ArduinoBoard : public labcontrol::Board {
  public:
   void send(const uint8_t *data, uint8_t size) override { Serial.write(data, size); }
 
-  void prepareInput(const Channel &channel) override { pinMode(channel.pin, INPUT); }
+  void prepareInput(const Channel &channel) override {
+    if (channel.type == labcontrol::COUNTER_IN) return startCounting(channel);
+    pinMode(channel.pin, INPUT);
+  }
 
 #if defined(ARDUINO_ARCH_AVR)
+
+  void poll() {}  // 計數由中斷處理
+
+  uint32_t count(const Channel &) override {
+    noInterrupts();
+    const uint32_t count = quadratureCount;
+    interrupts();
+    return count;
+  }
 
   // micros() 約 71 分鐘繞回一次；主迴圈持續呼叫，因此不會漏算。
   uint64_t microseconds() override {
@@ -58,6 +100,12 @@ class ArduinoBoard : public labcontrol::Board {
   }
 
   void release(const Channel &channel) override {
+    if (channel.type == labcontrol::COUNTER_IN) {
+      EIMSK &= ~(_BV(INT0) | _BV(INT1));
+      pinMode(channel.pin, INPUT);
+      pinMode(channel.second, INPUT);
+      return;
+    }
     if (channel.type == labcontrol::SERVO_OUT) stopPulses(channel.pin);
     digitalWrite(channel.pin, LOW);  // 同時停止 PWM
     pinMode(channel.pin, INPUT);
@@ -66,6 +114,19 @@ class ArduinoBoard : public labcontrol::Board {
   }
 
  private:
+  void startCounting(const Channel &channel) {
+    if (EIMSK & _BV(INT0)) return;  // 已經在計數
+    // 許多編碼器的輸出只能拉低，因此使用內部的上拉電阻，並等電位穩定。
+    pinMode(channel.pin, INPUT_PULLUP);
+    pinMode(channel.second, INPUT_PULLUP);
+    delayMicroseconds(100);
+    noInterrupts();
+    EICRA = _BV(ISC00) | _BV(ISC10);  // 每次變化
+    quadratureLast = quadratureNow();
+    EIMSK |= _BV(INT0) | _BV(INT1);
+    interrupts();
+  }
+
   // 伺服的脈波由計時器 1 的硬體產生，不使用中斷，因此通訊不會使脈寬抖動。
   // 每 0.5 微秒計數一次，40000 次是 20 毫秒；脈波由計數 0 開始。
   static constexpr uint16_t SERVO_TOP = 39999;
@@ -140,6 +201,22 @@ class ArduinoBoard : public labcontrol::Board {
 
   uint64_t microseconds() override { return esp_timer_get_time(); }
 
+  // 計數器到達上下限時歸零，因此在主迴圈持續累計；兩次之間不可超過約 16,000 個計數。
+  void poll() {
+    for (Counter &counter : counters_) {
+      if (!counter.unit) continue;
+      int value = 0;
+      ESP_ERROR_CHECK(pcnt_unit_get_count(counter.unit, &value));
+      counter.total += labcontrol::counterChange(counter.last, value, COUNTER_LIMIT);
+      counter.last = value;
+    }
+  }
+
+  uint32_t count(const Channel &channel) override {
+    poll();
+    return counters_[order(channel)].total;
+  }
+
   void pinName(uint8_t pin, char *text) override { sprintf(text, "GPIO%u", unsigned(pin)); }
 
   float read(const Channel &channel) override {
@@ -173,6 +250,7 @@ class ArduinoBoard : public labcontrol::Board {
   }
 
   void release(const Channel &channel) override {
+    if (channel.type == labcontrol::COUNTER_IN) return stopCounting(channel);
     // 函式庫把同一組 PWM 配給下一支腳位時，會先輸出上一次的占空比，因此先歸零。
     const bool servo = channel.type == labcontrol::SERVO_OUT;
     if (servo || channel.type == labcontrol::PWM_OUT) ledcWrite(channel.pin, 0);
@@ -183,12 +261,74 @@ class ArduinoBoard : public labcontrol::Board {
  private:
   static constexpr uint8_t SERVO_BITS = 16;  // 解析度約 0.3 微秒
 
-  // 由 LEDC 的最後一個通道往前使用；PWM 由函式庫從 0 開始配給，因此不會共用計時器。
-  static uint8_t servoChannel(const Channel &channel) {
-    uint8_t used = 15;
-    for (const Channel *c = LC_CHANNELS; c != &channel; c++) used -= c->type == channel.type;
-    return used;
+  static constexpr int COUNTER_LIMIT = 32767;
+
+  struct Counter {
+    pcnt_unit_handle_t unit;
+    pcnt_channel_handle_t a, b;
+    int last;
+    uint32_t total;
+  };
+  Counter counters_[8] = {};  // ESP32 的 PCNT 有 8 個單元
+
+  // 硬體計數的錯誤（例如單元不足）會使晶片重新開機，不會傳回錯誤的計數。
+  void startCounting(const Channel &channel) {
+    Counter &counter = counters_[order(channel)];
+    if (counter.unit) return;  // 已經在計數
+    pinMode(channel.pin, INPUT_PULLUP);
+    pinMode(channel.second, INPUT_PULLUP);
+    pcnt_unit_config_t unit = {};
+    unit.low_limit = -COUNTER_LIMIT;
+    unit.high_limit = COUNTER_LIMIT;
+    ESP_ERROR_CHECK(pcnt_new_unit(&unit, &counter.unit));
+    pcnt_glitch_filter_config_t filter = {};
+    filter.max_glitch_ns = 1000;  // 略過短於 1 微秒的雜訊
+    ESP_ERROR_CHECK(pcnt_unit_set_glitch_filter(counter.unit, &filter));
+    // A 上升而 B 是低電位時增加；B 是高電位時方向相反。B 相的規則相反，因此每個週期共 4 次。
+    addEdges(counter.unit, channel.pin, channel.second, false, &counter.a);
+    addEdges(counter.unit, channel.second, channel.pin, true, &counter.b);
+    delayMicroseconds(100);  // 等電位穩定
+    ESP_ERROR_CHECK(pcnt_unit_enable(counter.unit));
+    ESP_ERROR_CHECK(pcnt_unit_clear_count(counter.unit));
+    counter.last = 0;
+    ESP_ERROR_CHECK(pcnt_unit_start(counter.unit));
   }
+
+  static void addEdges(pcnt_unit_handle_t unit, uint8_t edge, uint8_t level, bool up,
+                       pcnt_channel_handle_t *channel) {
+    pcnt_chan_config_t pins = {};
+    pins.edge_gpio_num = edge;
+    pins.level_gpio_num = level;
+    ESP_ERROR_CHECK(pcnt_new_channel(unit, &pins, channel));
+    const auto more = PCNT_CHANNEL_EDGE_ACTION_INCREASE, less = PCNT_CHANNEL_EDGE_ACTION_DECREASE;
+    // 依序是 edge 上升與下降、level 是高與低電位時的動作。
+    ESP_ERROR_CHECK(pcnt_channel_set_edge_action(*channel, up ? more : less, up ? less : more));
+    ESP_ERROR_CHECK(pcnt_channel_set_level_action(*channel, PCNT_CHANNEL_LEVEL_ACTION_KEEP,
+                                                  PCNT_CHANNEL_LEVEL_ACTION_INVERSE));
+  }
+
+  void stopCounting(const Channel &channel) {
+    Counter &counter = counters_[order(channel)];
+    poll();  // 保留到目前為止的計數
+    ESP_ERROR_CHECK(pcnt_unit_stop(counter.unit));
+    ESP_ERROR_CHECK(pcnt_unit_disable(counter.unit));
+    ESP_ERROR_CHECK(pcnt_del_channel(counter.a));
+    ESP_ERROR_CHECK(pcnt_del_channel(counter.b));
+    ESP_ERROR_CHECK(pcnt_del_unit(counter.unit));
+    counter.unit = nullptr;
+    pinMode(channel.pin, INPUT);
+    pinMode(channel.second, INPUT);
+  }
+
+  // 同一種通道中的第幾個。
+  static uint8_t order(const Channel &channel) {
+    uint8_t before = 0;
+    for (const Channel *c = LC_CHANNELS; c != &channel; c++) before += c->type == channel.type;
+    return before;
+  }
+
+  // 由 LEDC 的最後一個通道往前使用；PWM 由函式庫從 0 開始配給，因此不會共用計時器。
+  static uint8_t servoChannel(const Channel &channel) { return 15 - order(channel); }
 
 #endif
 };

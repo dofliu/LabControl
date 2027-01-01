@@ -23,6 +23,9 @@ typedef struct {
   } edges[4096];
   unsigned edge_count;
   uint8_t levels[2];
+  const uint32_t *steps;  // 每次變化的時刻（週期），依序改變 D2 與 D3
+  const uint8_t *phases;
+  unsigned step, step_count;
 } uno_t;
 
 static void sent(struct avr_irq_t *irq, uint32_t value, void *param) {
@@ -124,12 +127,32 @@ int uno_run(uno_t *uno, unsigned microseconds, int until_reply) {
       avr_raise_irq(uart(uno, UART_IRQ_INPUT), uno->in[uno->in_start++]);
       uno->next = avr->cycle + BYTE_CYCLES;
     }
+    while (uno->step < uno->step_count && avr->cycle >= uno->steps[uno->step]) {
+      avr_irq_t *port = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ('D'), 0);
+      const uint8_t phase = uno->phases[uno->step++];
+      // simavr 在同一個埠的輸出改變時，會把有上拉電阻的輸入改回高電位；指定外部的電位以避免。
+      avr_ioport_external_t driven = {.name = 'D', .mask = 0xC, .value = phase << 2};
+      avr_ioctl(avr, AVR_IOCTL_IOPORT_SET_EXTERNAL('D'), &driven);
+      avr_raise_irq(port + 2, phase & 1);
+      avr_raise_irq(port + 3, phase >> 1);
+    }
     use_compare(uno);
     const int state = avr_run(avr);
     if (state == cpu_Done || state == cpu_Crashed) return 0;
     if (until_reply && uno->out_size > 1 && !uno->out[uno->out_size - 1]) break;
   }
   return 1;
+}
+
+// 排定編碼器的電位：時刻（週期）與 A（位元 0）、B（位元 1）。陣列須保留到結束。
+void uno_encoder(uno_t *uno, const uint32_t *cycles, const uint8_t *phases, unsigned count) {
+  uno->steps = cycles;
+  uno->phases = phases;
+  uno->step = 0;
+  uno->step_count = count;
+}
+unsigned uno_encoder_left(uno_t *uno) {
+  return uno->step_count - uno->step;
 }
 
 unsigned uno_receive(uno_t *uno, uint8_t *out) {

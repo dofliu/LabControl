@@ -14,6 +14,8 @@ class Host : public Board {
   float inputs[MAX_CHANNELS] = {};  // 依通道而不是腳位，因為類比與數位可以共用腳位
   float outputs[256] = {};
   const Channel *driving[256] = {};
+  const Channel *counting[256] = {};  // 使用中的計數通道，兩支腳位都記錄
+  uint32_t counts[MAX_CHANNELS] = {};
   uint8_t sent[4096];
   size_t length = 0;
   int violations = 0;
@@ -30,18 +32,33 @@ class Host : public Board {
   }
   void prepareInput(const Channel &channel) override {
     violations += channel.output() || driving[channel.pin];
+    const Channel *counter = channel.type == COUNTER_IN ? &channel : nullptr;
+    if (counting[channel.pin] != counter) violations += !counter || counting[channel.pin];
+    if (!counter) return;
+    violations += driving[channel.second] != nullptr;
+    counting[channel.pin] = counting[channel.second] = counter;
   }
   float read(const Channel &channel) override {
-    violations += channel.output() || driving[channel.pin];
+    violations += channel.output() || channel.type == COUNTER_IN || driving[channel.pin];
     return inputs[&channel - LC_CHANNELS];
+  }
+  uint32_t count(const Channel &channel) override {
+    violations += counting[channel.pin] != &channel || counting[channel.second] != &channel;
+    return counts[&channel - LC_CHANNELS];
   }
   void write(const Channel &channel, float value, bool first) override {
     violations += !channel.output() || driving[channel.pin] != (first ? nullptr : &channel);
+    violations += counting[channel.pin] != nullptr;
     driving[channel.pin] = &channel;
     for (const Channel *other : driving) violations += other && LC_CONFLICT(channel, *other);
     outputs[channel.pin] = value;
   }
   void release(const Channel &channel) override {
+    if (channel.type == COUNTER_IN) {
+      violations += counting[channel.pin] != &channel || counting[channel.second] != &channel;
+      counting[channel.pin] = counting[channel.second] = nullptr;
+      return;
+    }
     violations += driving[channel.pin] != &channel;
     driving[channel.pin] = nullptr;
   }
@@ -87,6 +104,25 @@ int lc_violations(Instance *instance) {
 }
 void lc_input(Instance *instance, uint8_t index, float value) {
   instance->host.inputs[index] = value;
+}
+void lc_count(Instance *instance, uint8_t index, uint32_t value) {
+  instance->host.counts[index] = value;
+}
+// 目前在計數的通道（以位元表示），和選用的通道比對。
+uint64_t lc_counting(Instance *instance) {
+  uint64_t found = 0;
+  for (const Channel *channel : instance->host.counting)
+    if (channel) found |= uint64_t(1) << (channel - LC_CHANNELS);
+  return found;
+}
+uint8_t lc_phase(bool a, bool b) {
+  return quadraturePhase(a, b);
+}
+int8_t lc_step(uint8_t from, uint8_t to) {
+  return quadratureStep(from, to);
+}
+int32_t lc_change(int32_t last, int32_t value, int32_t limit) {
+  return counterChange(last, value, limit);
 }
 
 size_t lc_receive(Instance *instance, const uint8_t *data, size_t size, uint8_t *out) {

@@ -17,23 +17,61 @@ const uint8_t HEADER_SIZE = 10;
 const uint8_t MAX_FRAME = HEADER_SIZE + MAX_PAYLOAD + 4;
 const uint8_t MAX_READ = 30;      // 一次讀取的通道數，由回應的長度決定
 const uint8_t MAX_CHANNELS = 48;  // 每個通道使用 10 個位元組的記憶體
+const uint8_t NO_PIN = 255;
 const uint8_t MAX_INPUTS = (MAX_PAYLOAD - 4) / 4;  // 控制器的輸入，另有步數
 const uint8_t MAX_OUTPUTS = MAX_PAYLOAD / 4;
 
-enum Type : uint8_t { ANALOG_IN, ANALOG_OUT, DIGITAL_IN, DIGITAL_OUT, PWM_OUT, SERVO_OUT };
+enum Type : uint8_t {
+  ANALOG_IN,
+  ANALOG_OUT,
+  DIGITAL_IN,
+  DIGITAL_OUT,
+  PWM_OUT,
+  SERVO_OUT,
+  COUNTER_IN
+};
 
 // 伺服的值是每 20 ms 一個脈波的寬度（秒），或以 0 停止脈波。
 constexpr float SERVO_MINIMUM = 0.0005f;
 constexpr float SERVO_MAXIMUM = 0.0025f;
 
-// 通道的名稱由種類與編號組成，例如 AI0、DO13、PWM3、SERVO9。
+// 通道的名稱由種類與編號組成，例如 AI0、DO13、PWM3、SERVO9、CNT0。
+// 計數通道使用兩支腳位，依序是編碼器的 A 相與 B 相；A 領先 B 時計數增加。
 struct Channel {
   Type type;
   uint8_t number;
   uint8_t pin;
+  uint8_t second;
 
-  bool output() const { return type != ANALOG_IN && type != DIGITAL_IN; }
+  constexpr Channel(Type type, uint8_t number, uint8_t pin, uint8_t second = NO_PIN)
+      : type(type), number(number), pin(pin), second(second) {}
+
+  constexpr bool output() const {
+    return type != ANALOG_IN && type != DIGITAL_IN && type != COUNTER_IN;
+  }
+  bool overlaps(const Channel &other) const {
+    return pin == other.pin || pin == other.second ||
+           (second != NO_PIN && (second == other.pin || second == other.second));
+  }
 };
+
+// 正交解碼：每一相的每次變化計數一次（4 倍）。
+// 把 A、B 的電位換成一個週期中的位置，A 領先 B 時依序是 0、1、2、3。
+constexpr uint8_t quadraturePhase(bool a, bool b) {
+  return uint8_t(b << 1 | (a != b));
+}
+// 兩個位置之間的計數。兩相同時改變時無法判斷方向，計為 0，因此來不及處理時會遺失計數。
+constexpr int8_t quadratureStep(uint8_t from, uint8_t to) {
+  return ((to - from) & 3) == 1 ? 1 : ((to - from) & 3) == 3 ? -1 : 0;
+}
+
+// 硬體計數器到達 +limit 或 -limit 時歸零；由前後兩次的讀值求出這段期間的變化。
+// 兩次讀取之間的變化必須小於 limit 的一半。
+constexpr int32_t counterChange(int32_t last, int32_t value, int32_t limit) {
+  return value - last > limit / 2      ? value - last - limit
+         : value - last < -(limit / 2) ? value - last + limit
+                                       : value - last;
+}
 
 struct Info {
   const char *board;
@@ -41,6 +79,7 @@ struct Info {
   const Channel *channels;
   uint8_t count;
   float analogMaximum;  // 類比通道的範圍是 0 到這個電壓
+  uint8_t counterBits;  // 計數是這麼多位元的有正負號整數：16 或 32
   // 兩個不同腳位的通道是否共用硬體，因此不能同時使用；和順序無關。
   bool (*conflict)(const Channel &a, const Channel &b);
 };
@@ -51,11 +90,14 @@ class Board {
   virtual uint64_t microseconds() = 0;  // 開機後的時間，不可倒退
   virtual void send(const uint8_t *data, uint8_t size) = 0;
   virtual void pinName(uint8_t pin, char *text) = 0;  // 最多 7 個字元，另加結尾的 0
+  // 對使用中的計數通道再次呼叫時，不可中斷計數或歸零。
   virtual void prepareInput(const Channel &channel) = 0;
   virtual float read(const Channel &channel) = 0;
+  // 開機後累計的計數除以 2 的 32 次方的餘數；沒有選用的期間不計數，但不歸零。
+  virtual uint32_t count(const Channel &channel) = 0;
   // first：這支腳位原本沒有驅動，須先設定成輸出。
   virtual void write(const Channel &channel, float value, bool first) = 0;
-  virtual void release(const Channel &channel) = 0;  // 停止驅動，回到高阻抗
+  virtual void release(const Channel &channel) = 0;  // 停止驅動或計數，回到高阻抗
 };
 
 class Firmware {
@@ -90,6 +132,7 @@ class Firmware {
 
   void put(uint8_t byte) { out_[HEADER_SIZE + length_++] = byte; }
   void putFloat(float value);
+  void putInteger(uint32_t value);
   void putText(const char *text);
 
   Board &board_;
@@ -117,7 +160,7 @@ class Firmware {
   bool tripped_ = false;
 
   Phase phase_ = UNSET;
-  uint32_t next_ = 0;  // 下一個要計算的步數
+  uint32_t next_ = 0;                      // 下一個要計算的步數
   controller::Real results_[MAX_OUTPUTS];  // 上一步的輸出，重送時不重新計算
 };
 

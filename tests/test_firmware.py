@@ -34,8 +34,13 @@ from test_controller_code import (
 )
 
 from labcontrol.apps.controller_code import UNO_MEMORY, generate_controller
+from labcontrol.apps.hardware import needs, propose
 from labcontrol.apps.lockstep import Lockstep
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
 from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.execution import Execution, RunState
+from labcontrol.engine.realtime import RealTime
 from labcontrol.engine.simulation import Simulation
 from labcontrol.io.client import Client
 from labcontrol.io.device import (
@@ -63,15 +68,18 @@ from labcontrol.io.protocol import (
 from labcontrol.io.safety import OutputLimit, SafeOutputs
 from labcontrol.io.simulated_firmware import Loopback, SimulatedFirmware
 
+MAX_RATE = 40000
+"""``docs/FIRMWARE.md`` 列出的 Uno 每秒最多的計數。"""
+
 ROOT = Path(__file__).parents[1]
 SKETCH = ROOT / "firmware" / "labcontrol"
 VECTORS = json.loads((ROOT / "tests/data/protocol/v1.json").read_text(encoding="utf-8"))
 UNO, ESP32 = "-DARDUINO_AVR_UNO", "-DCONFIG_IDF_TARGET_ESP32"
-BOARDS = {  # 板子與是否加入控制器程式
-    "Arduino Uno": (UNO, False),
-    "ESP32": (ESP32, False),
-    "Arduino Uno＋控制器": (UNO, True),
-    "ESP32＋控制器": (ESP32, True),
+BOARDS = {  # 板子、是否加入控制器程式、計數的位元數
+    "Arduino Uno": (UNO, False, 16),
+    "ESP32": (ESP32, False, 16),
+    "Arduino Uno＋控制器": (UNO, True, 32),
+    "ESP32＋控制器": (ESP32, True, 32),
 }
 
 
@@ -124,7 +132,7 @@ def libraries(tmp_path_factory):
     folder = tmp_path_factory.mktemp("firmware")
     built = {}
     (folder / "controller.cpp").write_text(PI.source, encoding="utf-8")
-    for number, (name, (flag, controller)) in enumerate(BOARDS.items()):
+    for number, (name, (flag, controller, bits)) in enumerate(BOARDS.items()):
         sources = [ROOT / "tests/firmware/host.cpp", SKETCH / "firmware.cpp"]
         sources += [SKETCH / "no_controller.cpp"]
         sources += [folder / "controller.cpp"] if controller else []
@@ -141,6 +149,7 @@ def libraries(tmp_path_factory):
             ),
             *("-fsanitize=undefined", "-fsanitize-undefined-trap-on-error", flag),
             f"-I{SKETCH}",
+            *([f"-DLC_COUNTER_BITS={bits}"] if bits != 16 else []),  # 16 是 config.h 的預設
             *map(str, sources),
         )
         built[name] = prepare(library)
@@ -152,6 +161,10 @@ def prepare(library):
     library.lc_receive.restype = ctypes.c_size_t
     library.lc_tripped.restype = library.lc_output.restype = ctypes.c_bool
     library.lc_boot.restype = ctypes.c_uint32
+    library.lc_counting.restype = ctypes.c_uint64
+    library.lc_phase.argtypes = [ctypes.c_bool] * 2
+    library.lc_phase.restype = ctypes.c_uint8
+    library.lc_step.restype = ctypes.c_int8
     return library
 
 
@@ -180,8 +193,11 @@ class HostFirmware:
         self._sync()
         for index, channel in enumerate(getattr(self, "channels", ())):
             if channel.direction is Direction.INPUT and channel.name in self.inputs:
-                value = ctypes.c_float(self.inputs[channel.name])
-                self._library.lc_input(self._self, index, value)
+                value = self.inputs[channel.name]
+                if channel.kind is ChannelKind.COUNTER:
+                    self._library.lc_count(self._self, index, ctypes.c_uint32(value))
+                else:
+                    self._library.lc_input(self._self, index, ctypes.c_float(value))
         size = self._library.lc_receive(self._self, data, ctypes.c_size_t(len(data)), self._out)
         return self._out.raw[:size]
 
@@ -198,6 +214,12 @@ class HostFirmware:
                 digital = channel.kind is ChannelKind.DIGITAL
                 found[channel.name] = bool(value.value) if digital else value.value
         return found
+
+    @property
+    def counting(self):
+        """正在計數的通道。"""
+        found = self._library.lc_counting(self._self)
+        return {n for n in range(len(self.channels)) if found >> n & 1}
 
     @property
     def violations(self):
@@ -272,7 +294,7 @@ def reference_of(board):
         controller=board.controller,
         conflict=conflict if board.name == "Arduino Uno" else lambda a, b: False,
     )
-    reference._welcome = lambda: Welcome(len(board.channels), board.name, "0.3.0").pack()
+    reference._welcome = lambda: Welcome(len(board.channels), board.name, "0.4.0").pack()
     return reference
 
 
@@ -306,6 +328,9 @@ def random_request(rng, channels, session, sequence):
         if rng.random() < 0.3:  # 共用計時器的通道
             near = [n for n, c in enumerate(channels) if c.name[-2:] in ("M9", "O9", "10")]
             selected |= {n: 0.0 for n in rng.sample(near, min(len(near), 2))}
+        if rng.random() < 0.3:  # 使用兩支腳位的通道
+            counters = [n for n, c in enumerate(channels) if c.kind is ChannelKind.COUNTER]
+            selected[rng.choice(counters)] = 0.0
         payload = pack_setup(rng.choice((0, 1, 125, 500, 65535)), selected)
     elif kind == 4:
         payload = bytes(pick(rng.choice((0, 1, 2, 5, 30, 31, MAX_PAYLOAD))))
@@ -325,7 +350,7 @@ def test_random_sessions_match_the_reference(board, seed):
     rng = random.Random(seed)
     clock = board.clock
     reference = reference_of(board)
-    session, sequence, seen = 0, 0, set()
+    session, sequence, seen, counted = 0, 0, set(), 0
     selected = []
     for _ in range(4000):
         # 1/64 秒的倍數：以浮點數和整數微秒都能精確表示，因此剛好到期的時刻也能比對。
@@ -337,6 +362,9 @@ def test_random_sessions_match_the_reference(board, seed):
             if channel.direction is Direction.INPUT and rng.random() < 0.1:
                 digital = channel.kind is ChannelKind.DIGITAL
                 level = float(rng.random() < 0.5) if digital else rng.uniform(-1, 6)
+                if channel.kind is ChannelKind.COUNTER:
+                    size = 2 ** rng.choice((3, 15, 16, 31, 33))
+                    level = rng.choice((-size, size - 1, size, rng.randint(-size, size)))
                 board.inputs[channel.name] = reference.inputs[channel.name] = level
         sequence += rng.choice((1, 1, 1, 1, 1, 1, 0, -1, 3))
         frame = random_request(rng, board.channels, session, max(sequence, 0))
@@ -367,6 +395,10 @@ def test_random_sessions_match_the_reference(board, seed):
         assert answer == reference.receive(data), frame
         assert board.outputs == reference.outputs, frame
         assert board.tripped == reference.tripped
+        assert board.counting == {
+            n for n in reference._selected if board.channels[n].kind is ChannelKind.COUNTER
+        }
+        counted += len(board.counting)
         for reply in Decoder().feed(answer):
             seen.add((reply.type, reply.payload if reply.type == 0xFF else b""))
             if reply.type == 0x81 and rng.random() < 0.5:
@@ -374,6 +406,7 @@ def test_random_sessions_match_the_reference(board, seed):
             if reply.type == 0x83:
                 selected = list(reference._selected)
     assert board.violations == 0
+    assert counted > 100
     # 每一種接受的回應與拒絕的原因都實際發生過。
     codes = {code for kind, (code, *_) in ((k, p) for k, p in seen if k == 0xFF)}
     kinds = {kind for kind, _ in seen}
@@ -496,7 +529,14 @@ def test_largest_controller(libraries, tmp_path):
 def test_channel_table(board):
     names = [channel.name for channel in board.channels]
     assert len(set(names)) == len(names)
-    pins = {channel.name: int(channel.pin[1:]) for channel in board.channels}
+    counters = [c for c in board.channels if c.kind is ChannelKind.COUNTER]
+    wires = {c.name: [int(pin[1:]) for pin in c.pins] for c in counters}
+    if board.name == "ESP32":
+        assert wires == {"CNT0": [18, 19], "CNT1": [22, 23], "CNT2": [34, 35]}
+    else:
+        assert wires == {"CNT0": [2, 3]}  # 只有這兩支腳位有外部中斷
+    names = [name for name in names if name not in wires]
+    pins = {c.name: int(c.pin[1:]) for c in board.channels if c not in counters}
     outputs = {pins[c.name] for c in board.channels if c.direction is Direction.OUTPUT}
     for name, pin in pins.items():
         assert int(re.sub("[A-Z]", "", name)) == (
@@ -518,6 +558,59 @@ def test_channel_table(board):
     assert not reserved & set(pins.values())
     analog = {c.maximum for c in board.channels if c.kind is ChannelKind.ANALOG}
     assert analog == {3.3 if board.name == "ESP32" else 5.0}
+
+
+# --- 計數 ---
+
+
+def phases(positions):
+    """每個位置的 A 與 B：一個週期四格，A 領先 B 四分之一個週期。依波形的定義計算。"""
+    quarter = np.asarray(positions) % 4
+    return np.isin(quarter, (1, 2)), np.isin(quarter, (2, 3))
+
+
+def test_quadrature_follows_the_position(libraries):
+    library = libraries["Arduino Uno"]
+    steps = np.random.default_rng(3).choice((-1, 0, 1), 5000)
+    position = np.concatenate([[0], np.cumsum(steps)])
+    codes = [library.lc_phase(bool(a), bool(b)) for a, b in zip(*phases(position), strict=True)]
+    found = [library.lc_step(*pair) for pair in zip(codes, codes[1:], strict=False)]
+    assert found == steps.tolist()
+    # 兩相同時改變時無法判斷方向，不可猜測。
+    assert [library.lc_step(n, (n + 2) % 4) for n in range(4)] == [0] * 4
+
+
+def test_hardware_counter_is_extended_over_its_limit(libraries):
+    """ESP32 的計數器到達正負 32767 時歸零；以逐格計數的模型比對累計值。"""
+    limit = 32767
+    rng = random.Random(2)
+    total = hardware = last = found = 0
+    resets = 0
+    for _ in range(3000):
+        drift = 1 if total < 40 * limit else -1  # 先往正、再往負，都會多次歸零
+        change = rng.choice((0, 1, -1, 16383, -16383, drift * rng.randrange(16384)))
+        total += change
+        hardware += change
+        while abs(hardware) >= limit:
+            hardware -= math.copysign(limit, hardware)
+            resets += 1
+        found += libraries["ESP32"].lc_change(last, int(hardware), limit)
+        last = int(hardware)
+        assert found == total
+    assert resets > 100
+
+
+@pytest.mark.parametrize("total", [0, -2, 32767, 32768, -32769, 2**31, 2**24 + 1])
+def test_count_is_read_through_the_client(board, total):
+    client = client_of(board)
+    client.open()
+    counters = {n: c.minimum for n, c in enumerate(board.channels) if c.kind is ChannelKind.COUNTER}
+    board.inputs = {board.channels[n].name: total for n in counters}
+    client.setup(1, dict.fromkeys(counters, 0.0))
+    bits = 32 if board.controller else 16
+    wrapped = (ctypes.c_int32 if bits == 32 else ctypes.c_int16)(total).value
+    assert set(counters.values()) == {-(2 ** (bits - 1))}
+    assert client.read(list(counters), counters)[1] == (wrapped,) * len(counters)
 
 
 # --- 開機次數 ---
@@ -604,6 +697,20 @@ class Uno:
         assert self._library.uno_run(self._self, math.ceil(timeout * 1e6), True)
         size = self._library.uno_receive(self._self, self._out)
         return self._out.raw[:size]
+
+    def encoder(self, times, positions):
+        """排定編碼器在這些時刻（秒）轉到的位置；接在 D2（A 相）與 D3（B 相）。"""
+        a, b = phases(positions)
+        self._cycles = np.round(np.asarray(times) * 16e6).astype(np.uint32)  # 執行期間須保留
+        self._phases = (a | b << 1).astype(np.uint8)
+        self._library.uno_encoder(
+            self._self, self._cycles.ctypes.data_as(ctypes.c_void_p),
+            self._phases.ctypes.data_as(ctypes.c_void_p), len(self._cycles),
+        )  # fmt: skip
+
+    def turning(self):
+        """還有幾次排定的變化。"""
+        return self._library.uno_encoder_left(self._self)
 
     def run(self, seconds):
         assert self._library.uno_run(self._self, round(seconds * 1e6), False)
@@ -707,6 +814,170 @@ def test_uno_drives_pins_and_reads_inputs(uno):
         assert [d2, d12] == level
         assert elapsed == pytest.approx(uno.clock(), abs=0.02)
     assert client.discarded == 0
+
+
+def simulated_port(uno, monkeypatch):
+    """讓序列埠驅動使用 simavr 中的 Uno；傳回驅動的模組。"""
+    from labcontrol.io import serial_port
+
+    class Port:
+        def __init__(self, port, timeout):
+            pass
+
+        send, receive = uno.send, uno.receive
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(serial_port, "SerialTransport", Port)
+    monkeypatch.setattr(serial_port, "Client", lambda t, timeout: Client(t, clock=uno.clock))
+    return serial_port
+
+
+LOW = -(2**15)
+
+
+def test_uno_counts_an_encoder(uno):
+    """來回轉動的編碼器，同時切換同一個埠的輸出與 PWM；每次讀到的計數都是當時的位置。"""
+    uno.encoder([0], [2])  # 開始時 A、B 都是高電位，不可因此多計
+    channels = {"CNT0": 0.0, "DO4": 0.0, "PWM5": 0.0, "SERVO9": 0.0}
+    client, index, table = connected(uno, 1, channels)
+    spec = table[index["CNT0"]]
+    assert (spec.minimum, spec.maximum, spec.pin) == (LOW, 2**15 - 1, "D2+D3")
+    steps = np.repeat(np.random.default_rng(1).choice((-1, 1), 60, p=(0.3, 0.7)), 250)
+    position = np.cumsum(steps)
+    times = uno.clock() + 0.001 + np.arange(len(steps)) * 1e-4  # 每秒 10,000 個計數
+    uno.encoder(times, position + 2)
+    seen = []
+    while uno.turning():
+        client.write({index["DO4"]: len(seen) % 2, index["PWM5"]: 0.3, index["SERVO9"]: 0.0015})
+        before = uno.clock()
+        count = client.read([index["CNT0"]], {index["CNT0"]: LOW})[1][0]
+        during = position[(times > before - 2e-4) & (times < uno.clock() + 1e-4)]
+        if len(during):
+            assert during.min() - 1 <= count <= during.max() + 1
+            seen.append(count)
+        if len(seen) == 20:  # 重新設定不歸零，也不遺失
+            client.setup(1, {index[name]: safe for name, safe in channels.items()})
+    assert len(seen) > 80 and max(seen) - min(seen) > 1000
+    assert client.read([index["CNT0"]], {index["CNT0"]: LOW})[1] == (position[-1],)
+    assert uno.pin(2) is None and uno.pin(3) is None and client.discarded == 0
+    # 沒有選用的期間不計數，再次選用時由原來的計數繼續。
+    client.setup(1, {index["DI2"]: 0.0})
+    uno.encoder(uno.clock() + np.arange(1, 102) * 1e-4, position[-1] + 2 + np.arange(1, 102))
+    uno.run(0.02)
+    client.setup(1, {index["CNT0"]: 0.0})
+    uno.encoder(uno.clock() + np.arange(1, 8) * 1e-4, position[-1] + 103 - np.arange(1, 8))
+    uno.run(0.01)
+    assert client.read([index["CNT0"]], {index["CNT0"]: LOW})[1] == (position[-1] - 7,)
+
+
+def test_uno_count_wraps(uno):
+    uno.encoder([0], [0])
+    client, index, _ = connected(uno, 1, {"CNT0": 0.0})
+    uno.encoder(uno.clock() + 0.001 + np.arange(1, 40001) * 5e-5, np.arange(1, 40001))
+    uno.run(2.01)
+    assert not uno.turning()
+    assert client.read([index["CNT0"]], {index["CNT0"]: LOW})[1] == (40000 - 65536,)
+
+
+def test_uno_runs_a_model_with_an_encoder(uno, monkeypatch):
+    """經由序列埠驅動即時執行模型：16 位元一再溢位，換算的角度仍是編碼器實際轉過的角度。"""
+    pytest.importorskip("serial")
+    serial_port = simulated_port(uno, monkeypatch)
+    model = Model(load_library())
+    period = {"period": 0.1}
+    counter = model.add("labcontrol.hardware.counter_input", "計數", period)  # 其餘使用預設值
+    reading = model.add("labcontrol.sensors.encoder_reading", "換算", {"pulses": 5000, **period})
+    scope = model.add("labcontrol.output.scope", "示波器", {"inputs": 2})
+    model.connect((counter, "y"), (reading, "count"))
+    model.connect((counter, "y"), (scope, "u1"))
+    model.connect((reading, "angle"), (scope, "u2"))
+
+    uno.encoder([0], [0])
+    device = serial_port.SerialDriver().identify("模擬")
+    chosen = propose(needs(compile_model(model)), device.channels)
+    assert set(chosen) == {"CNT0"}
+    outputs = SafeOutputs(device, {}, command_timeout=60, clock=uno.clock)
+    simulation = Simulation(compile_model(model), "0.1")
+    # 較長的等待原本使用電腦的時間，這裡一律由模擬的時間前進。
+    monkeypatch.setattr("labcontrol.engine.execution._PRECISE_WAIT", 1.0)
+    # 至少 1 微秒：捨入成 0 時，模擬的時間不會前進。
+    realtime = RealTime(outputs, clock=uno.clock, sleep=lambda s: uno.run(max(s, 1e-6)))
+    with outputs, Execution(simulation, 4, realtime=realtime) as execution:
+        outputs.connect("CNT0")
+        turned = np.arange(1, 120001)
+        times = uno.clock() + 0.05 + turned / 30000  # 每秒 30,000 個計數
+        uno.encoder(times, turned)
+        execution.start()
+        assert execution.wait(10)
+        assert execution.status.state is RunState.FINISHED, execution.status.error
+    count, angle = (s.values for s in simulation.result["示波器"].series)
+    assert count.min() < -30000 and count.max() > 30000
+    seen = angle * 20000 / math.tau  # 5000 個脈波，4 倍
+    assert seen == pytest.approx(np.round(seen), abs=1e-6) and seen[0] == 0
+    # 每 0.1 s 轉 3000 格；讀取的時刻有幾毫秒的通訊延遲。
+    assert np.diff(seen)[1:] == pytest.approx(3000, abs=30 * 5)
+    assert seen[-1] == pytest.approx(3000 * 39.5, abs=30 * 20)
+
+
+def test_uno_counter_uses_both_pins(uno):
+    client, index, _ = connected(uno, 1, {"DO3": 0.0, "DO2": 0.0})
+    client.write({index["DO3"]: 1, index["DO2"]: 1})
+    for name in ("DI2", "DI3", "DO2", "DO3", "PWM3"):
+        with pytest.raises(DeviceError, match="裝置拒絕要求"):
+            client.setup(1, {index["CNT0"]: 0.0, index[name]: 0.0})
+    assert uno.pin(2) == uno.pin(3) == 1  # 拒絕時不改變輸出
+    client.setup(1, {index["CNT0"]: 0.0})
+    assert uno.pin(2) is uno.pin(3) is None
+
+
+LOADED = ("CNT0", "DO13", "PWM5", "SERVO9", "AI0")
+
+
+def lost_counts(uno, client, index, rate, unevenness, seed, count=20000):
+    """以固定的轉速送入，同時持續讀寫；傳回遺失的計數。
+
+    ``unevenness`` 是每次變化的時刻偏離平均間隔的比例，因此最短的間隔是
+    ``(1 - 2 * unevenness) / rate``。
+    """
+    counter = index["CNT0"]
+    before = client.read([counter], {counter: LOW})[1][0]
+    start = getattr(uno, "position", 0)
+    offsets = np.random.default_rng(seed).uniform(-unevenness, unevenness, count)
+    times = uno.clock() + 0.001 + (np.arange(1, count + 1) + offsets) / rate
+    uno.position = start + count
+    uno.encoder(times, start + np.arange(1, count + 1))
+    while uno.turning():
+        pulse = 0.0 if uno.turning() // 300 % 2 else 0.0015  # 停止脈波時會短暫關閉中斷
+        client.write({index["DO13"]: 1, index["PWM5"]: 0.5, index["SERVO9"]: pulse})
+        client.read([counter, index["AI0"]], {counter: LOW})
+    uno.run(0.001)
+    after = client.read([counter], {counter: LOW})[1][0]
+    return count - (after - before) % 2**16
+
+
+def test_uno_counts_up_to_the_documented_rate(uno):
+    """``docs/FIRMWARE.md`` 的最高頻率：通訊持續進行，不遺失計數，也沒有逾時。"""
+    uno.encoder([0], [0])
+    client, index, _ = connected(uno, 1, dict.fromkeys(LOADED, 0.0))
+    for seed in range(3):
+        assert lost_counts(uno, client, index, MAX_RATE, 0.25, seed) == 0
+    assert client.discarded == 0
+    # 遠超過時確實會遺失，代表這個測試量得到。
+    assert lost_counts(uno, client, index, 2.5 * MAX_RATE, 0.25, 0) > 0
+
+
+@pytest.mark.parametrize("rate", [150e3, 250e3, 400e3, 1e6])
+def test_uno_overload_returns_to_a_safe_state(uno, rate):
+    """計數太快使主迴圈來不及執行時，輸出仍回到安全值，或由晶片重新開機回到高阻抗。"""
+    uno.encoder([0], [0])
+    client, index, _ = connected(uno, 0.2, {"CNT0": 0.0, "DO13": 0.0})
+    client.write({index["DO13"]: 1})
+    count = round(rate)
+    uno.encoder(uno.clock() + np.arange(1, count + 1) / rate, np.arange(1, count + 1))
+    uno.run(0.8)
+    assert uno.turning() and uno.pin(13) in (0, None)
 
 
 def test_uno_watchdog(uno):
@@ -843,19 +1114,7 @@ def test_uno_servo_watchdog(uno):
 def test_uno_servo_emergency_stop(uno, monkeypatch):
     """經由序列埠驅動與安全管理：啟用前沒有脈波，緊急停止後不再有脈波。"""
     pytest.importorskip("serial")
-    from labcontrol.io import serial_port
-
-    class Port:
-        def __init__(self, port, timeout):
-            pass
-
-        send, receive = uno.send, uno.receive
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(serial_port, "SerialTransport", Port)
-    monkeypatch.setattr(serial_port, "Client", lambda t, timeout: Client(t, clock=uno.clock))
+    serial_port = simulated_port(uno, monkeypatch)
     device = serial_port.SerialDriver().identify("模擬")
     limit = OutputLimit(0.0, 0.001, 0.002, rate=0.01)
     # 時限很長：背景檢查以實際時間計算，不可在測試中動作。

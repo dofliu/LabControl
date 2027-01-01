@@ -208,7 +208,7 @@ class SimulatedFirmware:
         for index, safe in selected.items():
             channel = self._channel(index)
             for other in checked:
-                if other.pin == channel.pin:
+                if not set(other.pins).isdisjoint(channel.pins):
                     raise _Refused(RejectCode.CHANNEL)
                 if self._conflict(other, channel):
                     raise _Refused(RejectCode.CONFLICT)
@@ -225,7 +225,8 @@ class SimulatedFirmware:
             for index, value in (self._parked | self._driven).items()
             if index in selected
             or not any(
-                c.pin == self.channels[index].pin or self._conflict(c, self.channels[index])
+                not set(c.pins).isdisjoint(self.channels[index].pins)
+                or self._conflict(c, self.channels[index])
                 for c in checked
             )
         }

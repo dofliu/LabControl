@@ -117,9 +117,9 @@ def propose(found: Iterable[Need], channels: Iterable[ChannelSpec]) -> dict[str,
     pins: set[str] = set()
     for need in found:
         for channel in candidates(need, channels):
-            if channel.name == need.name and channel.pin not in pins:
+            if channel.name == need.name and pins.isdisjoint(channel.pins):
                 chosen[need.name] = Choice(channel.name)
-                pins.add(channel.pin)
+                pins.update(channel.pins)
     return chosen
 
 
@@ -223,12 +223,14 @@ def check(
         if problem is not None:
             issues.append(Issue(*problem, need))
             continue
-        first, name = pins.setdefault((device.name, channel.pin), (need, channel.name))
-        # 兩個輸入可以讀取同一個通道；同一支腳位的不同用途，以及兩個輸出，都不可以。
-        if first is not need and (need.writes or name != channel.name):
-            where = f"「{device.name}」" if several else ""
-            text = f"和通道「{first.name}」使用裝置{where}的同一支腳位「{channel.pin}」"
-            issues.append(Issue(text, "改用不同的通道", need))
+        for pin in channel.pins:
+            first, name = pins.setdefault((device.name, pin), (need, channel.name))
+            # 兩個輸入可以讀取同一個通道；同一支腳位的不同用途，以及兩個輸出，都不可以。
+            if first is not need and (need.writes or name != channel.name):
+                where = f"「{device.name}」" if several else ""
+                text = f"和通道「{first.name}」使用裝置{where}的同一支腳位「{pin}」"
+                issues.append(Issue(text, "改用不同的通道", need))
+                break
         if not need.writes:
             continue
         if choice.limit is None:

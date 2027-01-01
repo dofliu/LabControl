@@ -128,7 +128,7 @@
 | 硬體 I/O | [數位輸出](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
 | 硬體 I/O | [PWM 輸出](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
 | 硬體 I/O | [伺服輸出](blocks/hardware.md) | 完成 | `test_hardware.py`、`test_firmware.py` | 尚未實機驗證 | R3-6 |
-| 硬體 I/O | [計數輸入](blocks/hardware.md) | 完成 | `test_counter.py` | 尚未實機驗證；控制板的韌體還沒有計數通道（M7-6b） | M7-6a |
+| 硬體 I/O | [計數輸入](blocks/hardware.md) | 完成 | `test_counter.py`、`test_firmware.py` | 尚未實機驗證；Uno 只在 simavr 中執行過，ESP32 的硬體計數只編譯過 | M7-6a、M7-6b |
 
 ## 子系統
 

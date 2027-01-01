@@ -164,7 +164,7 @@ class ChannelDialog(QDialog):
                 self.unit.setText(spec.unit)
         self.pin = QLineEdit(self._pin)
         self.pin.setAccessibleName("腳位")
-        self.pin.setPlaceholderText("可以留白；多個通道使用同一支腳位時填相同的名稱")
+        self.pin.setPlaceholderText("可以留白；多個通道使用同一支腳位時填相同的名稱，兩支以加號分開")
         self.form = SettingForm(
             self._driver.channel_settings or (), {} if channel is None else channel.settings
         )
