@@ -1,0 +1,110 @@
+{
+  "format": "labcontrol-model",
+  "format_version": 4,
+  "app_version": "0.5.0",
+  "simulation": {
+    "solver": "rk4",
+    "step": "1",
+    "stop_time": "1200",
+    "rtol": 1e-06,
+    "atol": 1e-09
+  },
+  "last_id": 7,
+  "blocks": [
+    {
+      "id": "b1",
+      "type": "labcontrol.nonlinear.hysteresis",
+      "type_version": 1,
+      "name": "溫控開關",
+      "position": [0, 0],
+      "params": {
+        "high_output": {"value": 0, "unit": "1"},
+        "low_output": {"value": 1, "unit": "1"},
+        "lower": {"value": 59.5, "unit": "degC"},
+        "upper": {"value": 60.5, "unit": "degC"}
+      }
+    },
+    {
+      "id": "b2",
+      "type": "labcontrol.thermal.heater",
+      "type_version": 1,
+      "name": "加熱器",
+      "position": [180, 0],
+      "params": {
+        "rated_power": {"value": 25, "unit": "W"},
+        "rated_voltage": {"value": 12, "unit": "V"}
+      }
+    },
+    {
+      "id": "b3",
+      "type": "labcontrol.thermal.capacity",
+      "type_version": 1,
+      "name": "鋁塊",
+      "position": [360, 0],
+      "params": {
+        "initial_temperature": {"value": 25, "unit": "degC"},
+        "mass": {"value": 202.5, "unit": "g"},
+        "sizing": "mass",
+        "specific_heat": {"value": 896, "unit": "J/(kg*K)"}
+      }
+    },
+    {
+      "id": "b4",
+      "type": "labcontrol.sources.constant",
+      "type_version": 1,
+      "name": "室溫",
+      "position": [180, 220],
+      "params": {
+        "value": {"value": 25, "unit": "degC"}
+      }
+    },
+    {
+      "id": "b5",
+      "type": "labcontrol.thermal.convection",
+      "type_version": 1,
+      "name": "散熱",
+      "position": [360, 220],
+      "params": {
+        "area": {"value": 145, "unit": "cm^2"},
+        "coefficient": {"value": 10, "unit": "W/(m^2*K)"}
+      }
+    },
+    {
+      "id": "b6",
+      "type": "labcontrol.sensors.characteristics",
+      "type_version": 1,
+      "name": "溫度感測器",
+      "position": [540, 0],
+      "params": {
+        "bias": {"value": 0, "unit": "delta_degC"},
+        "delay": {"value": 10, "unit": "s"},
+        "origin": {"value": 0, "unit": "degC"},
+        "period": {"value": 1, "unit": "s"},
+        "resolution": {"value": 0.0625, "unit": "delta_degC"}
+      }
+    },
+    {
+      "id": "b7",
+      "type": "labcontrol.output.scope",
+      "type_version": 1,
+      "name": "示波器",
+      "position": [720, 0],
+      "params": {
+        "inputs": 4
+      }
+    }
+  ],
+  "connections": [
+    {"from": ["b6", "y"], "to": ["b1", "u"]},
+    {"from": ["b1", "y"], "to": ["b2", "drive"]},
+    {"from": ["b2", "q"], "to": ["b3", "q1"]},
+    {"from": ["b5", "q"], "to": ["b3", "q2"]},
+    {"from": ["b3", "t"], "to": ["b5", "a"]},
+    {"from": ["b4", "y"], "to": ["b5", "b"]},
+    {"from": ["b3", "t"], "to": ["b6", "u"]},
+    {"from": ["b3", "t"], "to": ["b7", "u1"]},
+    {"from": ["b6", "y"], "to": ["b7", "u2"]},
+    {"from": ["b2", "q"], "to": ["b7", "u3"]},
+    {"from": ["b2", "i"], "to": ["b7", "u4"]}
+  ]
+}

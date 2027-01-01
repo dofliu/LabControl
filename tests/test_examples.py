@@ -39,6 +39,7 @@ NAMES = {
     "two_tank_level",
     "inverted_pendulum",
     "geared_motor",
+    "temperature_control",
 }
 
 
@@ -98,6 +99,7 @@ UNITS = {
     "rlc_circuit": "V V A",
     "sg90_position": "rad",
     "sg90_steps": "rad",
+    "temperature_control": "K K W A",
     "two_tank_level": "m m m",
 }
 
@@ -618,3 +620,107 @@ def test_geared_motor_agrees_with_the_rest_of_the_datasheet():
     assert np.all(found["馬達：角速度"] == 0)
     assert found["馬達：電流"][-1] == pytest.approx(5.5, rel=0.002)
     assert found["馬達：電流"][-1] * GEARED["constant"] == pytest.approx(0.129, rel=0.005)
+
+
+# --- 加熱塊的遲滯溫度控制 ---
+
+# 來源見 examples/README.md；溫度以 °C 計算。
+HEATED = {
+    "watts": 25.0,
+    "mass": 2700 * 0.1 * 0.05 * 0.015,
+    "specific_heat": 896.0,
+    "coefficient": 10.0,
+    "area": 2 * (0.1 * 0.05 + 0.1 * 0.015 + 0.05 * 0.015),
+    "room": 25.0,
+    "lower": 59.5,
+    "upper": 60.5,
+    "delay": 10,
+    "bias": 0.0,
+    "step": 0.0625,
+}
+
+
+def heated_block(seconds=1200, **changes):
+    """每秒取樣一次：兩次取樣之間的熱流固定，溫度是指數函數；傳回溫度、讀值與開關。"""
+    p = HEATED | changes
+    loss = p["coefficient"] * p["area"]
+    decay = math.exp(-loss / (p["mass"] * p["specific_heat"]))
+    actual, reading, heating = [p["room"]], [], []
+    on = True
+    for k in range(seconds + 1):
+        seen = actual[max(k - p["delay"], 0)] + p["bias"]
+        reading.append(math.floor(seen / p["step"] + 0.5) * p["step"])
+        on = reading[-1] <= p["lower"] or (on and reading[-1] < p["upper"])
+        heating.append(on)
+        final = p["room"] + p["watts"] * on / loss
+        actual.append(final + (actual[-1] - final) * decay)
+    return np.array(actual[:-1]), np.array(reading), np.array(heating)
+
+
+@pytest.mark.parametrize("settings", SOLVERS + [{"solver": "radau", "rtol": 1e-9, "atol": 1e-9}])
+def test_temperature_control_matches_the_exact_solution(settings):
+    t, found = simulate("temperature_control", **settings)
+    whole = np.isin(t, np.arange(1201))
+    assert np.count_nonzero(whole) == 1201
+    actual, reading, heating = heated_block()
+    assert np.count_nonzero(np.diff(heating)) >= 8  # 確實來回切換
+    np.testing.assert_allclose(found["鋁塊"][whole] - 273.15, actual, rtol=0, atol=1e-5)
+    np.testing.assert_allclose(found["溫度感測器"][whole] - 273.15, reading, rtol=0, atol=1e-9)
+    np.testing.assert_array_equal(found["加熱器：熱流"][whole], 25.0 * heating)
+    np.testing.assert_allclose(found["加熱器：電流"][whole], 25 / 12 * heating, rtol=1e-12)
+
+
+def test_temperature_control_matches_scipy():
+    """由 SciPy 積分熱平衡式，不使用指數解。"""
+    _, found = simulate("temperature_control")
+    p, heating = HEATED, heated_block()[2]
+    capacity, now = p["mass"] * p["specific_heat"], p["room"]
+    edges = [0, *(np.flatnonzero(np.diff(heating)) + 1), 1200]
+    for start, stop in zip(edges, edges[1:], strict=False):
+        solution = solve_ivp(
+            lambda _, x, heat: (heat - p["coefficient"] * p["area"] * (x - p["room"])) / capacity,
+            (start, stop),
+            [now],
+            t_eval=np.arange(start, stop + 1),
+            args=(p["watts"] * heating[start],),
+            rtol=1e-11,
+            atol=1e-11,
+        )
+        np.testing.assert_allclose(
+            found["鋁塊"][start : stop + 1] - 273.15, solution.y[0], rtol=0, atol=1e-7
+        )
+        now = solution.y[0, -1]
+
+
+def test_heated_block_is_first_order_plus_delay():
+    """門檻高到不會關閉時，讀值是一階加延遲的步階響應。"""
+    changes = {"溫控開關": {"upper": 1000.0}, "溫度感測器": {"resolution": 0.0}}
+    t, found = simulate("temperature_control", changes, stop_time="6000")
+    p = HEATED
+    loss = p["coefficient"] * p["area"]
+    tau = p["mass"] * p["specific_heat"] / loss
+    exact = p["room"] + p["watts"] / loss * -np.expm1(-np.maximum(t - p["delay"], 0) / tau)
+    np.testing.assert_allclose(found["溫度感測器"] - 273.15, exact, rtol=0, atol=1e-7)
+    assert exact[-1] > 190  # 已經接近穩態的 197.4 °C
+
+
+def relay_range(**changes):
+    """連續量測時，一階加延遲的遲滯控制的最高與最低溫度：越過門檻後，原本的動作再持續一段延遲。"""
+    p = HEATED | changes
+    loss = p["coefficient"] * p["area"]
+    late = -math.expm1(-p["delay"] * loss / (p["mass"] * p["specific_heat"]))
+    hottest = p["room"] + p["watts"] / loss
+    return (
+        p["upper"] + (hottest - p["upper"]) * late,
+        p["lower"] - (p["lower"] - p["room"]) * late,
+    )
+
+
+def test_fast_sampling_approaches_the_relay_formula():
+    fine = {"溫度感測器": {"resolution": 0.0, "period": 0.01}}
+    t, found = simulate("temperature_control", fine, step="0.01")
+    actual = found["鋁塊"] - 273.15
+    high, low = relay_range()
+    # 最多晚一個取樣週期才切換，因此只會多出這段時間的升溫或降溫
+    assert high <= actual.max() <= high + 0.14 * 0.01
+    assert low - 0.03 * 0.01 <= actual[t > 400].min() <= low
