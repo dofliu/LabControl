@@ -292,6 +292,58 @@ CASES = [
             "gravity": 9.79,
         },
     ),
+    *(
+        (
+            f"sensors.{name}",
+            {
+                "low": Quantity(-30, "mbar"),
+                "high": Quantity(50, "mbar"),
+                "signal": signal,
+                "voltage_low": Quantity(-900, "mV"),
+                "voltage_high": 1.1,
+                "current_low": -0.7,
+                "current_high": Quantity(900, "mA"),
+                "under": Quantity(1.25, "%"),
+                "over": 0.03125,
+            },
+        )
+        for name in ("transmitter", "analog_scaling")
+        for signal in ("voltage", "current")
+    ),
+    (
+        "sensors.load_cell",
+        {
+            "capacity": Quantity(0.2, "kgf"),
+            "sensitivity": Quantity(-1.7, "mV/V"),
+            "zero": Quantity(0.03, "mV/V"),
+            "excitation": 3.3,
+            "gain": 128,
+            "reference": Quantity(150, "mV"),
+            "lower": 0.05,
+            "upper": 0.4,
+        },
+    ),
+    *(
+        (
+            f"sensors.{name}",
+            {
+                "element": element,
+                "resistance": Quantity(4.7, "kohm"),
+                "reference_temperature": Quantity(20, "degC"),
+                "beta": 3435,
+                "a": 1.2e-3,
+                "b": 2.2e-4,
+                "c": 1e-7,
+                "series": Quantity(3.3, "kohm"),
+                "supply": 3.3,
+                "position": "supply",
+                "lower": Quantity(-10, "degC"),
+                "upper": Quantity(90, "degC"),
+            },
+        )
+        for name in ("resistance_thermometer", "thermometer_reading")
+        for element in ("beta", "steinhart", "platinum")
+    ),
     (
         "mechanical.mass",
         {

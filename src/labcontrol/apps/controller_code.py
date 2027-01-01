@@ -19,6 +19,7 @@ import numpy as np
 
 from labcontrol.blocks.control import StateEstimator, StateFeedback
 from labcontrol.blocks.discrete import DiscreteStateSpace
+from labcontrol.blocks.transducers import SPAN_TOLERANCE
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.files import replace_file
@@ -926,6 +927,20 @@ def _dead_zone(e: _Emitter) -> None:
     e.set(lambda i: f"{e.u[0](i)} - {smaller}({larger}({e.u[0](i)}, {lower}), {upper})")
 
 
+def _analog_scaling(e: _Emitter) -> None:
+    p, kind = e.params, e.params["signal"]
+    start, end = p[f"{kind}_low"], p[f"{kind}_high"]
+    below, above = -p["under"], 1.0 + p["over"]
+    place = e.local("p")
+    e.compute(f"const Real {place} = ({e.u[0]('0')} - {_real(start)}) / {_real(end - start)};")
+    clipped = (
+        f"{e.helper('smaller')}({e.helper('larger')}({place}, {_real(below)}), {_real(above)})"
+    )
+    e.set(lambda i: f"{_real(p['low'])} + {clipped} * {_real(p['high'] - p['low'])}")
+    low, high = _real(below - SPAN_TOLERANCE), _real(above + SPAN_TOLERANCE)
+    e.set(lambda i: f"{place} < {low} || {place} > {high}", 1)
+
+
 def _hysteresis(e: _Emitter) -> None:
     p = e.params
     size = e.size()
@@ -1236,6 +1251,7 @@ _EMITTERS: Mapping[str, Callable[[_Emitter], None]] = {
     "labcontrol.nonlinear.saturation": _saturation,
     "labcontrol.nonlinear.dead_zone": _dead_zone,
     "labcontrol.nonlinear.hysteresis": _hysteresis,
+    "labcontrol.sensors.analog_scaling": _analog_scaling,
     "labcontrol.control.pid": _pid,
     "labcontrol.control.state_feedback": _state_feedback,
     "labcontrol.control.state_estimator": _state_estimator,

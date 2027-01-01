@@ -31,6 +31,7 @@ from labcontrol.blocks import (
     signal_processing,
     sources,
     thermal,
+    transducers,
     transforms,
     transmission,
 )
@@ -53,6 +54,7 @@ DOCS = {
     "sensors.md": sensors.BLOCKS,
     "encoder.md": encoder.BLOCKS,
     "imu.md": imu.BLOCKS,
+    "transducers.md": transducers.BLOCKS,
     "mechanical.md": mechanical.BLOCKS,
     "transmission.md": transmission.BLOCKS,
     "linkage.md": linkage.BLOCKS,

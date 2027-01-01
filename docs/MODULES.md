@@ -5,7 +5,7 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個、3 個座標轉換、6 個訊號處理、3 個控制設計、雜訊、5 個感測與致動、15 個機械、6 個電路、5 個馬達與驅動器、4 個流體、3 個氣壓、4 個熱元件，以及 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、3 個座標轉換、6 個訊號處理、3 個控制設計、雜訊、10 個感測與致動、15 個機械、6 個電路、5 個馬達與驅動器、4 個流體、3 個氣壓、4 個熱元件，以及 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 檢查模型時由參數推導訊號的單位，用於檢查，也顯示在波形圖、CSV、工作區與面板（M6-2a、M6-2b）；規則寫在各模組的說明，測試在 `test_signalunits.py` 與 `test_derived_units.py`。訊號源、初始值與上下限可以用 °C 輸入。轉移函數、狀態空間、狀態估計、二階區段濾波器與自訂 Python 函數不推導輸出。
 
@@ -64,6 +64,11 @@
 | 感測與致動 | [編碼器](blocks/encoder.md) | 完成 | `test_encoder.py` | 尚未和實體比對 | M6-9b |
 | 感測與致動 | [編碼器換算](blocks/encoder.md) | 完成 | `test_encoder.py` | 尚未和實體比對 | M6-9b |
 | 感測與致動 | [平面 IMU](blocks/imu.md) | 完成 | `test_imu.py` | 尚未和實體比對 | M6-9b-2 |
+| 感測與致動 | [線性傳送器](blocks/transducers.md) | 完成 | `test_transducers.py` | 尚未和實體比對 | M6-9c |
+| 感測與致動 | [類比換算](blocks/transducers.md) | 完成 | `test_transducers.py`、`test_controller_code.py` | 尚未和實體比對 | M6-9c |
+| 感測與致動 | [荷重元](blocks/transducers.md) | 完成 | `test_transducers.py` | 尚未和實體比對 | M6-9c |
+| 感測與致動 | [電阻溫度計](blocks/transducers.md) | 完成 | `test_transducers.py` | 尚未和實體比對 | M6-9c |
+| 感測與致動 | [測溫換算](blocks/transducers.md) | 完成 | `test_transducers.py` | 尚未和實體比對 | M6-9c |
 | 機械 | [質量](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3a、M6-3c |
 | 機械 | [慣量](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3a、M6-3c |
 | 機械 | [彈簧](blocks/mechanical.md) | 完成 | `test_mechanical.py` | 尚未和實體比對 | M6-3b |
@@ -178,11 +183,7 @@
 
 ## 後續模組
 
-清單見藍圖第 4 節，進入對應里程碑時再逐項登錄。下列是 M6 的元件，都**未開始**，還不能使用；介面的規格見 [ARCHITECTURE](ARCHITECTURE.md#物理元件的介面規格m6-實作)。
-
-| 類別 | 名稱 | 工作項目 |
-|---|---|---|
-| 感測與致動 | 溫度、壓力、流量、荷重 | M6-9c |
+清單見藍圖第 4 節，進入對應里程碑時再逐項登錄。M6 的元件都已完成；介面的規格見 [ARCHITECTURE](ARCHITECTURE.md#物理元件的介面規格m6-實作)。
 
 ## 硬體驅動
 

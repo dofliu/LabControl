@@ -62,6 +62,7 @@ FILTER, SECTIONS, FIR, AVERAGE = (
     f"labcontrol.signal.{name}" for name in ("filter", "sections", "fir", "moving_average")
 )
 SPACE = "labcontrol.discrete.state_space"
+SCALING = "labcontrol.sensors.analog_scaling"
 FEEDBACK, ESTIMATOR = (f"labcontrol.control.state_{name}" for name in ("feedback", "estimator"))
 PERIOD = 0.1
 
@@ -297,6 +298,14 @@ CASES = {
     "飽和下限": one(SATURATION, {"limit": "lower"}),
     "死區": one(DEAD_ZONE, {"lower": -1, "upper": 2}, (V,)),
     "遲滯": one(HYSTERESIS, {"lower": -2, "upper": 2, "low_output": -5}, (V,)),
+    "類比換算": one(
+        SCALING, {"low": -20, "high": 60, "voltage_low": -2, "voltage_high": 3, "over": 0.2}
+    ),
+    "類比換算反向電流": one(
+        SCALING,
+        {"low": 5, "high": -1, "signal": "current", "current_low": -1, "current_high": 2}
+        | {"under": 0.3},
+    ),
     "遲滯高位": one(HYSTERESIS, {"lower": -4, "upper": 4, "initial": "high"}),
     **{
         f"PID {name}": one(PID, {**PID_BASE, **params}, ((), (), (), ()), kinds)
@@ -420,7 +429,7 @@ def test_nan_follows_the_engine(tmp_path):
         for function in ("max", "min"):
             harness.output(harness.add(MINMAX, {"function": function}, *other))
         harness.output(harness.add(COMPARE, {"operator": "!="}, *other), "boolean")
-    for type_id in (SATURATION, DEAD_ZONE, HYSTERESIS):
+    for type_id in (SATURATION, DEAD_ZONE, HYSTERESIS, SCALING):
         harness.output(harness.add(type_id, None, bad))
     harness.output(harness.add(FUNCTION, {"function": "sign"}, bad))
     model, path = harness.build()
@@ -437,6 +446,9 @@ def test_values_on_the_limits_match_the_engine(tmp_path):
     a = harness.input()
     for type_id in (SATURATION, DEAD_ZONE, HYSTERESIS):
         harness.output(harness.add(type_id, None, a))
+    scaling = harness.add(SCALING, {"voltage_low": -1, "voltage_high": 0.5}, a)
+    harness.output(scaling)
+    harness.output((scaling[0], "outside"), "boolean")
     zero = harness.add(CONSTANT, {"value": 0})
     harness.output(harness.add(PID, {**PID_BASE, "kp": 1, "limit": "both"}, a, zero))
     for operator in (">", ">=", "<", "<=", "==", "!="):
