@@ -724,6 +724,87 @@ print([part.name for part in parts.search("電阻")])
 
 `labcontrol parts` 省略 `--folder` 時，使用環境變數 `LABCONTROL_PARTS` 指定的資料夾，沒有設定時是使用者資料夾下的 `LabControl/parts`。
 
+## 參數掃描
+
+以不同的參數重複模擬同一個模型，並由每一次的紀錄取得指標，例如選擇電阻、減速比或控制器的增益。目前以 Python 使用，圖形介面還沒有完成。
+
+下面的直流馬達接 12 V，掃描電樞電阻與負載力矩的全部組合，並檢查啟動電流是否超過 5 A：
+
+```python
+from labcontrol.apps.sweep import Measure, Metric, Trace, grid, run_sweep
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.core.modelfile import SimulationSettings
+from labcontrol.core.units import Quantity
+
+model = Model(load_library())
+supply = model.add("labcontrol.sources.constant", "電源", {"value": Quantity(12, "V")})
+load = model.add("labcontrol.sources.constant", "負載", {"value": Quantity(0.02, "N*m")})
+motor = model.add("labcontrol.motors.dc_motor", "馬達")
+scope = model.add("labcontrol.output.scope", "示波器", {"inputs": 2})
+model.connect((supply, "y"), (motor, "v"))
+model.connect((load, "y"), (motor, "t1"))
+model.connect((motor, "w"), (scope, "u1"))
+model.connect((motor, "i"), (scope, "u2"))
+
+result = run_sweep(
+    model,
+    SimulationSettings(solver="rk4", step="0.0001", stop_time="1"),
+    [(motor, "resistance"), (load, "value")],
+    grid(
+        [Quantity(r, "ohm") for r in (0, 2, 4)],
+        [Quantity(t, "N*m") for t in (0.02, 0.05)],
+    ),
+    [
+        Metric(Measure.FINAL, Trace(scope, "馬達：角速度"), "rpm"),
+        Metric(Measure.MAXIMUM, Trace(scope, "馬達：電流"), "A", maximum=5),
+    ],
+)
+for case in result.cases:
+    if case.error is not None:
+        print(f"{case.text}：{case.error.reason}")
+        continue
+    speed, current = case.readings
+    verdict = "符合" if current.passed else "不符合"
+    print(f"{case.text}：{speed.value:.0f} rpm，{current.value:.2f} A，{verdict}")
+```
+
+輸出：
+
+```text
+「馬達」的電樞電阻 = 0 ohm、「負載」的數值 = 0.02 N*m：參數「電樞電阻」的值「0 ohm」超出範圍
+「馬達」的電樞電阻 = 0 ohm、「負載」的數值 = 0.05 N*m：參數「電樞電阻」的值「0 ohm」超出範圍
+「馬達」的電樞電阻 = 2 ohm、「負載」的數值 = 0.02 N*m：2139 rpm，5.76 A，不符合
+「馬達」的電樞電阻 = 2 ohm、「負載」的數值 = 0.05 N*m：1910 rpm，5.79 A，不符合
+「馬達」的電樞電阻 = 4 ohm、「負載」的數值 = 0.02 N*m：1986 rpm，2.96 A，符合
+「馬達」的電樞電阻 = 4 ohm、「負載」的數值 = 0.05 N*m：1528 rpm，2.97 A，符合
+```
+
+最後的轉速和手算的 `(V − R T / K) / K` 相同：2 Ω、0.02 N·m 時是 `(12 − 2 × 0.4) / 0.05` = 224 rad/s，也就是 2139 rpm。
+
+- **參數**寫成（模組的識別碼，參數的代號），子系統內的模組使用路徑，例如 `b3/b2`。數值的寫法和修改參數時相同；選項與整數也可以掃描，文字與程式碼不行。
+- **組合**：`grid` 列出全部的組合，最後一個參數變化最快。要成對改變時直接列出每一次的數值，例如 `[(r1, c1), (r2, c2)]`。一次最多 10000 個。
+- **原本的模型不變**，每一次都由複本重新模擬，結果和手動修改參數後再模擬相同。使用方塊圖中的參數，不包含操作面板的調整。
+- **某一次失敗**時（例如數值超出範圍、發散）原因在 `case.error`，其餘的照常進行。設定有誤，或模型原本就不能模擬時，立即丟出錯誤，不開始模擬。
+- **中斷**：`cancelled` 填入一個函數，回傳 True 時停止，已經完成的保留，`result.interrupted` 是 True。`on_case` 在每一次結束後呼叫，可以顯示進度或取得完整的紀錄；結果本身只保留指標。
+- `result.column(0)` 是第一個指標在各次模擬的數值，可以直接畫圖。
+
+| `Measure` | 指標 |
+|---|---|
+| `FINAL` | 最後一筆 |
+| `MAXIMUM`、`MINIMUM`、`RANGE` | 最大值、最小值、兩者的差 |
+| `MAGNITUDE` | 絕對值的最大值 |
+| `MEAN`、`RMS` | 對時間的平均值與均方根值，例如發熱與平均功率；兩筆之間以直線連接 |
+| `RISE_TIME`、`SETTLING_TIME` | 步階響應的上升時間與安定時間（秒） |
+| `OVERSHOOT` | 步階響應的超越量，0.1 是 10%；單位填 `%` 時以百分比表示 |
+| `STEADY_ERROR` | 命令減去最終值，須以 `command` 指定命令的訊號 |
+
+- `unit` 是結果與上下限的單位，省略時是 SI。掃描的數值也要寫明單位，否則推導不出訊號的單位，不能換算。
+- `minimum` 與 `maximum` 是限制條件，包含剛好相等。不能求得指標時視為不符合，原因在 `reading.error`。
+- `start` 與 `stop` 限制使用的時間（秒），例如略過啟動的過程。步階響應的指標以 `start` 為步階的時刻，或以 `command` 由命令找出；計算方法與限制和[時域分析](#時域分析)相同。
+- 指標只使用示波器記錄的各筆資料。步長或抽樣間隔太大時，會漏掉兩筆之間的最大值。
+- 示波器達到筆數上限而缺少需要的資料時，不計算指標並說明原因，不會給出錯誤的最大值。
+
 ## 執行中暫停、單步與調整倍速
 
 `Execution` 在背景執行模擬，不必等到結束才能操作。以下接續[下一節](#存檔與載入)建立的 `simulation`；一個模擬同時只能由一個 `Execution` 執行：
