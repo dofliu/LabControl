@@ -2,13 +2,14 @@
 
 import json
 import math
+import re
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from labcontrol import cli
+from labcontrol import __version__, cli
 from labcontrol.apps.diagram import place_missing
 from labcontrol.apps.levels import group
 from labcontrol.apps.partlibrary import (
@@ -78,7 +79,10 @@ def test_builtin_parts_all_load_and_fit_their_block(parts):
         model = Model(LIBRARY)
         block = model.add(part.type_id, "元件")
         apply(model, block, part)  # 參數之間的限制也須符合
-        assert dump_part(part) == part.path.read_text(encoding="utf-8")
+        # app_version 是寫出檔案的版本，程式升級後不同；其餘須逐字相同。
+        written, stored = dump_part(part), part.path.read_text(encoding="utf-8")
+        version = re.search(r'"app_version": "[^"]+"', stored)[0]
+        assert written.replace(f'"app_version": "{__version__}"', version) == stored
 
 
 def test_sg90_values_match_the_datasheets_by_hand(parts):
