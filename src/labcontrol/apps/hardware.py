@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from labcontrol.core.errors import LabControlError
 from labcontrol.engine.compiler import Plan
@@ -16,6 +16,7 @@ from labcontrol.engine.realtime import Point, RealTime, mismatch, points_of
 from labcontrol.engine.simulation import SimulationError
 from labcontrol.io.device import ChannelKind, ChannelSpec, Device, DeviceState, WatchdogError
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs
+from labcontrol.io.simulated import GENERIC_CHANNELS
 
 DEFAULT_TIMEOUT = 0.5
 """命令時限的預設值（秒）；取樣週期較長時由 ``suggested_timeout`` 加長。"""
@@ -79,6 +80,25 @@ class Choice:
 
     channel: str
     limit: OutputLimit | None = None
+
+
+def simulated_channels(found: Iterable[Need]) -> tuple[ChannelSpec, ...]:
+    """模擬裝置的通道：通用的通道，加上模型以 V 以外的單位使用的通道。
+
+    這些通道的單位由使用者決定，無法事先列出，因此依模型的名稱、單位與範圍產生。名稱和通用的
+    通道相同時加上底線。
+    """
+    channels = {channel.name: channel for channel in GENERIC_CHANNELS}
+    for need in found:
+        wanted = [p.wanted for p in need.points if p.wanted.kind is ChannelKind.ANALOG]
+        if not wanted or wanted[0].unit == "V":
+            continue
+        name = need.name
+        while name in channels:
+            name += "_"
+        low, high = min(w.minimum for w in wanted), max(w.maximum for w in wanted)
+        channels[name] = replace(wanted[0], name=name, pin=name, minimum=low, maximum=high)
+    return tuple(channels.values())
 
 
 def propose(found: Iterable[Need], channels: Iterable[ChannelSpec]) -> dict[str, Choice]:

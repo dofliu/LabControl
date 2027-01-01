@@ -31,6 +31,7 @@ from labcontrol.apps.hardware import (
     Need,
     check,
     propose,
+    simulated_channels,
     suggested_timeout,
 )
 from labcontrol.apps.paramtext import exact_number, normalized, parse_number
@@ -396,7 +397,7 @@ class DeviceDialog(QDialog):
         self.resize(860, 560)
         setup = setup or Setup()
         self._found = found
-        self._simulated = SimulatedDevice()
+        self._simulated = SimulatedDevice(channels=simulated_channels(found))
         self.sources = Sources(
             load_drivers() if drivers is None else drivers, self._simulated, setup
         )

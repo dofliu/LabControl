@@ -321,6 +321,18 @@ def is_si(unit: str) -> bool:
     return abs(si.factor - 1.0) < 1e-12 and si.offset == 0.0
 
 
+@lru_cache(maxsize=1024)
+def same_unit(a: str, b: str) -> bool:
+    """數值是否可以直接互用，例如 Ω 與 ohm；倍率不同（Pa 與 kPa）或不是同一種量時為否。"""
+    if a == b:  # 不必載入 pint
+        return True
+    try:
+        change = conversion(a, b)
+    except UnitError:
+        return False
+    return abs(change.factor - 1.0) < 1e-12 and change.offset == 0.0
+
+
 def is_temperature(unit: str) -> bool:
     """是否為單純的溫度或溫差單位；K/W 等複合單位不算。"""
     return _is_temperature(_parse(unit))

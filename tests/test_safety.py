@@ -558,8 +558,8 @@ def test_emergency_stop_before_connecting(outputs):
 class Gate(SimulatedDevice):
     """可以讓下一次讀或寫停在中途，直到放行。"""
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, **options):
+        super().__init__(**options)
         self.hold = None
         self.entered, self.release = threading.Event(), threading.Event()
         self.log = []

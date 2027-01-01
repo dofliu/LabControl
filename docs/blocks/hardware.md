@@ -41,6 +41,40 @@
 | `period` | 取樣週期 | 0.1 s | 連接裝置時，最長是命令時限的一半（預設 0.25 s） |
 | `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
 
+## 數值輸入 `value_input`
+
+讀取裝置已經換算好的數值，例如溫度、壓力、轉速，以及沒有單位的暫存器。單位可以選擇；電壓使用類比輸入也可以。
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `channel` | 通道 | `IN0` | 同類比輸入 |
+| `unit` | 單位 | `1` | 通道的 SI 單位，例如 `K`、`Pa`、`rad/s`；沒有單位時填 `1`，溫差填 `delta_degC` |
+| `minimum` | 下限 | 0 | 必須小於上限。只填數字時使用上面的單位，也可以填 `20 degC`、`2 bar` |
+| `maximum` | 上限 | 1 | 同下限 |
+| `period` | 取樣週期 | 0.1 s | 至少 1 ns |
+| `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
+
+- **單位只接受 SI**。模型中的訊號都是 SI，因此填 `degC`、`bar` 或 `rpm` 時會說明應改填的單位；上下限仍然可以用這些單位填寫。這樣上限填 10 時，不會分不出是 10 bar 或 10 Pa。
+- **`K` 是絕對溫度**，下限不可低於 0 K。上下限一個以 °C 填寫、另一個只填數字時會出現警告，因為 0 是 −273.15 °C。
+- **單位檢查**：上下限或接入的訊號不是同一種量時，檢查模型會出現警告。
+- 裝置的通道必須使用相同大小的單位，例如 Ω 與 ohm 可以，Pa 與 kPa 不可以。不會自動換算。
+- 在裝置端它屬於類比通道，因此「連接裝置」顯示為類比輸入與它的單位。**模擬裝置**會依模型加上相同名稱、單位與範圍的通道；和通用的通道同名時，名稱後面加上底線。
+
+## 數值輸出 `value_output`
+
+輸出數值，例如轉速或溫度的設定值。規則和[數值輸入](#數值輸入-value_input)相同。
+
+| 參數 | 名稱 | 預設 | 說明 |
+|---|---|---|---|
+| `channel` | 通道 | `OUT0` | 同類比輸入 |
+| `unit` | 單位 | `1` | 同數值輸入 |
+| `minimum` | 下限 | 0 | 同數值輸入 |
+| `maximum` | 上限 | 1 | 同數值輸入 |
+| `period` | 取樣週期 | 0.1 s | 同類比輸出 |
+| `offset` | 取樣偏移 | 0 s | 必須小於取樣週期 |
+
+連接裝置時填寫的安全值、上下限與變化率都使用 SI，例如溫度設定值的安全值 25 °C 要填 298.15。
+
 ## 數位輸入 `digital_input`
 
 讀取布林訊號。
@@ -173,4 +207,55 @@ print(f"結束後的輸出：{device.output('DAC'):.1f} V")
   0.4 s：讀值 1.500 V、命令 2.000 V
   0.5 s：讀值 1.500 V、命令 2.000 V
 結束後的輸出：0.0 V
+```
+
+第二個例子讀取溫度並輸出加熱功率：單位選擇 K 與 W，範圍以 °C 填寫。模擬裝置的通道由模型產生，讀值固定為 50 °C，因此功率是 `2 × (60 - 50) = 20` W。
+
+```python
+from labcontrol.apps.hardware import needs, simulated_channels
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.core.units import Quantity
+from labcontrol.engine.compiler import compile_model
+from labcontrol.engine.execution import Execution
+from labcontrol.engine.realtime import RealTime
+from labcontrol.engine.simulation import Simulation
+from labcontrol.io.safety import OutputLimit, SafeOutputs
+from labcontrol.io.simulated import SimulatedDevice
+
+model = Model(load_library())
+target = model.add("labcontrol.sources.constant", "目標", {"value": Quantity(60, "degC")})
+error = model.add("labcontrol.math.sum", "誤差", {"signs": "+-"})
+gain = model.add("labcontrol.math.gain", "比例", {"gain": Quantity(2, "W/K")})
+limits = {"minimum": Quantity(0, "degC"), "maximum": Quantity(100, "degC")}
+sensor = model.add("labcontrol.hardware.value_input", "溫度", {"unit": "K", **limits})
+heater = model.add("labcontrol.hardware.value_output", "功率", {"unit": "W", "maximum": 40})
+scope = model.add("labcontrol.output.scope", "示波器", {"inputs": 2})
+model.connect((target, "y"), (error, "u1"))
+model.connect((sensor, "y"), (error, "u2"))
+model.connect((error, "y"), (gain, "u"))
+model.connect((gain, "y"), (heater, "u"))
+model.connect((sensor, "y"), (scope, "u1"))
+model.connect((heater, "y"), (scope, "u2"))
+
+simulation = Simulation(compile_model(model), step=0.1)
+device = SimulatedDevice(channels=simulated_channels(needs(simulation.plan)))
+device.set_input("IN0", 323.15)
+with SafeOutputs(device, {"OUT0": OutputLimit(safe=0, rate=1000)}) as outputs:
+    realtime = RealTime(outputs)
+    execution = Execution(simulation, 0.2, realtime=realtime)
+    outputs.connect(*realtime.inputs(simulation.plan))
+    outputs.enable()  # 接上實機時，須由操作者確認安全後才啟用
+    with execution:
+        execution.start()
+        execution.wait()
+for series in simulation.result["示波器"].series:
+    print(f"{series.name}：{series.values[-1]:.2f} {series.unit}")
+```
+
+輸出：
+
+```text
+溫度：323.15 K
+功率：20.00 W
 ```

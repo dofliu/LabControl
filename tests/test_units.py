@@ -9,6 +9,7 @@ from labcontrol.core.units import (
     conversion,
     is_si,
     is_temperature,
+    same_unit,
 )
 
 ABSOLUTE, DIFFERENCE = Temperature.ABSOLUTE, Temperature.DIFFERENCE
@@ -163,3 +164,26 @@ def test_huge_powers_are_refused_without_computing(unit):
 )
 def test_ordinary_powers_still_work(unit, factor):
     assert conversion(unit).factor == pytest.approx(factor, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [
+        ("K", "K", True),
+        ("ohm", "Ω", True),
+        ("N*m", "N·m", True),
+        ("Pa", "N/m**2", True),
+        ("1", "dimensionless", True),
+        ("Hz", "1/s", True),
+        ("Pa", "kPa", False),
+        ("rad/s", "rpm", False),
+        ("rad/s", "Hz", False),
+        ("K", "degC", False),
+        ("K", "1", False),
+        ("V", "A", False),
+        ("V", "亂碼", False),
+        ("V", "", False),
+    ],
+)
+def test_same_unit_needs_the_same_size(a, b, same):
+    assert same_unit(a, b) is same_unit(b, a) is same

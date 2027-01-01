@@ -783,6 +783,24 @@ CASES = [
         for kind in ("input", "output")
     ),
     *(
+        (
+            f"hardware.value_{kind}",
+            {
+                "channel": "B5",
+                "unit": unit,
+                "minimum": low,
+                "maximum": high,
+                "period": 0.05,
+                "offset": 0.02,
+            },
+        )
+        for kind in ("input", "output")
+        for unit, low, high in (
+            ("rad/s", Quantity(-3, "rpm"), 1.1),
+            ("K", Quantity(-272.9, "degC"), Quantity(1.1, "K")),
+        )
+    ),
+    *(
         (f"hardware.{kind}", {"channel": channel, "period": 0.05, "offset": 0.02})
         for kind, channel in (
             ("digital_input", "B2"),

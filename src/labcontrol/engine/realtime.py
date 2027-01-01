@@ -10,6 +10,7 @@ from typing import Any
 
 from labcontrol.blocks.hardware import HardwareBlock
 from labcontrol.core.spec import SampleTime
+from labcontrol.core.units import same_unit
 from labcontrol.engine.compiler import Plan, common_divisor
 from labcontrol.engine.simulation import Simulation, SimulationError
 from labcontrol.io.device import ChannelSpec, Direction
@@ -47,7 +48,7 @@ def mismatch(wanted: ChannelSpec, name: str, found: ChannelSpec | None) -> tuple
         return f"裝置沒有通道「{name}」", fix
     if (found.kind, found.direction) != (wanted.kind, wanted.direction):
         return f"需要{wanted.label}，但裝置的通道「{name}」是{found.label}", fix
-    if found.unit != wanted.unit:
+    if wanted.unit is not None and not same_unit(found.unit, wanted.unit):
         return (
             f"單位是 {wanted.unit}，但裝置的通道「{name}」是 {found.unit}",
             "改用單位相同的通道",
@@ -55,11 +56,11 @@ def mismatch(wanted: ChannelSpec, name: str, found: ChannelSpec | None) -> tuple
     if wanted.minimum is not None and not (
         found.minimum <= wanted.minimum and wanted.maximum <= found.maximum
     ):
-        unit = wanted.unit
+        unit = "" if wanted.unit == "1" else f" {wanted.unit}"
         return (
             (
-                f"範圍 {wanted.minimum:g} 到 {wanted.maximum:g} {unit} 超出裝置通道「{name}」"
-                f"的 {found.minimum:g} 到 {found.maximum:g} {unit}，結果會和模擬不同"
+                f"範圍 {wanted.minimum:g} 到 {wanted.maximum:g}{unit} 超出裝置通道「{name}」"
+                f"的 {found.minimum:g} 到 {found.maximum:g}{unit}，結果會和模擬不同"
             ),
             "把模組的上下限改成裝置的範圍以內",
         )

@@ -16,6 +16,7 @@ from test_safety import Gate
 from labcontrol.apps.hardware import needs
 from labcontrol.blocks.library import load_library
 from labcontrol.core.model import Model
+from labcontrol.core.units import Quantity
 from labcontrol.engine.compiler import compile_model
 from labcontrol.engine.execution import RunState
 from labcontrol.gui import device_dialog
@@ -384,8 +385,8 @@ def test_lost_connection(opened, qtbot):
 
 def test_failed_connection_is_explained(opened, qtbot, monkeypatch):
     class Broken(SimulatedDevice):
-        def __init__(self):
-            super().__init__(timeout=0.05)
+        def __init__(self, **options):
+            super().__init__(timeout=0.05, **options)
             self.inject(FaultKind.TIMEOUT, Operation.WRITE)
 
     monkeypatch.setattr(device_dialog, "SimulatedDevice", Broken)
@@ -651,3 +652,57 @@ def test_unfinished_reset_keeps_the_emergency_stop(opened, qtbot, monkeypatch):
     assert bar.stopped
     connect(qtbot, opened)
     assert bar.output.text() == "緊急停止"
+
+
+def warm(model):
+    """以溫度控制加熱功率：命令 = 2 ×（333.15 − 讀值）。"""
+    target = model.add("labcontrol.sources.constant", "目標", {"value": Quantity(60, "degC")})
+    error = model.add("labcontrol.math.sum", "誤差", {"signs": "+-"})
+    gain = model.add("labcontrol.math.gain", "比例", {"gain": Quantity(2, "W/K")})
+    limits = {"minimum": Quantity(0, "degC"), "maximum": Quantity(100, "degC")}
+    read = model.add(
+        "labcontrol.hardware.value_input", "溫度", {"unit": "K", "period": 0.02, **limits}
+    )
+    write = model.add(
+        "labcontrol.hardware.value_output", "功率", {"unit": "W", "maximum": 40, "period": 0.02}
+    )
+    scope = model.add("labcontrol.output.scope", "示波器", {"inputs": 2})
+    for source, port in [
+        (target, (error, "u1")),
+        (read, (error, "u2")),
+        (error, (gain, "u")),
+        (gain, (write, "u")),
+        (read, (scope, "u1")),
+        (write, (scope, "u2")),
+    ]:
+        model.connect((source, "y"), port)
+
+
+def test_values_with_other_units_run_on_the_simulated_device(window, qtbot, tmp_path):
+    """溫度與功率的通道由模型產生，名稱相同時已經選好；數值和手算相同。"""
+    assert window.open_file(save(tmp_path / "a.lcmodel", warm, stop_time="1000"))
+    device = connect(
+        qtbot, window, rows={"IN0": {"reading": "323.15"}, "OUT0": {"safe": "0", "rate": "不限制"}}
+    )
+    enable(qtbot, window)
+    window.run_action.trigger()
+    qtbot.waitUntil(lambda: device.output("OUT0") == pytest.approx(20.0), timeout=WAIT)
+    assert device.channels[-2].unit == "K" and device.channels[-1].unit == "W"
+    window.stop_action.trigger()
+    qtbot.waitUntil(lambda: device.output("OUT0") == 0.0, timeout=WAIT)
+
+
+def test_dialog_shows_the_unit_of_a_value(qtbot):
+    found = found_of(
+        ("value_input", "T", {"unit": "K", "minimum": 250.0, "maximum": 400.0}),
+        ("value_output", "S", {"maximum": 9.0}),
+    )
+    dialog = DeviceDialog(found)
+    qtbot.addWidget(dialog)
+    assert "T（類比輸入，K）" in dialog.rows["T"].label.text()
+    assert "S（類比輸出）" in dialog.rows["S"].label.text()
+    assert dialog.rows["S"].fields["maximum"].placeholderText() == "9"
+    enter(dialog, T={"channel": "AI0"}, S={"safe": "0", "rate": "1"})
+    assert "單位是 K，但裝置的通道「AI0」是 V" in dialog.message.text()
+    enter(dialog, T={"channel": "T"})
+    assert dialog.connect_button.isEnabled(), dialog.message.text()

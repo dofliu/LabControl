@@ -5,7 +5,7 @@
 - **未開始**、**開發中**：還不能使用，不會出現在模組庫。
 - **完成**：符合藍圖第 6 節的全部完成定義，包含存檔再載入後模擬結果相同（`test_modelfile.py`）。
 
-首批 32 個、3 個座標轉換、6 個訊號處理、3 個控制設計、雜訊、10 個感測與致動、15 個機械、6 個電路、5 個馬達與驅動器、4 個流體、3 個氣壓、4 個熱元件，以及 6 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
+首批 32 個、3 個座標轉換、6 個訊號處理、3 個控制設計、雜訊、10 個感測與致動、15 個機械、6 個電路、5 個馬達與驅動器、4 個流體、3 個氣壓、4 個熱元件，以及 8 個硬體 I/O 模組都已完成，都列在主視窗「方塊圖」的模組面板（`test_catalog.py`、`test_palette.py`），名稱與參數都可以在方塊圖修改（`test_block_dialog.py`），完成的模型可以由介面存檔（`test_model_files.py`）。
 
 位置伺服的參數可以由[元件規格庫](USER_GUIDE.md#元件規格庫)填入 SG90 的資料手冊數值（`test_partlibrary.py`、`test_parts_gui.py`，M6-11a、M6-11b，沒有和實體比對）；選取模組後按 Ctrl+K 開啟。其他模組還沒有內建的元件，可以加入自己的。
 
@@ -122,6 +122,8 @@
 |---|---|---|---|---|---|
 | 硬體 I/O | [類比輸入](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
 | 硬體 I/O | [類比輸出](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
+| 硬體 I/O | [數值輸入](blocks/hardware.md) | 完成 | `test_value_io.py` | 尚未實機驗證 | M7-2 |
+| 硬體 I/O | [數值輸出](blocks/hardware.md) | 完成 | `test_value_io.py` | 尚未實機驗證 | M7-2 |
 | 硬體 I/O | [數位輸入](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
 | 硬體 I/O | [數位輸出](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
 | 硬體 I/O | [PWM 輸出](blocks/hardware.md) | 完成 | `test_hardware.py` | 尚未實機驗證 | M7a-4 |
