@@ -57,6 +57,8 @@ from labcontrol.apps.panelfile import (
     save_panel,
 )
 from labcontrol.apps.paramtext import describe_param
+from labcontrol.apps.partlibrary import Part, PartLibrary, compare, new_values
+from labcontrol.apps.partlibrary import default_folder as default_parts_folder
 from labcontrol.apps.recovery import Leftover, Origin, RecoveryStore, Snapshot
 from labcontrol.apps.redesign import Target, targets, updated
 from labcontrol.apps.userlibrary import UserLibrary, default_folder, notices, uses
@@ -86,6 +88,7 @@ from labcontrol.gui.diagram_view import EXTERNAL, DiagramView
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.message_panel import MessagePanel
 from labcontrol.gui.panel_view import PanelView
+from labcontrol.gui.parts_dialog import PartsDialog, PartTarget
 from labcontrol.gui.placing_dialog import ExistingBlocks
 from labcontrol.gui.signal_table import SignalTable
 from labcontrol.gui.waveform import Waveform
@@ -123,6 +126,7 @@ class MainWindow(FilePrompts, QMainWindow):
         self.resize(1200, 760)
         self._registry = load_library()
         self._library = UserLibrary(library_folder or default_folder(), self._registry)
+        self._parts: PartLibrary | None = None  # 元件規格庫，第一次使用時才讀取
         self._library_notices: tuple[Notice, ...] = ()  # 模型和模組庫不同的地方
         self._update_notices: tuple[Notice, ...] = ()  # 更新使用者模組的影響，下次編輯後清除
         self._path: Path | None = None  # 模型存檔的位置；還沒有模型或沒有存檔時是 None
@@ -227,6 +231,8 @@ class MainWindow(FilePrompts, QMainWindow):
         self.store_action = action("存入模組庫…", None, self.diagram.canvas.request_store)
         self.store_action.setToolTip("把選取的子系統存成檔案，在其他模型重複使用")
         self.update_action = action("更新使用者模組…", None, self._update_modules)
+        self.parts_action = action("元件規格庫…", "Ctrl+K", self.diagram.canvas.request_parts)
+        self.parts_action.setToolTip("查看元件的數值與來源，並填入選取的模組（Ctrl+K）")
         self.reload_action = action("重新讀取模組庫", None, self._reload_library)
         self.diagram.canvas.diagram.selectionChanged.connect(self._show_library_actions)
         controls = [self.run_action, self.pause_action, self.step_action, self.stop_action]
@@ -257,6 +263,8 @@ class MainWindow(FilePrompts, QMainWindow):
         library.addActions([self.store_action, self.update_action])
         library.addSeparator()
         library.addAction(self.reload_action)
+        library.addSeparator()
+        library.addAction(self.parts_action)
         self.menuBar().addMenu("說明").addAction(self.about_action)
 
         bar = self.addToolBar("執行控制")
@@ -299,6 +307,7 @@ class MainWindow(FilePrompts, QMainWindow):
         self.diagram.touched.connect(self._check_modified)
         self.diagram.edit_requested.connect(self._edit_block)
         self.diagram.panel_requested.connect(self._add_to_panel)
+        self.diagram.canvas.parts_requested.connect(self._show_parts)
         self.diagram.failed.connect(self._show_error)
         self.diagram.library_changed.connect(self._compare_library)
         self.diagram.breakpoints_changed.connect(self._apply_breakpoints)
@@ -513,10 +522,13 @@ class MainWindow(FilePrompts, QMainWindow):
         for item in self.panel.adjusted:
             self._adjusted.setdefault(item.block_id, {})[item.spec.name] = item
 
+    def _adjustments(self, path: str) -> list[Adjustment]:
+        """操作面板對一個模組的調整，包含模型不能執行、還沒套用的。"""
+        items = [*self._adjusted.get(path, {}).values()]
+        return items + [item for item in self.panel.adjusted if item.block_id == path]
+
     def _edit_block(self, block_id: str) -> None:
-        # 包含模型不能執行、還沒套用的調整。
-        items = [*self._adjusted.get(block_id, {}).values()]
-        items += [item for item in self.panel.adjusted if item.block_id == block_id]
+        items = self._adjustments(block_id)
         self.diagram.edit_block(block_id, {item.spec.name: item.current for item in items})
 
     def _add_to_panel(self, block_id: str, port: str | None) -> None:
@@ -1468,18 +1480,8 @@ class MainWindow(FilePrompts, QMainWindow):
         node = self._opened.model.find(path)
         update = updated(node, design)
         (name,) = [t.name for t in targets(self._opened.model, type_id) if t.path == path]
-        items = [*self._adjusted.get(path, {}).values()]
-        items += [item for item in self.panel.adjusted if item.block_id == path]
-        replaced = {i.spec.label for i in items if i.spec.name in update.designed}
         before = {n.text for n in self._notices if n.severity is Severity.ERROR}
-        text = self._model_text()
-        self._designed = path, update.designed
-        try:
-            self.diagram.canvas.update_block(path, update.params)
-            if replaced and text == self._model_text():  # 只有操作面板的調整須放棄
-                self._model_edited()
-        finally:
-            self._designed = "", frozenset()
+        replaced = self._replace_params(path, update.params, update.designed)
         self.views.setCurrentWidget(self.diagram)
         lines = [f"已更新主視窗方塊圖中的「{visible(name)}」", *update.notes]
         if replaced:
@@ -1489,6 +1491,51 @@ class MainWindow(FilePrompts, QMainWindow):
             lines.append("更新後模型有錯誤，須在方塊圖修正：")
             lines += [n.text for n in errors]
         return "\n".join(lines)
+
+    def _replace_params(
+        self, path: str, params: Mapping[str, Any], designed: frozenset[str]
+    ) -> set[str]:
+        """換成全部的參數 ``params``，並放棄操作面板對 ``designed`` 的調整，回傳它們的名稱。"""
+        replaced = {i.spec.label for i in self._adjustments(path) if i.spec.name in designed}
+        text = self._model_text()
+        self._designed = path, designed
+        try:
+            self.diagram.canvas.update_block(path, params)
+            if replaced and text == self._model_text():  # 只有操作面板的調整須放棄
+                self._model_edited()
+        finally:
+            self._designed = "", frozenset()
+        return replaced
+
+    def _show_parts(self) -> None:
+        """查看元件規格庫，並套用到方塊圖中選取的模組。"""
+        if self._parts is None:
+            self._parts = PartLibrary(default_parts_folder(), self._registry)
+        diagram = self.diagram.canvas.diagram
+        chosen = [] if diagram.root is None else diagram.selection
+        target, reason = None, "先在方塊圖選取一個模組，才能套用。"
+        if len(chosen) == 1:
+            path = diagram.levels.full_id(chosen[0])
+            adjusted = {i.spec.name: i.current for i in self._adjustments(path)}
+            target = PartTarget(diagram.root, path, adjusted)
+            reason = "" if self.diagram.canvas.editable else "執行中不能修改模型，須先停止。"
+        elif chosen:
+            reason = "一次只能套用到一個模組，目前選取了多個。"
+
+        def apply(part: Part) -> None:
+            rows = compare(target.model, target.path, part)
+            node = target.model.find(target.path)
+            params = {**node.params, **new_values(rows)}
+            self._replace_params(target.path, params, frozenset(part.values))
+            missing = sum(row.item is None for row in rows)
+            text = f"已把「{part.name}」的 {len(rows) - missing} 個參數套用到「{node.name}」"
+            if missing:
+                text += f"；{missing} 個沒有資料，保留原本的值"
+            self.diagram.canvas.tell(visible(text))
+
+        dialog = PartsDialog(self._parts, self._registry, target, apply, reason, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _model_to_linearize(self, parent: QWidget) -> ModelSource | None:
         """目前的模型的副本；不同意執行自訂程式碼時是 None。執行中也可以使用，不影響執行。"""

@@ -31,7 +31,7 @@ from labcontrol.apps.partlibrary import (
 from labcontrol.blocks.library import load_library
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.model import Model
-from labcontrol.core.modelfile import dump_model, load_model
+from labcontrol.core.modelfile import dump_model, load_model, parse_model
 from labcontrol.core.units import Quantity
 from labcontrol.engine.compiler import compile_model
 from labcontrol.engine.simulation import Simulation
@@ -335,7 +335,8 @@ def test_apply_changes_only_the_listed_parameters(parts):
     after = dict(model.node(servo).params)
     assert {k: v for k, v in after.items() if k not in part.values} == before
     assert {k: after[k] for k in part.values} == {k: v.value for k, v in part.values.items()}
-    assert all(r.changed == (r.item is not None) for r in rows)
+    # 角度的上下限和預設值相同，不算改變，但仍寫入模型
+    assert {r.param.name for r in rows if r.changed} == set(part.values) - {"lower", "upper"}
     assert {r.param.name for r in rows if r.item is None} == {
         *("period", "offset", "initial_angle", "signs")
     }
@@ -343,6 +344,38 @@ def test_apply_changes_only_the_listed_parameters(parts):
     text = dump_model(model)
     assert not any(r.changed for r in apply(model, servo, part))
     assert dump_model(model) == text
+
+
+def test_same_value_in_another_unit_keeps_the_writing_in_the_model(parts):
+    model, servo = servo_model(period=0.02, max_speed=10.0, dead_band=Quantity(0.01, "ms"))
+    rows = {r.param.name: r for r in compare(model, servo, parts.get(SG90))}
+    assert not rows["period"].changed and rows["period"].current_text == "20 ms（0.02 s）"
+    assert not rows["dead_band"].changed  # 10 µs，換算有捨入誤差
+    assert rows["max_speed"].changed
+    assert rows["max_speed"].current_text == "572.958 deg/s（10 rad/s）"  # 10 × 180/π
+    assert rows["offset"].current_text == "0 s"
+    other, fast = servo_model(max_speed=Quantity(100, "rpm"))
+    rows = {r.param.name: r for r in compare(other, fast, parts.get(SG90))}
+    assert rows["max_speed"].current_text == "600 deg/s（100 rpm）"
+    assert not rows["max_speed"].changed
+    apply(model, servo, parts.get(SG90))
+    params = model.node(servo).params
+    assert params["period"] == 0.02 and params["dead_band"] == Quantity(0.01, "ms")
+    assert params["max_speed"] == Quantity(600, "deg/s")
+
+
+def test_part_replaces_a_value_the_model_cannot_use(parts):
+    model, servo = servo_model(max_speed=Quantity(600, "deg/s"))
+    data = json.loads(dump_model(model))
+    (block,) = [b for b in data["blocks"] if b["type"] == SERVO]
+    block["params"]["max_speed"] = {"value": -1, "unit": "deg/s"}
+    broken = parse_model(json.dumps(data), LIBRARY).model
+    assert broken.node(servo).problem is not None
+    rows = {r.param.name: r for r in compare(broken, servo, parts.get(SG90))}
+    assert rows["max_speed"].changed and rows["max_speed"].current_text == "-1 deg/s"
+    apply(broken, servo, parts.get(SG90))
+    assert broken.node(servo).problem is None
+    assert broken.node(servo).params["max_speed"] == Quantity(600, "deg/s")
 
 
 def test_applied_part_moves_at_the_datasheet_speed(parts):

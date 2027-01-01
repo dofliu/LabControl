@@ -17,11 +17,15 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+import numpy as np
+
 from labcontrol.apps.levels import Levels
+from labcontrol.apps.paramtext import describe_param, value_text
+from labcontrol.apps.redesign import same_setting
 from labcontrol.core.documents import DocumentFormat, render
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.hierarchy import SEPARATOR
-from labcontrol.core.model import Model, same_value
+from labcontrol.core.model import Model
 from labcontrol.core.registry import BlockRegistry
 from labcontrol.core.spec import BlockSpec, ParamKind, ParamSpec
 from labcontrol.core.units import (
@@ -485,15 +489,53 @@ def _plain(text: str) -> str:
 
 @dataclass(frozen=True)
 class Row:
-    """套用前後的一個參數。``item`` 為 None 表示規格庫沒有資料，保留模型中的值。"""
+    """套用前後的一個參數。``item`` 為 None 表示規格庫沒有資料，保留模型中的值。
+
+    ``listed`` 表示模型中有寫出這個參數；沒有寫出時，``current`` 是模組的預設值。
+    """
 
     param: ParamSpec
     current: Any
     item: PartValue | None
+    listed: bool = True
 
     @property
     def changed(self) -> bool:
-        return self.item is not None and not same_value(self.current, self.item.value)
+        """套用後會不會改變；只有單位的寫法不同時是相同的值，保留模型的寫法。"""
+        if self.item is None:
+            return False
+        try:
+            current = self.param.check(self.current)
+        except LabControlError:  # 模型中的值不合規定，套用後就能使用
+            return True
+        return not same_setting(self.param, current, self.param.check(self.item.value))
+
+    @property
+    def current_text(self) -> str:
+        """模型中的值；單位和元件不同時，先列出換算成元件的單位的數值，才能直接比較。"""
+        text = entered_text(self.param, self.current)
+        wanted = None if self.item is None else self.item.value
+        if not isinstance(wanted, Quantity) or self.param.unit is None:
+            return text
+        if isinstance(self.current, Quantity) and self.current.unit == wanted.unit:
+            return text
+        try:
+            scale = conversion(wanted.unit, self.param.unit, self.param.temperature)
+            value = scale.invert(np.asarray(self.param.check(self.current)))
+        except LabControlError:
+            return text
+        bare = replace(self.param, unit=None, temperature=None)
+        return f"{describe_param(bare, value)} {wanted.unit}（{text}）"
+
+
+def entered_text(param: ParamSpec, value: Any) -> str:
+    """模型或規格中填寫的值，保留原本的單位。"""
+    if isinstance(value, Quantity):
+        return f"{value_text(value.value)} {value.unit}"
+    try:
+        return describe_param(param, param.check(value))
+    except LabControlError:
+        return str(value)
 
 
 def compare(model: Model, path: str, part: Part) -> tuple[Row, ...]:
@@ -506,8 +548,23 @@ def compare(model: Model, path: str, part: Part) -> tuple[Row, ...]:
         )
     spec: BlockSpec = model.registry.get(part.type_id).spec
     return tuple(
-        Row(p, node.params.get(p.name, p.default), part.values.get(p.name)) for p in spec.params
+        Row(
+            p,
+            node.params.get(p.name, p.default),
+            part.values.get(p.name),
+            p.name in node.params,
+        )
+        for p in spec.params
     )
+
+
+def new_values(rows: tuple[Row, ...]) -> dict[str, Any]:
+    """套用時要寫入模型的參數；和預設值相同但沒有寫出的也寫入，才不會隨預設值改變。"""
+    return {
+        row.param.name: row.item.value
+        for row in rows
+        if row.changed or (row.item is not None and not row.listed)
+    }
 
 
 def apply(model: Model, path: str, part: Part) -> tuple[Row, ...]:
@@ -517,7 +574,7 @@ def apply(model: Model, path: str, part: Part) -> tuple[Row, ...]:
     """
     check_part(part, model.registry)
     rows = compare(model, path, part)
-    changes = {row.param.name: row.item.value for row in rows if row.changed}
+    changes = new_values(rows)
     if changes:
         levels = Levels(model)
         *outer, block_id = path.split(SEPARATOR)
@@ -525,6 +582,38 @@ def apply(model: Model, path: str, part: Part) -> tuple[Row, ...]:
         levels.model.set_params(block_id, changes)
         levels.commit()
     return rows
+
+
+def tolerance_text(param: ParamSpec, item: PartValue) -> str:
+    """公差；這種數值不會有公差時是空白。"""
+    if param.kind is not ParamKind.REAL or item.basis in (Basis.MINIMUM, Basis.MAXIMUM):
+        return ""
+    return NO_DATA if item.tolerance is None else str(item.tolerance)
+
+
+def evidence(part: Part, param: ParamSpec) -> str:
+    """一個參數的依據：數值的種類、公差、條件、原文、備註與來源。"""
+    item = part.values.get(param.name)
+    if item is None:
+        return f"{param.label}：規格庫{NO_DATA}，套用時保留模型中的值。請確認它適合這個元件。"
+    lines = [f"{param.label}：{entered_text(param, item.value)}（{item.basis.label}）"]
+    tolerance, ends = tolerance_text(param, item), limits(param, item)
+    if ends is not None:
+        low, high = (describe_param(param, end) for end in ends)
+        tolerance = f"{tolerance}，即 {low} 到 {high}"
+    source = None if item.source is None else part.sources[item.source]
+    where = "沒有來源" if source is None else f"{source.title}（{source.checked} 查閱）"
+    for title, text in (
+        ("公差", tolerance),
+        ("條件", item.conditions),
+        ("原文", item.quote),
+        ("備註", item.note),
+        ("來源", where),
+        ("網址", "" if source is None else source.url),
+    ):
+        if text:
+            lines.append(f"{title}：{text}")
+    return "\n".join(lines)
 
 
 def describe(part: Part, registry: BlockRegistry) -> str:
@@ -540,9 +629,8 @@ def describe(part: Part, registry: BlockRegistry) -> str:
         if item is None:
             lines.append(f"  {param.label}：{NO_DATA}")
             continue
-        tolerance = f"公差{NO_DATA}" if item.tolerance is None else f"公差 {item.tolerance}"
-        if param.kind is not ParamKind.REAL or item.basis in (Basis.MINIMUM, Basis.MAXIMUM):
-            tolerance = ""
+        tolerance = tolerance_text(param, item)
+        tolerance = tolerance and f"公差{tolerance if tolerance == NO_DATA else f' {tolerance}'}"
         source = "沒有來源" if item.source is None else f"來源 {item.source}"
         facts = [item.basis.label, tolerance, item.conditions, source]
         lines.append(f"  {param.label}：{item.value}（{'，'.join(x for x in facts if x)}）")

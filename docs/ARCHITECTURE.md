@@ -9,7 +9,7 @@
 | 層（由上往下） | 內容 | 狀態 |
 |---|---|---|
 | `gui` | 方塊圖編輯器、操作面板、分析工作台、裝置管理 | 主視窗（開啟模型檔、執行控制、波形圖、方塊圖的顯示、移動、加入、連接、修改與刪除、訊號目前值、操作面板、錯誤顯示、自訂程式碼的同意、工作區視窗、匯入精靈、主控台、模擬裝置的連線與緊急停止）已實作；其餘未實作 |
-| `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、元件規格庫的核心（`apps/partlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
+| `apps` | 專案、報告、硬體設計資料、實測比對 | 結果輸出成 CSV（`apps/export.py`）、結果換成工作區的變數（`apps/results.py`）、執行前的檢查（`apps/checking.py`，命令列與介面共用）、面板元件的綁定（`apps/binding.py`）、調整過的參數（`apps/adjustments.py`）、面板的擺放計算（`apps/layout.py`）、面板檔（`apps/panelfile.py`）、機構動畫的圖形（`apps/drawing.py`）、自動復原檔（`apps/recovery.py`）、方塊圖的幾何與自動排列（`apps/diagram.py`）、模組面板的分類與搜尋（`apps/catalog.py`）、複製與貼上（`apps/clipboard.py`）、使用者模組庫的核心（`apps/userlibrary.py`）、元件規格庫（`apps/partlibrary.py`）、模型通道和裝置的對應與連線（`apps/hardware.py`）、背景工作（`apps/background.py`）已實作 |
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、感測器的共同特性、編碼器、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、電路、馬達、流體、氣壓、熱、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
@@ -329,9 +329,9 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - 使用者模組內層的其他使用者模組不單獨更新，否則外層會變成修改過；模組不能包含它自己。
 - 放入的程式碼和開啟檔案時一樣須重新同意。
 
-### 元件規格庫（核心已實作）
+### 元件規格庫（已實作）
 
-程式在 `apps/partlibrary.py`，不依賴 Qt。一個元件是一個規格檔（`.lcpart`，JSON），對應一種模組；內建的檔案在 `apps/parts/`，隨套件安裝。介面在 M6-11b。
+程式在 `apps/partlibrary.py`，不依賴 Qt。一個元件是一個規格檔（`.lcpart`，JSON），對應一種模組；內建的檔案在 `apps/parts/`，隨套件安裝。
 
 - **每個數值各自記錄來源**，因為同一個元件的數值常取自不同的文件。另外保存資料手冊的原文（`quote`），人員才能核對換算，例如 0.1 s/60° 換成 600°/s。
 - 內建的元件缺少來源、網址、查閱日期或原文時拒絕載入；使用者的元件可以沒有來源，但會標明。資料手冊互相矛盾時分成不同的元件並註明，不取平均。
@@ -340,7 +340,9 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - 文字參數不能列入：它們是接線的設定或程式碼，規格檔可能來自別人。
 - 規格檔記錄模組規格的版本，不符時拒絕，因為參數的意義可能已經改變。
 - 先讀內建的元件，使用者的檔案識別碼相同時不採用，才不會悄悄取代有來源的數值。
-- 套用時只改變列出且不同的參數，失敗時模型不變。模型檔沒有記錄數值取自哪個元件。
+- 套用時只改變列出且不同的參數，失敗時模型不變。是否不同以換算後的 SI 數值判斷，相同時保留模型的單位與寫法；模型沒有寫出的參數即使和預設值相同也寫入，日後預設值改變時才不受影響。
+- **模型檔不記錄數值取自哪個元件**：套用後還可以修改個別的參數，紀錄會變得不正確。要確認時開啟規格庫，逐項和目前的值比較。
+- **介面**（`gui/parts_dialog.py`、`MainWindow._show_parts`）：修改經過畫布的 `update_block`，和以設計的結果更新控制器共用 `_replace_params`，因此復原、各層子系統與放棄操作面板的調整都相同。「套用」不使用 `AcceptRole`：Qt 會把它自動設為預設按鈕，在搜尋欄按 Enter 就會改到模型。
 
 ### 編譯（已實作）
 

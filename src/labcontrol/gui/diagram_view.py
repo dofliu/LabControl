@@ -1157,6 +1157,7 @@ class DiagramCanvas(QGraphicsView):
 
     zoom_changed = Signal()
     edit_requested = Signal(str)  # 要修改的模組的路徑
+    parts_requested = Signal()  # 開啟元件規格庫
     store_requested = Signal()  # 把選取的子系統存入模組庫
     panel_requested = Signal(str, object)  # 加到操作面板的模組的路徑，與輸出或 None
     failed = Signal(str, object)  # 標題與錯誤
@@ -1733,6 +1734,7 @@ class DiagramCanvas(QGraphicsView):
             ("返回上一層\tAlt+↑", bool(diagram.path), self.leave),
             ("建立子系統\tCtrl+G", self.editable and bool(chosen), self.group),
             ("存入模組庫…", self.can_store(), self.request_store),
+            ("元件規格…", len(chosen) == 1, self.request_parts),
             (f"{'移除' if remove else '加上'}探針\tP", bool(outputs), self.toggle_probes),
             ("斷點…\tB", bool(outputs), self.edit_breakpoint),
             ("加到面板…\tM", len(chosen) == 1 or links and not chosen, self.request_panel),
@@ -1773,6 +1775,12 @@ class DiagramCanvas(QGraphicsView):
         if len(chosen) == 1 and self._wire is None and not self.diagram.moving:
             self._cancel_wire()  # 收起先前的說明
             self.edit_requested.emit(self.diagram.levels.full_id(chosen[0]))
+
+    def request_parts(self) -> None:
+        """開啟元件規格庫；沒有選取模組時只能檢視。"""
+        if not self._dragging:
+            self._cancel_wire()
+            self.parts_requested.emit()
 
     def can_go(self, offset: int) -> bool:
         """能否復原（-1）或重做（1）。執行中只能復原與重做移動。"""

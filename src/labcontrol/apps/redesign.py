@@ -59,7 +59,7 @@ def updated(node: Node, design: Mapping[str, Any]) -> Update:
     params, changes = dict(node.params), []
     for name, value in wanted.items():
         spec, old = specs[name], node.block.params[name]
-        if not _same(spec, old, value):
+        if not same_setting(spec, old, value):
             params[name] = value
             changes.append(
                 f"{spec.label}：{describe_param(spec, old)} → {describe_param(spec, value)}"
@@ -77,7 +77,8 @@ def updated(node: Node, design: Mapping[str, Any]) -> Update:
     return Update(params, frozenset(wanted), tuple(notes))
 
 
-def _same(spec: ParamSpec, a: Any, b: Any) -> bool:
+def same_setting(spec: ParamSpec, a: Any, b: Any) -> bool:
+    """兩個計算用的值（SI）是否相同，不計單位換算的捨入誤差。"""
     if spec.kind not in (ParamKind.REAL, ParamKind.ARRAY):
         return a == b
     return np.shape(a) == np.shape(b) and bool(np.allclose(a, b, rtol=_SAME, atol=0.0))
