@@ -179,6 +179,88 @@
 
 顯示「輸出不明」表示無法確認裝置已收到安全值，例如連線中斷。先切斷設備的動力，再檢查接線與電源；重新連線成功後才會消失。
 
+### 校正與工程單位換算
+
+把通道的電壓或占空比換算成壓力、溫度、轉速等物理量，並保留校正的日期與依據。換算後，模型的讀值與命令、安全值、上下限和變化率都使用物理量。
+
+> 目前只能以 Python 使用；圖形介面（讀取目前的值並填入參考值）是下一個工作項目。**尚未實機驗證**，只以模擬裝置測試過。
+
+**校正的步驟**
+
+1. 輸入：在幾個已知的物理量下，記錄標準器的數值與通道的讀值。輸出：送出幾個命令，記錄量得的物理量。
+2. 選擇方法，並填入日期與依據（例如標準器的型號）。兩者都必填，軟體不會代填。
+3. 以另外的點檢查誤差，不要只看校正點的殘差。
+
+| 方法 | 校正點 | 適合 |
+|---|---|---|
+| `Method.TWO_POINT` | 剛好 2 個 | 已知是直線的感測器，例如 0.5–4.5 V 的壓力傳送器。無法得知是否真的是直線 |
+| `Method.LINEAR` | 至少 3 個 | 直線，而且讀值有雜訊；以最小平方計算並列出殘差 |
+| `Method.TABLE` | 至少 2 個 | 不是直線；相鄰兩點之間以直線內插 |
+
+```python
+from datetime import date
+
+from labcontrol.io.calibration import CalibratedDevice, Method, calibrate
+from labcontrol.io.safety import OutputLimit, SafeOutputs
+from labcontrol.io.simulated import SimulatedDevice
+
+# 示範用的數值，不是實測資料
+pressure = calibrate(
+    Method.LINEAR,
+    [0.52, 1.49, 2.51, 3.50, 4.48],
+    [0.0, 2.5, 5.0, 7.5, 10.0],
+    raw_unit="V",
+    unit="bar",
+    day=date(2026, 12, 31),
+    basis="示範：標準壓力計",
+)
+print("\n".join(pressure.describe()))
+errors = pressure.errors([2.0], [3.75e5])  # 沒有用於校正的點，數值使用 SI
+print(f"檢查點的誤差：{errors[0]:.0f} Pa")
+
+pump = calibrate(
+    Method.TABLE,
+    [0, 0.2, 0.6, 1],
+    [0, 500, 2100, 3000],
+    raw_unit="1",
+    unit="rpm",
+    day=date(2026, 12, 31),
+    basis="示範：轉速計",
+)
+board = SimulatedDevice()
+board.set_input("AI0", 2.0)
+device = CalibratedDevice(board, {"AI0": pressure, "PWM0": pump})
+# 占空比最多 0.8、每秒最多改變 0.5，換成轉速（rad/s）
+limit = device.convert_limit("PWM0", OutputLimit(safe=0, maximum=0.8, rate=0.5))
+print(f"上限 {limit.maximum:.1f} rad/s，每秒最多改變 {limit.rate:.1f} rad/s")
+with SafeOutputs(device, {"PWM0": limit}) as outputs:
+    outputs.connect("AI0")
+    print(f"壓力：{outputs.read('AI0').values['AI0'] / 1e5:.3f} bar")
+```
+
+輸出：
+
+```text
+方法：多點最小平方，5 個校正點
+換算：物理量 = 251749 Pa/V × 原始值 - 129373 Pa
+範圍：0.52 到 4.48 V 對應 1536.36 到 998464 Pa
+殘差：最大 4266.81 Pa，標準差 3282.49 Pa
+日期：2026-12-31
+依據：示範：標準壓力計
+檢查點的誤差：875 Pa
+上限 267.0 rad/s，每秒最多改變 117.8 rad/s
+壓力：3.741 bar
+```
+
+- **不外插**：讀值超出校正點的範圍時視為不可使用的資料，輸出會停用並說明是哪個通道，不會停在端點或自行延伸。校正點應包含會用到的全部範圍，並在兩端留一些餘裕。
+- 直線確實適用於較大的範圍時，以 `usable=(最小, 最大)` 指定（單位和 `raw_unit` 相同），說明會列出哪一段是外插。查表不能擴大範圍，須增加校正點。
+- **輸出**：同一個物理量只能對應一個命令，因此查表必須持續增加或持續減少。安全值也必須在校正的範圍內；例如安全值是占空比 0 時，校正點要包含 0。
+- **限制**：直接以物理量填寫，或以 `convert_limit` 由原始值換算。查表各段的斜率不同時，變化率以最平緩的一段計算，因此裝置收到的命令不會改變得比原本的限制快，其他段則較慢。
+- **單位**：校正點可以用 mV、bar、degC、rpm 等填寫，結果都換成 SI。`K` 與 `degC` 是溫度，溫差使用 `delta_degC`。
+- **模型**：校正後的通道使用[數值輸入與數值輸出](blocks/hardware.md#數值輸入-value_input)，包含 PWM。通道原本的單位不再出現。
+- 可以用於類比與 PWM 通道。數位沒有單位；伺服的脈寬 0 代表停止，沒有對應的物理量，因此不能使用。
+- `pressure.to_dict()` 的內容可以存成 JSON，以 `Calibration.from_dict` 還原。它和模型檔分開，換感測器時不必修改模型。
+
 ### 由控制板計算控制器
 
 > **尚未實機驗證。** 只以虛擬序列埠和模擬的韌體測試過。
