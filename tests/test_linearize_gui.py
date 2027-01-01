@@ -97,8 +97,8 @@ def write(qtbot, dialog, table, name, column, text):
     table.scrollToItem(item)
     where = table.visualItemRect(item).center()
     qtbot.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=where)
-    editor = table.viewport().findChild(QLineEdit)
-    assert editor is not None
+    # 前一次的編輯框可能已經隱藏但還沒刪除
+    (editor,) = (e for e in table.viewport().findChildren(QLineEdit) if e.isVisible())
     editor.selectAll()
     QTest.keyClick(editor, Qt.Key.Key_Delete)
     editor.insert(text)  # 中文與分號以輸入法輸入
