@@ -204,22 +204,34 @@ def _check_value(part: Part, param: ParamSpec, item: PartValue) -> None:
 
 def limits(param: ParamSpec, item: PartValue) -> tuple[float, float] | None:
     """由公差計算的下限與上限（SI）；沒有公差的資料時是 None，不假設是 0。"""
-    tolerance = item.tolerance
-    if tolerance is None:
+    if item.tolerance is None:
         return None
-    where = f"參數「{param.label}」的公差"
-    if param.kind is not ParamKind.REAL:
-        raise PartError(f"{where}只能用於單一的數值", fix="移除公差")
     if item.basis in (Basis.MINIMUM, Basis.MAXIMUM):
-        raise PartError(f"{where}不能和{item.basis.label}一起使用", fix="移除公差，或改用標稱值")
+        raise PartError(
+            f"參數「{param.label}」的公差不能和{item.basis.label}一起使用",
+            fix="移除公差，或改用標稱值",
+        )
+    low, high = (param.check(x) for x in tolerance_ends(param, item.value, item.tolerance))
+    return float(low), float(high)
+
+
+def tolerance_ends(param: ParamSpec, value: Any, tolerance: Tolerance) -> tuple[Any, Any]:
+    """``value`` 依公差的下限與上限，保留填寫的單位；已經確認符合參數的規格。"""
+    where = f"參數「{param.label}」的公差"
+    single = param.kind is ParamKind.REAL or param.kind is ParamKind.ARRAY
+    value, unit = (value.value, value.unit) if isinstance(value, Quantity) else (value, None)
+    if not single or np.ndim(value) != 0:
+        raise PartError(f"{where}只能用於單一的數值", fix="移除公差")
     if not (tolerance.minus >= 0 and tolerance.plus >= 0):
         raise PartError(f"{where}不可以是負數", fix="填入和數值相差的大小")
-    value, unit = item.value, None
-    if isinstance(value, Quantity):
-        value, unit = value.value, value.unit
     if tolerance.unit == PERCENT:
-        absolute = param.temperature is Temperature.ABSOLUTE or (
-            unit is not None and entered_temperature(unit) is Temperature.ABSOLUTE
+        # 沒有指定單位的參數（例如常數）可以是任何量，由填寫的單位判斷是不是溫度。
+        kind = param.unit or unit
+        absolute = (
+            kind is not None
+            and is_temperature(kind)
+            and Temperature.ABSOLUTE
+            in (param.temperature_of(unit or kind), entered_temperature(unit or kind))
         )
         if absolute:
             raise PartError(f"{where}不能用 %，因為溫度沒有比例", fix="改用溫差，例如 2 K")
@@ -231,8 +243,10 @@ def limits(param: ParamSpec, item: PartValue) -> tuple[float, float] | None:
         except UnitError as error:
             raise PartError(f"{where}的單位有誤：{error.reason}", fix=error.fix) from error
     ends = (value - scale * tolerance.minus, value + scale * tolerance.plus)
+    low, high = (x if unit is None else Quantity(x, unit) for x in ends)
     try:
-        low, high = (param.check(x if unit is None else Quantity(x, unit)) for x in ends)
+        for end in (low, high):
+            param.check(end)
     except LabControlError as error:
         raise PartError(f"{where}使數值超出範圍：{error.reason}", fix=error.fix) from error
     return low, high
@@ -586,9 +600,11 @@ def apply(model: Model, path: str, part: Part) -> tuple[Row, ...]:
 
 def tolerance_text(param: ParamSpec, item: PartValue) -> str:
     """公差；這種數值不會有公差時是空白。"""
+    if item.tolerance is not None:
+        return str(item.tolerance)
     if param.kind is not ParamKind.REAL or item.basis in (Basis.MINIMUM, Basis.MAXIMUM):
         return ""
-    return NO_DATA if item.tolerance is None else str(item.tolerance)
+    return NO_DATA
 
 
 def evidence(part: Part, param: ParamSpec) -> str:

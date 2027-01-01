@@ -805,6 +805,88 @@ for case in result.cases:
 - 指標只使用示波器記錄的各筆資料。步長或抽樣間隔太大時，會漏掉兩筆之間的最大值。
 - 示波器達到筆數上限而缺少需要的資料時，不計算指標並說明原因，不會給出錯誤的最大值。
 
+## 公差分析
+
+實際的元件和標稱值不同。公差分析讓參數在公差內改變，重複模擬後列出指標的範圍、合格的比例，以及影響最大的參數，用來決定哪一個元件值得換成更精密的。目前以 Python 使用，圖形介面還沒有完成。
+
+下面的直流馬達接 12 V，電樞電阻、轉矩常數與電源各有公差，要求轉速至少 1900 rpm：
+
+```python
+from labcontrol.apps.partlibrary import Tolerance
+from labcontrol.apps.sweep import Measure, Metric, Trace
+from labcontrol.apps.tolerance import Toleranced, run_corners, run_sampling
+from labcontrol.blocks.library import load_library
+from labcontrol.core.model import Model
+from labcontrol.core.modelfile import SimulationSettings
+from labcontrol.core.units import Quantity
+
+model = Model(load_library())
+supply = model.add("labcontrol.sources.constant", "電源", {"value": Quantity(12, "V")})
+load = model.add("labcontrol.sources.constant", "負載", {"value": Quantity(0.05, "N*m")})
+motor = model.add("labcontrol.motors.dc_motor", "馬達", {"resistance": Quantity(2, "ohm")})
+scope = model.add("labcontrol.output.scope", "示波器")
+model.connect((supply, "y"), (motor, "v"))
+model.connect((load, "y"), (motor, "t1"))
+model.connect((motor, "w"), (scope, "u1"))
+
+settings = SimulationSettings(solver="rk4", step="0.0005", stop_time="0.5")
+items = [
+    Toleranced((supply, "value"), Tolerance(1, 1, "%")),
+    Toleranced((motor, "resistance"), Tolerance(10, 10, "%")),
+    Toleranced((motor, "constant"), Tolerance(3, 3, "%")),
+]
+speed = Metric(Measure.FINAL, Trace(scope), "rpm", minimum=1900)
+
+result = run_sampling(model, settings, items, [speed], count=200, seed=1)
+summary, ratio = result.summary(0), result.ratio()
+print(f"標稱值：{result.nominal.readings[0].value:.0f} rpm")
+print(f"抽樣：{summary.minimum:.0f} 到 {summary.maximum:.0f} rpm，標準差 {summary.deviation:.0f} rpm")
+print(f"合格 {ratio.value:.1%}，95% 信賴區間 {ratio.low:.1%} 到 {ratio.high:.1%}")
+for influence in result.influences(0).items:
+    print(f"{influence.name}：由下限到上限改變 {influence.effect:+.0f} rpm，占 {influence.share:.0%}")
+
+corners = run_corners(model, settings, items, [speed]).summary(0)
+print(f"上下限的組合：{corners.minimum:.0f} 到 {corners.maximum:.0f} rpm")
+```
+
+輸出：
+
+```text
+標稱值：1910 rpm
+抽樣：1831 到 2017 rpm，標準差 38 rpm
+合格 65.5%，95% 信賴區間 58.5% 到 72.1%
+「馬達」的馬達常數：由下限到上限改變 -92 rpm，占 52%
+「馬達」的電樞電阻：由下限到上限改變 -77 rpm，占 36%
+「電源」的數值：由下限到上限改變 +45 rpm，占 12%
+上下限的組合：1807 到 2021 rpm
+```
+
+標稱值與組合的範圍和手算的 `(V − R T / K) / K` 相同：最慢的是 11.88 V、2.2 Ω、0.0515 N·m/A，得到 189.2 rad/s，也就是 1807 rpm。這個例子中影響最大的是馬達常數，換成公差較小的電阻或更穩定的電源，改善都比較少。抽樣 200 次的比例仍有約 ±7 個百分點的誤差，要更準確時增加次數。
+
+- **公差**寫成 `Tolerance(減, 加, 單位)`，單位是 `%` 或和數值同類的單位，兩側可以不同。標稱值是模型中的值。標稱值是 0 時不能用 `%`；溫度改用溫差，例如 `Tolerance(2, 2, "K")`。只能用於單一的數值，不能用於向量、整數與選項。
+- **公差要有依據**，例如元件的規格。軟體不會替沒有資料的參數假設公差。[元件規格庫](#元件規格庫)中有記錄公差的數值，可以直接使用它的 `tolerance`。
+- **分布**預設是均勻分布，不知道實際的分布時使用。`Toleranced(…, Distribution.NORMAL)` 是常態分布，公差的上下限是 3 倍標準差，超出的不會出現。兩者都以公差範圍的中央為中心，兩側的公差不同時不是標稱值。
+- **各參數互不相關**。同一批元件常常一起偏高或偏低，這時實際的範圍可能更大。
+- **可以重現**：種子相同時結果相同。增加次數時，前面的各次不變。模型中的雜訊使用它自己的種子，每一次都相同。
+
+### 抽樣與上下限的組合
+
+| | `run_sampling` | `run_corners` |
+|---|---|---|
+| 次數 | 自行指定，另加標稱值一次 | n 個參數是 2ⁿ 次，另加標稱值一次，最多 13 個參數 |
+| 適合 | 估計合格的比例與一般的變化 | 參數很少時，快速找出極端的組合 |
+| 合格的比例 | 附 95% 信賴區間 | 只是組合的個數，不能當成良率 |
+| 範圍 | 隨次數增加而擴大，不是保證的上下限 | **不保證包含最差的情況** |
+
+上下限的組合只有在指標隨每個參數一直增加或一直減少時，才包含最差的情況。例如共振時的振幅，最大值可能在公差的中間，全部的組合都合格，實際上卻有許多不合格。標稱值的結果在組合的範圍之外時，`summary.notes` 會提醒。
+
+### 結果的意義
+
+- **合格的比例**：`ratio(0)` 只看第一個指標，`ratio()` 須同時符合全部的限制。模擬失敗或不能求得指標時視為不合格。信賴區間（Clopper–Pearson）只包含抽樣的誤差，不包含模型與公差不正確的影響。全部合格時下限仍小於 100%：200 次全部合格，只能說至少約 98.2%。
+- **影響最大的參數**：以直線關係估計每個參數單獨造成的標準差，`share` 是占變異數的比例。指標和參數是直線關係時，和誤差傳遞的公式相同。`fit` 低於 0.9 時 `notes` 會說明排序只供參考。n 個參數至少需要 2n + 1 次可以求得的結果。
+- `summary.lowest` 與 `summary.highest` 是得到最小與最大值的那一次，`text` 列出使用的參數。`summary.excluded` 是沒有計入範圍的次數，例如模擬失敗或沒有安定。
+- 中斷的方法和[參數掃描](#參數掃描)相同，已經完成的仍可以計算。`on_case` 的第一次是標稱值。
+
 ## 執行中暫停、單步與調整倍速
 
 `Execution` 在背景執行模擬，不必等到結束才能操作。以下接續[下一節](#存檔與載入)建立的 `simulation`；一個模擬同時只能由一個 `Execution` 執行：

@@ -20,7 +20,7 @@ from labcontrol.analysis.timeresponse import measure_step
 from labcontrol.analysis.workspace import Variable, usable_name
 from labcontrol.apps.checking import prepare
 from labcontrol.apps.levels import Levels
-from labcontrol.apps.paramtext import describe_param
+from labcontrol.apps.paramtext import describe_param, format_number
 from labcontrol.core.errors import LabControlError
 from labcontrol.core.hierarchy import SEPARATOR
 from labcontrol.core.model import Model
@@ -201,7 +201,7 @@ class SweepResult:
 def grid(*values: Iterable[Any]) -> tuple[tuple[Any, ...], ...]:
     """每個參數各一列數值的全部組合，最後一個參數變化最快。"""
     columns = [tuple(column) for column in values]
-    _check_count(math.prod(map(len, columns)) if columns else 0)
+    check_count(math.prod(map(len, columns)) if columns else 0)
     return tuple(product(*columns))
 
 
@@ -228,7 +228,7 @@ def run_sweep(
     parameters = tuple(Parameter(*p) for p in parameters)
     metrics, rows = tuple(metrics), tuple(tuple(row) for row in rows)
     base = _copy(model)
-    specs = _specs(base, parameters)
+    specs = parameter_specs(base, parameters)
     _check_rows(rows, parameters)
     _check_metrics(
         metrics, prepare(base, settings).result, float(exact_seconds(settings.stop_time))
@@ -313,7 +313,8 @@ def _finished(
 # --- 檢查設定 ---
 
 
-def _specs(model: Model, parameters: Sequence[Parameter]) -> tuple[ParamSpec, ...]:
+def parameter_specs(model: Model, parameters: Sequence[Parameter]) -> tuple[ParamSpec, ...]:
+    """各參數的規格；找不到、重複或不能掃描時丟出錯誤。"""
     if not parameters:
         raise SweepError("沒有要改變的參數", fix="至少指定一個參數")
     if len(set(parameters)) != len(parameters):
@@ -340,7 +341,8 @@ def _specs(model: Model, parameters: Sequence[Parameter]) -> tuple[ParamSpec, ..
     return tuple(found)
 
 
-def _check_count(count: int) -> None:
+def check_count(count: int) -> None:
+    """模擬的次數是否在允許的範圍內。"""
     if not count:
         raise SweepError("沒有要模擬的數值", fix="每個參數至少填入一個數值")
     if count > MAX_CASES:
@@ -350,7 +352,7 @@ def _check_count(count: int) -> None:
 
 
 def _check_rows(rows: Sequence[tuple[Any, ...]], parameters: Sequence[Parameter]) -> None:
-    _check_count(len(rows))
+    check_count(len(rows))
     for number, row in enumerate(rows, 1):
         if len(row) != len(parameters):
             raise SweepError(
@@ -530,6 +532,8 @@ def _room(time: float) -> float:
 def _value_text(spec: ParamSpec, value: Any) -> str:
     """使用者填寫的數值與單位；不合規定的值也要能顯示。"""
     if isinstance(value, Quantity):
+        if isinstance(value.value, float):  # 抽樣的數值不需要列出全部的位數
+            return f"{format_number(value.value)} {value.unit}"
         return str(value)
     try:
         return describe_param(spec, spec.check(value))
