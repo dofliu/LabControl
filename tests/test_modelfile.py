@@ -251,6 +251,37 @@ CASES = [
         )
         for kind, limit in (("std", "both"), ("density", "upper"))
     ),
+    *(
+        (
+            "sensors.encoder",
+            {
+                "pulses": 30,
+                "decoding": "2",
+                "reversed": True,
+                "range": kind,
+                "bits": 9,
+                "reference": "zero",
+                "zero": Quantity(20, "deg"),
+                "period": 0.05,
+                "offset": 0.01,
+            },
+        )
+        for kind in ("unsigned", "turn")
+    ),
+    (
+        "sensors.encoder_reading",
+        {
+            "pulses": 3,
+            "decoding": "1",
+            "reversed": True,
+            "range": "turn",
+            "bits": 8,
+            "zero": Quantity(20, "deg"),
+            "span": 4,
+            "period": 0.05,
+            "offset": 0.01,
+        },
+    ),
     (
         "mechanical.mass",
         {

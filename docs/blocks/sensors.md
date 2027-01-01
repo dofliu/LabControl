@@ -1,6 +1,6 @@
 # 感測模組
 
-類型代號都以 `labcontrol.sensors.` 開頭，在模組面板的「感測與致動」。目前有感測器特性；編碼器、IMU 與輸出電壓的感測器還沒有完成。
+類型代號都以 `labcontrol.sensors.` 開頭，在模組面板的「感測與致動」。本頁是感測器特性；[編碼器](encoder.md)另有說明。IMU 與輸出電壓的感測器還沒有完成。
 
 ## 感測器特性 `characteristics`
 
