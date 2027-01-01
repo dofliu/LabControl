@@ -24,6 +24,7 @@ from labcontrol.apps import controller_code
 from labcontrol.apps.controller_code import (
     _EMITTERS,
     FILTER_TOLERANCE,
+    LARGEST_COUNT,
     MAX_MEMORY,
     ControllerCodeError,
     _linear_error,
@@ -63,6 +64,7 @@ FILTER, SECTIONS, FIR, AVERAGE = (
 )
 SPACE = "labcontrol.discrete.state_space"
 SCALING = "labcontrol.sensors.analog_scaling"
+ENCODER, READING = "labcontrol.sensors.encoder", "labcontrol.sensors.encoder_reading"
 FEEDBACK, ESTIMATOR = (f"labcontrol.control.state_{name}" for name in ("feedback", "estimator"))
 PERIOD = 0.1
 
@@ -306,6 +308,17 @@ CASES = {
         {"low": 5, "high": -1, "signal": "current", "current_low": -1, "current_high": 2}
         | {"under": 0.3},
     ),
+    # 輸入不是整數，也會超出範圍好幾倍；整數的計數另有專屬的測試。
+    **{
+        f"編碼器換算 {name}": one(READING, {**TIMED, "pulses": 3, **params})
+        for name, params in {
+            "每轉": {"range": "turn", "decoding": "1", "zero": 0.4},
+            "每轉反向": {"range": "turn", "decoding": "2", "reversed": True, "span": 2},
+            "間隔": {"range": "turn", "decoding": "1", "span": 5},
+            "有正負號": {"bits": 8, "span": 3},
+            "沒有負數": {"bits": 24, "range": "unsigned"},
+        }.items()
+    },
     "遲滯高位": one(HYSTERESIS, {"lower": -4, "upper": 4, "initial": "high"}),
     **{
         f"PID {name}": one(PID, {**PID_BASE, **params}, ((), (), (), ()), kinds)
@@ -598,6 +611,187 @@ def test_reset_restores_the_initial_state(tmp_path):
     assert compiled.step(inputs[0]) != first[0]
     compiled.reset()
     assert [compiled.step(u) for u in inputs] == first
+
+
+# --- 編碼器換算 ---
+
+
+def wrapped(total, modulus, signed):
+    """計數器中的數值：以整數計算。"""
+    return (total + modulus // 2) % modulus - modulus // 2 if signed else total % modulus
+
+
+COUNTERS = {
+    "8 位元": ({"bits": 8}, 2**8, True),
+    "16 位元": ({"bits": 16}, 2**16, True),
+    "24 位元沒有負數": ({"bits": 24, "range": "unsigned"}, 2**24, False),
+    "每轉": ({"range": "turn"}, 4 * 1023, False),
+}
+
+
+@needs_compiler
+@pytest.mark.parametrize("name", COUNTERS)
+@pytest.mark.parametrize("backwards", [False, True])
+def test_counts_stay_exact_in_single_precision(tmp_path, name, backwards):
+    """正反轉並一再溢位，累計超過 2^24 很多倍；和 Python 的整數比對，不經過模擬引擎。"""
+    counter, modulus, signed = COUNTERS[name]
+    span, half = 7, modulus // 2
+    params = {**TIMED, **counter, "pulses": 1023, "span": span, "zero": 0.5, "reversed": backwards}
+    code = generate_controller(*one(READING, params).build())
+    rng = np.random.default_rng(3)
+    # 大多往同一個方向，包含靜止、反轉，以及剛好小於一半的最大移動量。
+    steps = 2000 if modulus == 2**24 else 1_000_000
+    moves = rng.integers(-half // 4, (modulus + 1) // 2, steps)
+    moves[rng.random(steps) < 0.1] = 0
+    moves[rng.random(steps) < 0.05] = (modulus - 1) // 2
+    totals = np.cumsum(np.concatenate(([100], moves))).tolist()
+    assert max(totals) > 2 * 2**24
+    counts = [wrapped(total, modulus, signed) for total in totals]
+    assert sum(abs(b - a) > half for a, b in zip(counts, counts[1:], strict=False)) > 100
+    angle, speed = Compiled(code, tmp_path, "float").run(counts).T.astype(float)
+    sign, turn = -1 if backwards else 1, 4 * 1023
+    total = np.array(totals, dtype=float)  # 遠小於 2^53，沒有捨入
+    before = np.concatenate((np.full(span, total[0]), total[:-span]))
+    # 單精度的相對誤差是 2^-24；角度有係數、乘法、加法與累計各一次。
+    expected = 0.5 + sign * total * math.tau / turn
+    np.testing.assert_allclose(angle, expected, 4 * 2.0**-24, 4 * 2.0**-24)
+    # 靜止時，角度也不可因為捨入而改變。
+    still = np.flatnonzero(moves == 0)
+    assert np.array_equal(angle[still + 1], angle[still])
+    expected = sign * (total - before) * math.tau / turn / (span * PERIOD)
+    # 24 位元時，七次移動量的和可能超過 2^24，每次相加再有一次捨入。
+    np.testing.assert_allclose(speed, expected, (9 if modulus == 2**24 else 3) * 2.0**-24, 0)
+
+
+@needs_compiler
+def test_counts_on_the_edge_match_the_engine(tmp_path):
+    """移動量剛好是一半、第一筆不是 0，以及超出範圍的計數。"""
+    harness = Harness()
+    a = harness.input()
+    for counter in ({"bits": 8}, {"range": "turn", "pulses": 64}, {"range": "turn", "pulses": 7}):
+        node, _ = harness.add(READING, {**TIMED, **counter, "span": 3}, a)
+        harness.output((node, "angle"))
+        harness.output((node, "w"))
+    model, path = harness.build()
+    ((source, _, _),) = harness.sources
+    values = [90, -38, 90, 90, -38, -38, 127, -128, -1, 127, 0, 128, 0, -128, 14, 0, 14, 28, 1000]
+    values += [-1000, 5, 5, 5, 5]
+    rows = simulate(model, path, len(values), drive=lambda k: {source: float(values[k])})
+    replay(Compiled(generate_controller(model, path), tmp_path), rows, 1e-12, 1e-12)
+
+
+@needs_compiler
+def test_invalid_count_is_not_hidden(tmp_path):
+    compiled = Compiled(generate_controller(*one(READING, TIMED).build()), tmp_path, "float")
+    compiled.step([5])
+    for bad in (math.nan, 7):  # 之後的計數無法接續，直到重設
+        assert all(map(math.isnan, compiled.step([bad])))
+    compiled.reset()
+    assert compiled.step([7])[1] == 0
+
+
+@pytest.mark.parametrize(
+    ("params", "text"),
+    [
+        ({"range": "none"}, "沒有限制範圍"),
+        ({"bits": 25}, "33,554,432"),
+        ({"bits": 32, "range": "unsigned"}, "4,294,967,296"),
+        ({"range": "turn", "pulses": 2**22 + 1}, "16,777,220"),
+    ],
+)
+def test_counts_outside_single_precision_are_rejected(params, text):
+    with pytest.raises(ControllerCodeError) as caught:
+        generate_controller(*one(READING, {**TIMED, **params}).build())
+    (problem,) = caught.value.problems
+    assert problem.error.block == "控制器 › 模組3" and text in problem.error.reason
+    assert "餘數" in problem.error.fix
+
+
+@needs_compiler
+@pytest.mark.parametrize("counter", [{"range": "none"}, {"bits": 32}])
+def test_larger_counters_can_be_reduced_outside_the_controller(tmp_path, counter):
+    """無法轉換時建議的做法：在子系統外取 65536 的餘數，轉速和直接換算相同。"""
+    harness = Harness()
+    a = harness.input()
+    reading, _ = harness.add(READING, {**TIMED, "range": "unsigned", "span": 3}, a)
+    harness.output((reading, "angle"))
+    harness.output((reading, "w"))
+    model, path = harness.build()
+    ((source, _, _),) = harness.sources
+    size = model.add(CONSTANT, None, {"value": 65536.0})
+    rest = model.add(FUNCTION, None, {"function": "mod"})
+    model.disconnect((path, harness.ports[0][0]))
+    model.connect((source, "y"), (rest, "u1"))
+    model.connect((size, "y"), (rest, "u2"))
+    model.connect((rest, "y"), (path, harness.ports[0][0]))
+    moves = np.random.default_rng(6).integers(-9000, 32767, 300)
+    counts = (1_000_000_000 + np.cumsum(moves) - moves[0]).tolist()
+    rows = simulate(model, path, len(counts), drive=lambda k: {source: float(counts[k])})
+    plain = one(READING, {**TIMED, **counter, "span": 3})
+    model2, path2 = plain.build()
+    ((source2, _, _),) = plain.sources
+    wanted = simulate(model2, path2, len(counts), drive=lambda k: {source2: float(counts[k])})
+    actual = Compiled(generate_controller(model, path), tmp_path, "float").run([u for u, _ in rows])
+    actual = actual.astype(float)
+    angle, speed = np.array([y for _, y in wanted]).T
+    np.testing.assert_allclose(actual[:, 1], speed, 3e-7, 0)
+    # 角度相差固定的整數個 65536，由開始的計數決定。
+    offset = (counts[0] - counts[0] % 65536) * math.tau / 4000
+    np.testing.assert_allclose(actual[:, 0] + offset, angle, 1e-9, 1e-2)
+
+
+def test_largest_count_range_is_accepted():
+    assert float(np.float32(LARGEST_COUNT - 1)) == LARGEST_COUNT - 1
+    assert float(np.float32(LARGEST_COUNT + 1)) != LARGEST_COUNT + 1
+    for params in ({"bits": 24}, {"range": "turn", "pulses": 2**22}):
+        generate_controller(*one(READING, {**TIMED, **params}).build())
+
+
+def encoder_loop():
+    """馬達以編碼器量測轉速：先正轉再反轉，8 位元的計數一再溢位。輸出是電壓、角度與轉速。"""
+    timed = {"period": 0.01}
+    disc = {"pulses": 500, "bits": 8, **timed}
+    harness = Harness()
+    target, count = (harness.add(HOLD, timed, harness.input(hold=False)) for _ in range(2))
+    reading, _ = harness.add(READING, {**disc, "span": 4}, count)
+    gains = {"timing": "discrete", **timed, "kp": 0.05, "ki": 1.0, "limit": "both"}
+    control = harness.add(PID, {**gains, "lower": -6, "upper": 6}, target, (reading, "w"))
+    outputs = [
+        harness.add(OUT, None, source)[0]
+        for source in (control, (reading, "angle"), (reading, "w"))
+    ]
+    model = Model(LIBRARY)
+    step = {"step_time": 1.0, "initial_value": 30.0, "final_value": -25.0}
+    source = model.add("labcontrol.sources.step", "目標", step)
+    system = model.add_subsystem(harness.inner, "控制器")
+    motor = model.add("labcontrol.motors.dc_motor", "馬達")
+    encoder = model.add(ENCODER, "編碼器", disc)
+    model.connect((source, "y"), (system, harness.ports[0][0]))
+    model.connect((encoder, "count"), (system, harness.ports[1][0]))
+    model.connect((system, outputs[0]), (motor, "v"))
+    load = model.add(CONSTANT, "負載", {"value": 0.005})
+    model.connect((load, "y"), (motor, "t1"))
+    model.connect((motor, "angle"), (encoder, "angle"))
+    return model, system
+
+
+def check_encoder_loop(rows):
+    counts = [u[1] for u, _ in rows]
+    jumps = [b - a for a, b in zip(counts, counts[1:], strict=False)]
+    assert min(jumps) < -128 and max(jumps) > 128  # 兩個方向都有溢位
+    speeds = [y[2] for _, y in rows]
+    assert speeds[99] == pytest.approx(30, abs=1) and speeds[-1] == pytest.approx(-25, abs=1)
+
+
+@needs_compiler
+@pytest.mark.parametrize(
+    ("real", "rtol", "atol"), [("double", 1e-12, 1e-12), ("float", 1e-6, 5e-6)]
+)
+def test_encoder_loop_matches_the_engine(tmp_path, real, rtol, atol):
+    model, path = encoder_loop()
+    rows = simulate(model, path, 200, step=0.001, every=10)
+    check_encoder_loop(rows)
+    replay(Compiled(generate_controller(model, path), tmp_path, real), rows, rtol, atol)
 
 
 # --- 狀態空間、狀態回授與狀態估計 ---
@@ -1115,6 +1309,15 @@ def test_memory_of_the_signal_blocks():
     # 前 4 筆、4 個係數與總和，另有一個旗標。
     assert memory(FIR, {"coefficients": [1, 2, 3, 4, 5]}) == 3 * 4 * 4 + 4 * 4 + 12 + 1
     assert memory(AVERAGE, {"count": 5}) == 3 * 4 * 4 + 12 + 2
+
+
+def test_memory_of_the_encoder_reading():
+    def memory(span):
+        return generate_controller(*one(READING, {**TIMED, "span": span}).build()).memory
+
+    # 零階保持與兩個輸出；計數、累計與捨去的部分，旗標；移動量、目前的累計與累加時的和。
+    assert memory(1) == 3 * 4 + 3 * 4 + 1 + 3 * 4
+    assert memory(10) == memory(1) + 9 * 4 + 4  # 先前的移動量與它們的和
 
 
 def test_too_much_memory_names_the_largest_block():

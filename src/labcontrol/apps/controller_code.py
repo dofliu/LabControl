@@ -19,6 +19,7 @@ import numpy as np
 
 from labcontrol.blocks.control import StateEstimator, StateFeedback
 from labcontrol.blocks.discrete import DiscreteStateSpace
+from labcontrol.blocks.encoder import EncoderReading
 from labcontrol.blocks.transducers import SPAN_TOLERANCE
 from labcontrol.core.block import Block
 from labcontrol.core.errors import LabControlError
@@ -43,6 +44,9 @@ FILTER_TOLERANCE = 1e-3
 
 HORIZON = 100_000
 """估計線性系統的誤差時最多考慮的步數。不會衰減的系統（例如積分）的誤差隨時間增加，只估計到這裡。"""
+
+LARGEST_COUNT = 2**24
+"""單精度可以準確表示的連續整數的上限。控制器的輸入是單精度，更大的計數在送到控制板時就已經改變。"""
 
 
 class ControllerCodeError(LabControlError):
@@ -941,6 +945,62 @@ def _analog_scaling(e: _Emitter) -> None:
     e.set(lambda i: f"{place} < {low} || {place} > {high}", 1)
 
 
+def _encoder_reading(e: _Emitter) -> None:
+    """和 ``blocks/encoder.py`` 相同，但保存每次取樣的移動量，而不是展開後的計數。
+
+    展開後的計數會一直增加，超過單精度的範圍後，相減得到的轉速不正確；移動量一直是很小的整數。
+    """
+    block: EncoderReading = e.block  # type: ignore[assignment]
+    fix = (
+        "使用 16 位元的計數器，這個模組與計數的來源填相同的範圍；計數器不能改變時，"
+        "在子系統外以「數學函數」取 65536 的餘數，這個模組選沒有負數的整數、16 位元"
+    )
+    step, modulus, time = block.factors
+    if not modulus:
+        raise LabControlError(
+            "計數沒有限制範圍，控制板以單精度接收計數，"
+            f"超過 {LARGEST_COUNT:,} 之後不再準確，而且無法察覺",
+            fix=fix,
+        )
+    if modulus > LARGEST_COUNT:
+        raise LabControlError(
+            f"計數的範圍是 {modulus:,.0f} 個，控制板以單精度接收計數，"
+            f"超過 {LARGEST_COUNT:,} 個時不能準確表示",
+            fix=fix,
+        )
+    count = e.u[0]("0")
+    started = e.variable("started", "false", "bool")
+    last = e.variable("last", "Real(0)")
+    total = e.variable("total", "Real(0)")  # 展開後的計數是 total + rest
+    rest = e.variable("rest", "Real(0)")
+    move, now = e.local("move"), e.local("now")
+    half, whole = _real(modulus / 2), _real(modulus)
+    # fmod 沒有捨入誤差，因此剛好是一半時也和引擎相同：視為往正的方向。
+    e.compute(
+        f"Real {move} = {started} ? fmod({count} - {last}, {whole}) : Real(0);",
+        f"if ({move} > {half}) {move} -= {whole};",
+        f"if ({move} <= -{half}) {move} += {whole};",
+        f"const Real {now} = {started} ? {total} + ({rest} + {move}) : {count};",
+    )
+    e.set(lambda i: f"{_real(e.params['zero'])} + {_real(step)} * {now}")
+    change, kept = move, e.params["span"] - 1
+    if kept:
+        past = e.state("past", kept, lambda i: "Real(0)")
+        change = e.local("change")
+        e.compute(f"Real {change} = {move};")
+        e.compute_each(kept, lambda i: f"{change} += {past}[{i}];")
+        if kept > 1:
+            e.update_each(kept - 1, lambda i: f"{past}[{i}] = {past}[{_plus(1, i)}];")
+        e.update(f"{past}[{kept - 1}] = {move};")
+    e.set(lambda i: f"{_real(step / time)} * {change}", 1)
+    e.update(
+        f"if ({started}) {e.helper('accumulate')}({total}, {rest}, {move});",
+        f"else {total} = {count};",
+        f"{last} = {count};",
+        f"{started} = true;",
+    )
+
+
 def _hysteresis(e: _Emitter) -> None:
     p = e.params
     size = e.size()
@@ -1252,6 +1312,7 @@ _EMITTERS: Mapping[str, Callable[[_Emitter], None]] = {
     "labcontrol.nonlinear.dead_zone": _dead_zone,
     "labcontrol.nonlinear.hysteresis": _hysteresis,
     "labcontrol.sensors.analog_scaling": _analog_scaling,
+    "labcontrol.sensors.encoder_reading": _encoder_reading,
     "labcontrol.control.pid": _pid,
     "labcontrol.control.state_feedback": _state_feedback,
     "labcontrol.control.state_estimator": _state_estimator,

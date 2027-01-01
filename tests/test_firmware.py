@@ -29,6 +29,8 @@ from test_controller_code import (
     SECTIONS,
     TIMED,
     Harness,
+    check_encoder_loop,
+    encoder_loop,
     pendulum_loop,
     simulate,
 )
@@ -1330,6 +1332,42 @@ def test_uno_balances_the_pendulum_in_lockstep(burn):
     assert angles[0] == 0.12 and abs(angles[-1]) < 0.02
     assert lockstep.steps == 401 and lockstep.retries == 0
     assert uno.unused() - (UNO_MEMORY - lockstep.code.memory) >= 64
+
+
+def test_uno_reads_speed_from_the_counts_in_lockstep(burn):
+    """馬達正反轉：Uno 的執行檔把一再溢位的計數換算成轉速並控制電壓。"""
+    model, path = encoder_loop()
+    rows = simulate(model, path, 200, step=0.001, every=10)
+    check_encoder_loop(rows)
+    lockstep = Lockstep(model, path)
+    uno = burn(lockstep.code)
+    uno.paint()
+    client, _, _ = connected(uno, 1, {})
+    client.reset_controller(lockstep.code.id)
+    for k, (u, expected) in enumerate(rows):
+        actual = client.step_controller(k, u, 3)
+        assert actual == pytest.approx(expected, rel=1e-6, abs=5e-6), k
+    assert uno.unused() - (UNO_MEMORY - lockstep.code.memory) >= 64
+    lockstep.controller.device = client
+    plan = compile_model(model)
+    same = []
+    with Simulation(plan, "0.001") as pure, Simulation(lockstep.plan, "0.001") as remote:
+        pure.start()
+        remote.start()
+        for _ in range(2000):
+            expected = {s.ref: v for s, v in zip(plan.signals, pure.signals, strict=True)}
+            # 軸剛好在兩格的邊界時，單精度的差別會使計數早或晚一格，之後由回授修正。
+            grid = math.tau / 2000
+            limits = {"angle": 1.1 * grid, "w": 1.1 * grid / 0.04}
+            for signal, value in zip(lockstep.plan.signals, remote.signals, strict=True):
+                if signal.ref.block_id.startswith(path) and signal.ref.port in limits:
+                    gap = abs(value - expected[signal.ref])
+                    assert gap <= limits[signal.ref.port], signal.ref
+                    same.append(gap < 1e-4)
+            pure.advance()
+            remote.advance()
+    assert len(same) == 4000 and np.mean(same) > 0.9
+    assert lockstep.steps == 201 and lockstep.retries == 0
 
 
 def test_uno_signal_blocks_match_the_simulation(burn):

@@ -193,6 +193,11 @@ class EncoderReading(Sampled):
         self._modulus = _modulus(p)
         self._time = p["span"] * p["period"]
 
+    @property
+    def factors(self) -> tuple[float, float, float]:
+        """每個計數的角度（含方向）、計數重複的範圍（沒有限制時是 0），以及計算轉速的時間。"""
+        return self._step, self._modulus, self._time
+
     def initialize(self, context: InitContext) -> BlockState:
         return BlockState(discrete=np.zeros(1 + self.params["span"]))
 

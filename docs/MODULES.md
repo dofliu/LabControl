@@ -68,7 +68,7 @@
 | 感測與致動 | [位置伺服](blocks/actuators.md) | 完成 | `test_actuators.py` | 尚未和實體比對 | R3-5、M6-10 |
 | 感測與致動 | [感測器特性](blocks/sensors.md) | 完成 | `test_sensors.py` | 尚未和實體比對 | M6-9a |
 | 感測與致動 | [編碼器](blocks/encoder.md) | 完成 | `test_encoder.py` | 尚未和實體比對 | M6-9b |
-| 感測與致動 | [編碼器換算](blocks/encoder.md) | 完成 | `test_encoder.py` | 尚未和實體比對 | M6-9b |
+| 感測與致動 | [編碼器換算](blocks/encoder.md) | 完成 | `test_encoder.py`、`test_controller_code.py`、`test_firmware.py` | 尚未和實體比對 | M6-9b、M7-6c |
 | 感測與致動 | [平面 IMU](blocks/imu.md) | 完成 | `test_imu.py` | 尚未和實體比對 | M6-9b-2 |
 | 感測與致動 | [線性傳送器](blocks/transducers.md) | 完成 | `test_transducers.py` | 尚未和實體比對 | M6-9c |
 | 感測與致動 | [類比換算](blocks/transducers.md) | 完成 | `test_transducers.py`、`test_controller_code.py` | 尚未和實體比對 | M6-9c |
@@ -213,7 +213,7 @@
 
 控制板的[通訊協定](PROTOCOL.md)（M7a-5，`test_protocol.py`）在電腦上與 Uno 的模擬器中測試過，尚未實機驗證，由序列埠驅動使用。
 
-把子系統轉成控制板的 C++ 程式（M7a-10a，`test_controller_code.py`），可以轉換的模組見[使用說明](USER_GUIDE.md#產生控制器程式)，包含離散狀態空間、狀態回授與狀態估計（M5-11b）。韌體可以依電腦的要求計算控制器（M7a-10b，`test_firmware.py`），執行模型時可以由控制板以鎖步的方式計算（`apps/lockstep.py`，M7a-10c，`test_lockstep.py`），也可以配合實際時間執行並量測週期、抖動與逾時（M7a-10d）。圖形介面由選單「模擬」的「由控制板計算控制器…」使用（M7a-10e，`test_lockstep_gui.py`）。以上都尚未實機驗證。
+把子系統轉成控制板的 C++ 程式（M7a-10a，`test_controller_code.py`），可以轉換的模組見[使用說明](USER_GUIDE.md#產生控制器程式)，包含離散狀態空間、狀態回授與狀態估計（M5-11b），以及編碼器換算（M7-6c）。韌體可以依電腦的要求計算控制器（M7a-10b，`test_firmware.py`），執行模型時可以由控制板以鎖步的方式計算（`apps/lockstep.py`，M7a-10c，`test_lockstep.py`），也可以配合實際時間執行並量測週期、抖動與逾時（M7a-10d）。圖形介面由選單「模擬」的「由控制板計算控制器…」使用（M7a-10e，`test_lockstep_gui.py`）。以上都尚未實機驗證。
 
 實機測試由使用者依[程序](hw_tests/README.md)執行（R1 是 M7a-9，R2 是 M7a-10f，R3 是 R3-8，`test_hw_check.py`），目前還沒有任何實機結果。
 
