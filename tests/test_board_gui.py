@@ -28,6 +28,7 @@ from test_main_window import errors, save, wait_for  # noqa: F401
 from test_serial import every_port_is_closed, plug  # noqa: F401
 
 from labcontrol.apps.background import Lookup
+from labcontrol.apps.devicelibrary import DeviceLibrary
 from labcontrol.core.errors import LabControlError, MissingDependencyError
 from labcontrol.core.registry import PluginProblem
 from labcontrol.engine.execution import RunState
@@ -36,6 +37,7 @@ from labcontrol.gui import device_dialog, main_window
 from labcontrol.gui.device_dialog import DeviceDialog, Setup
 from labcontrol.io import serial_port
 from labcontrol.io.device import ChannelKind, ChannelSpec, DeviceState, Direction
+from labcontrol.io.deviceconfig import DeviceConfig
 from labcontrol.io.drivers import DriverRegistry, Target
 from labcontrol.io.simulated import GENERIC_CHANNELS
 
@@ -487,3 +489,16 @@ def test_slow_device_is_reported_in_the_status_bar(opened, qtbot, monkeypatch): 
     assert "略過" in label.text() and "趕不上" not in label.text()  # 停止後仍可查看
     assert device.state is DeviceState.OPEN
     assert Setup().driver == ""
+
+
+def test_saved_board_is_selected_and_read_again(dialog_of, qtbot, plug, tmp_path):  # noqa: F811
+    """序列埠驅動經由裝置設定使用；通道仍由控制板查得，而且不會自動連線。"""
+    library, board = DeviceLibrary(tmp_path), plug()
+    saved = library.add(DeviceConfig("桌上的板子", SERIAL, board.port))
+    dialog = dialog_of(library=library)
+    dialog.sources.kind.setCurrentIndex(dialog.sources.kind.findText("桌上的板子"))
+    assert dialog.sources.saved == saved and not dialog.connect_button.isEnabled()
+    assert "還沒有讀取裝置的通道" in dialog.message.text()
+    read(qtbot, dialog)
+    assert dialog.connect_button.isEnabled(), dialog.message.text()
+    assert dialog._device.channels and not dialog._device.simulated

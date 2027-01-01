@@ -207,7 +207,7 @@ class UserLibrary:
                 f"無法建立模組庫的資料夾「{self.folder}」：{error.strerror or error}",
                 fix=f"確認有寫入權限，或以環境變數 {FOLDER_VARIABLE} 指定其他資料夾",
             ) from error
-        return self._write(self._unused_path(name), text)
+        return self._write(unused_path(self.folder, name, SUFFIX), text)
 
     def revise(
         self,
@@ -261,14 +261,16 @@ class UserLibrary:
         )
         return module
 
-    def _unused_path(self, name: str) -> Path:
-        base = _FORBIDDEN.sub("_", name)[:_MAX_NAME_LENGTH]
-        if _RESERVED.fullmatch(base) or base.startswith("."):
-            base = f"_{base}"
-        path, number = self.folder / f"{base}{SUFFIX}", 2
-        while path.exists():
-            path, number = self.folder / f"{base}-{number}{SUFFIX}", number + 1
-        return path
+
+def unused_path(folder: Path, name: str, suffix: str) -> Path:
+    """由名稱決定還沒有使用的檔名；Windows 不能使用的字元換成底線。"""
+    base = _FORBIDDEN.sub("_", name)[:_MAX_NAME_LENGTH]
+    if _RESERVED.fullmatch(base) or base.startswith("."):
+        base = f"_{base}"
+    path, number = folder / f"{base}{suffix}", 2
+    while path.exists():
+        path, number = folder / f"{base}-{number}{suffix}", number + 1
+    return path
 
 
 def _revision_differs(module: UserModule, ref: LibraryRef) -> bool:

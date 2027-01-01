@@ -8,10 +8,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 @pytest.fixture(autouse=True)
 def own_user_library(monkeypatch, tmp_path_factory):
-    """測試不可讀寫使用者自己的模組庫與元件；還沒有建立的資料夾等於空的。"""
+    """測試不可讀寫使用者自己的模組庫、元件與裝置設定；還沒有建立的資料夾等於空的。"""
     folder = tmp_path_factory.getbasetemp() / "沒有模組庫"
     monkeypatch.setenv("LABCONTROL_LIBRARY", str(folder))
     monkeypatch.setenv("LABCONTROL_PARTS", str(folder / "沒有元件"))
+    monkeypatch.setenv("LABCONTROL_DEVICES", str(folder / "沒有裝置"))
 
 
 @pytest.fixture(autouse=True)

@@ -84,6 +84,7 @@ from labcontrol.gui.board_dialog import BoardDialog
 from labcontrol.gui.code_dialog import CodeDialog
 from labcontrol.gui.device_bar import DeviceBar
 from labcontrol.gui.device_dialog import DeviceDialog, Setup
+from labcontrol.gui.device_manager import DeviceManager
 from labcontrol.gui.diagram_view import EXTERNAL, DiagramView
 from labcontrol.gui.file_prompts import FilePrompts
 from labcontrol.gui.message_panel import MessagePanel
@@ -228,6 +229,8 @@ class MainWindow(FilePrompts, QMainWindow):
         self.settings_action.setIconText("模擬設定")
         self.settings_action.setToolTip("修改求解器、步長、結束時間與容許誤差（Ctrl+E）")
         self.board_action = action("由控制板計算控制器…", None, self._set_up_board)
+        self.devices_action = action("裝置管理…", None, self._manage_devices)
+        self.devices_action.setToolTip("新增、修改與刪除裝置設定，並查看驅動的情形；不會連線")
         self.store_action = action("存入模組庫…", None, self.diagram.canvas.request_store)
         self.store_action.setToolTip("把選取的子系統存成檔案，在其他模型重複使用")
         self.update_action = action("更新使用者模組…", None, self._update_modules)
@@ -251,7 +254,7 @@ class MainWindow(FilePrompts, QMainWindow):
         simulation = self.menuBar().addMenu("模擬")
         simulation.addActions(controls)
         simulation.addSeparator()
-        simulation.addActions([self.settings_action, self.board_action])
+        simulation.addActions([self.settings_action, self.board_action, self.devices_action])
         simulation.addSeparator()
         simulation.addActions([self.next_action, self.previous_action])
         simulation.addSeparator()
@@ -1094,6 +1097,12 @@ class MainWindow(FilePrompts, QMainWindow):
         dialog.deleteLater()
         if accepted:
             self.device_bar.use(dialog.connection)
+
+    def _manage_devices(self) -> None:
+        """不需要模型，也不影響目前的連線。"""
+        dialog = DeviceManager(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _device_changed(self) -> None:
         """連線改變時，重新檢查模型能否使用裝置，並固定倍速。"""

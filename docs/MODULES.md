@@ -206,7 +206,7 @@
 
 類比與 PWM 通道可以套用[校正](USER_GUIDE.md#校正與工程單位換算)，以物理量讀寫並填寫限制（`io/calibration.py`，M7-3a，`test_calibration.py`），由「連接裝置」的「校正…」設定（M7-3b，`test_calibration_gui.py`）；尚未實機驗證。
 
-驅動、位址、通道的對應與校正可以存成[裝置設定檔](USER_GUIDE.md#裝置設定檔)（`io/deviceconfig.py`，M7-4a，`test_deviceconfig.py`）；目前只能以 Python 與命令列使用，尚未實機驗證。
+驅動、位址、通道的對應與校正可以存成[裝置設定檔](USER_GUIDE.md#裝置設定檔)（`io/deviceconfig.py`，M7-4a，`test_deviceconfig.py`），由「裝置管理」編輯並在「連接裝置」選用（M7-4b，`test_device_manager.py`），也可以用 Python 與命令列；尚未實機驗證。
 
 控制板的[通訊協定](PROTOCOL.md)（M7a-5，`test_protocol.py`）在電腦上與 Uno 的模擬器中測試過，尚未實機驗證，由序列埠驅動使用。
 
