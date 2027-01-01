@@ -204,7 +204,7 @@
 
 所有輸出都經過安全管理（`io/safety.py`，M7a-2，`test_safety.py`）；它只以模擬裝置測試過，尚未實機驗證。沒有看門狗的裝置只能讀取（M7-1）。依實際時間讀寫由軟即時執行負責（`engine/realtime.py`，M7a-3，`test_realtime.py`），同樣尚未實機驗證。
 
-類比與 PWM 通道可以套用[校正](USER_GUIDE.md#校正與工程單位換算)，以物理量讀寫並填寫限制（`io/calibration.py`，M7-3a，`test_calibration.py`）；目前只能以 Python 使用，尚未實機驗證。
+類比與 PWM 通道可以套用[校正](USER_GUIDE.md#校正與工程單位換算)，以物理量讀寫並填寫限制（`io/calibration.py`，M7-3a，`test_calibration.py`），由「連接裝置」的「校正…」設定（M7-3b，`test_calibration_gui.py`）；尚未實機驗證。
 
 控制板的[通訊協定](PROTOCOL.md)（M7a-5，`test_protocol.py`）在電腦上與 Uno 的模擬器中測試過，尚未實機驗證，由序列埠驅動使用。
 

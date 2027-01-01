@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from labcontrol.apps.background import Lookup
+from labcontrol.apps.calibration_tool import convertible, measurable
 from labcontrol.apps.hardware import (
     Choice,
     Connection,
@@ -36,7 +37,10 @@ from labcontrol.apps.hardware import (
 )
 from labcontrol.apps.paramtext import exact_number, normalized, parse_number
 from labcontrol.core.errors import LabControlError, visible
+from labcontrol.core.units import same_unit
+from labcontrol.gui.calibration_dialog import CalibrationDialog
 from labcontrol.gui.labels import Hint, plain_label
+from labcontrol.io.calibration import CalibratedDevice, Calibration
 from labcontrol.io.device import ChannelKind, ChannelSpec, Device
 from labcontrol.io.drivers import Driver, DriverRegistry, Target, load_drivers
 from labcontrol.io.safety import OutputLimit
@@ -56,7 +60,7 @@ _ABOUT_REAL = (
 _SIMULATED = ""
 _DISABLED = "停用："
 _POLL_MS = 50
-_HEADERS = ("模型的通道", "裝置的通道", "安全值", "下限", "上限", "每秒最多改變")
+_HEADERS = ("模型的通道", "裝置的通道", "校正", "安全值", "下限", "上限", "每秒最多改變")
 _TIMEOUT = "命令時限"
 
 
@@ -70,6 +74,7 @@ class Setup:
     driver: str = _SIMULATED  # 驅動的代號
     address: str = ""
     device: Device | None = None  # 讀取過通道的實機；重新連線時由驅動確認仍是同一塊
+    calibrations: Mapping[str, Calibration] = field(default_factory=dict)  # 鍵是裝置的通道
 
 
 class _Row:
@@ -87,9 +92,20 @@ class _Row:
         self.channel = QComboBox()
         self.channel.addItem("請選擇", None)
         # 種類相同但範圍不合的也列出，選擇後會說明原因。
-        self.channels = {c.name: c for c in channels if need.usable_kind(c)}
-        for name in self.channels:
-            self.channel.addItem(name, name)
+        usable = [c for c in channels if need.usable_kind(c)]
+        self.direct = bool(usable)  # 有種類相同的通道
+        self.adjustable = wanted.kind is ChannelKind.ANALOG
+        if self.adjustable and need.writes:  # PWM 校正後可以當作類比輸出
+            usable += [c for c in channels if c.kind is ChannelKind.PWM]
+        self.channels = {c.name: c for c in usable}
+        for name, channel in self.channels.items():
+            pwm = channel.kind is ChannelKind.PWM and self.adjustable
+            self.channel.addItem(f"{name}（PWM，以校正換算）" if pwm else name, name)
+        self.scaled: ChannelSpec | None = None  # 校正後的通道，沒有校正時是 None
+        self.calibrate = QPushButton()
+        self.calibrate.setAutoDefault(False)
+        self.calibrate.setAccessibleName(f"{need.name} 的校正")
+        self.raw_unit = QLabel()
         self.channel.setAccessibleName(f"{need.name} 的裝置通道")
         self.fields: dict[str, QWidget] = {}
         if not (need.writes or simulated):
@@ -119,10 +135,35 @@ class _Row:
         self.titles = titles
         for name, box in self.fields.items():
             box.setAccessibleName(f"{need.name} 的{titles[name]}")
+        self.show_calibration(None)
 
     @property
     def chosen(self) -> ChannelSpec | None:
         return self.channels.get(self.channel.currentData())
+
+    def show_calibration(self, calibration: Calibration | None) -> None:
+        chosen = self.chosen
+        self.calibrate.setEnabled(chosen is not None and measurable(chosen))
+        self.calibrate.setText("校正…" if calibration is None else "已校正…")
+        text = "以標準器量得的值，把通道的原始值換算成模型使用的物理量"
+        if calibration is not None:
+            text = "\n".join(calibration.describe())
+        self.calibrate.setToolTip(visible(text).replace("&", "&amp;").replace("<", "&lt;"))
+        unit = "" if chosen is None or chosen.unit in (None, "1") else f"{chosen.unit}，"
+        self.raw_unit.setText("" if calibration is None else f"{unit}校正前的原始值")
+
+    def advice(self) -> str:
+        """改用校正就能解決時，加在修正方式後面的說明。"""
+        wanted, chosen = self.need.points[0].wanted, self.chosen
+        if not self.adjustable or self.scaled is not None:
+            return ""
+        if chosen is None:
+            return "" if self.direct or not self.channels else "；也可以選擇 PWM 通道並加以校正"
+        if self.need.usable_kind(chosen) and same_unit(chosen.unit, wanted.unit):
+            return ""
+        return "；或按「校正…」，以標準器量得的值換算" + (
+            "" if wanted.unit == "1" else f"成 {wanted.unit}"
+        )
 
     def text(self, name: str) -> str:
         box = self.fields[name]
@@ -136,8 +177,8 @@ class _Row:
             box.setText(text)
 
     def show_range(self) -> None:
-        """上下限留白時使用裝置的範圍，因此以淡色顯示它。"""
-        channel = self.chosen
+        """上下限留白時使用通道的範圍，因此以淡色顯示它；校正後是物理量。"""
+        channel = self.scaled or self.chosen
         for name in ("minimum", "maximum"):
             if name in self.fields:
                 text = "" if channel is None else exact_number(float(getattr(channel, name)))
@@ -171,7 +212,7 @@ class _Row:
             return OutputLimit(safe=text == "true")
         limit = OutputLimit(*(number(name) for name in ("safe", "minimum", "maximum", "rate")))
         if len(problems) > before:
-            channel = self.chosen
+            channel = self.scaled or self.chosen
             return OutputLimit(0.0 if channel is None else channel.minimum, rate=math.inf)
         return limit
 
@@ -405,8 +446,11 @@ class DeviceDialog(QDialog):
         self._device: Device | None = None  # 表格目前使用的裝置
         self._fields = dict(setup.fields)
         self._chosen: dict[_Identity, Mapping[str, str]] = {}  # 各個裝置選過的通道
+        self._calibrations: dict[_Identity, dict[str, Calibration]] = {}  # 各個裝置的校正
         if self.sources.device is not None:
-            self._chosen[_identity(self.sources.device)] = setup.channels
+            identity = _identity(self.sources.device)
+            self._chosen[identity] = setup.channels
+            self._calibrations[identity] = dict(setup.calibrations)
         self.rows: dict[str, _Row] = {}
         self._suggested = exact_number(suggested_timeout(found))
         self.timeout = QLineEdit(self._suggested if setup.timeout is None else setup.timeout)
@@ -477,6 +521,7 @@ class DeviceDialog(QDialog):
             for box in (row.channel, *row.fields.values()):
                 signal = box.activated if isinstance(box, QComboBox) else box.textEdited
                 signal.connect(self._explain)
+            row.calibrate.clicked.connect(lambda _=False, row=row: self._calibrate(row))
         table = self._table()
         table.setEnabled(device is not None)
         self._area.setWidget(table)
@@ -490,16 +535,19 @@ class DeviceDialog(QDialog):
         for number, row in enumerate(self.rows.values(), 1):
             grid.addWidget(row.label, number, 0)
             grid.addWidget(row.channel, number, 1)
+            if row.adjustable:
+                grid.addWidget(row.calibrate, number, 2)
             if not row.need.writes:
                 line = QHBoxLayout()
                 if "reading" in row.fields:
                     line.addWidget(QLabel("模擬裝置固定傳回"))
                     line.addWidget(row.fields["reading"])
+                    line.addWidget(row.raw_unit)
                 else:
                     line.addWidget(QLabel("由裝置讀取"))
                 line.addStretch(1)
-                grid.addLayout(line, number, 2, 1, len(_HEADERS) - 2)
-            for column, name in enumerate(("safe", "minimum", "maximum", "rate"), 2):
+                grid.addLayout(line, number, 3, 1, len(_HEADERS) - 3)
+            for column, name in enumerate(("safe", "minimum", "maximum", "rate"), 3):
                 if name in row.fields:
                     grid.addWidget(row.fields[name], number, column)
         grid.setRowStretch(len(self.rows) + 1, 1)
@@ -524,20 +572,74 @@ class DeviceDialog(QDialog):
             driver,
             address,
             None if self._simulating else self._device,
+            dict(self._applied),
         )
 
-    def _examine(self) -> tuple[dict[str, Choice], float, list[Issue]]:
-        """選擇、命令時限與全部的問題。"""
+    @property
+    def _applied(self) -> dict[str, Calibration]:
+        """目前裝置的校正，鍵是裝置的通道；沒有選用的通道也保留。"""
         if self._device is None:
-            return {}, 0.0, [self.sources.issue]
+            return {}
+        return self._calibrations.setdefault(_identity(self._device), {})
+
+    def _calibrate(self, row: _Row) -> None:
+        """設定所選通道的校正。這時還沒有連線，因此沒有任何輸出。"""
+        channel, wanted = row.chosen, row.need.points[0].wanted
+        dialog = CalibrationDialog(
+            self._device, channel, wanted.unit, self._applied.get(channel.name), self
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            if dialog.calibration is None:
+                self._applied.pop(channel.name, None)
+            else:
+                self._applied[channel.name] = dialog.calibration
+        dialog.deleteLater()
+        self._explain()
+
+    def _prepared(self, problems: list[Issue]) -> Device:
+        """套用所選通道的校正；沒有校正時是原本的裝置。"""
+        device, used = self._device, {}
+        for row in self.rows.values():
+            row.scaled = None
+            name = None if row.chosen is None else row.chosen.name
+            calibration = self._applied.get(name) if row.adjustable else None
+            row.show_calibration(calibration)
+            if calibration is None:
+                continue
+            try:
+                found = CalibratedDevice(device, {name: calibration})
+            except LabControlError as error:
+                fix = "按「已校正…」修改或移除校正"
+                problems.append(
+                    Issue(f"不能套用校正：裝置的通道「{name}」{error.reason}", fix, row.need)
+                )
+                continue
+            used[name] = calibration
+            row.scaled = next(c for c in found.channels if c.name == name)
+        return CalibratedDevice(device, used) if used else device
+
+    def _examine(self) -> tuple[Device | None, dict[str, Choice], float, list[Issue]]:
+        """套用校正的裝置、選擇、命令時限與全部的問題。"""
+        if self._device is None:
+            return None, {}, 0.0, [self.sources.issue]
         problems: list[Issue] = []
+        device = self._prepared(problems)
         choices = {}
         for name, row in self.rows.items():
             limit = row.limit(problems) if row.need.writes else None
             if "reading" in row.fields:
                 try:
                     if row.chosen is not None:
-                        self._simulated.set_input(row.chosen.name, row.reading())
+                        value = row.reading()
+                        self._simulated.set_input(row.chosen.name, value)
+                        reason = (
+                            convertible(row.chosen, self._applied[row.chosen.name], value)
+                            if row.scaled is not None
+                            else ""
+                        )
+                        if reason:
+                            fix = "改成校正範圍以內的原始值，或修改校正"
+                            problems.append(Issue(f"模擬的讀值 {reason}", fix, row.need))
                 except LabControlError as error:
                     problems.append(
                         Issue(f"模擬的讀值不合規定：{error.reason}", error.fix, row.need)
@@ -549,15 +651,22 @@ class DeviceDialog(QDialog):
         except LabControlError as error:
             problems.append(Issue(error.reason, error.fix))
             timeout = suggested_timeout(self._found)
-        problems = [*check(self._found, self._device, choices, timeout), *problems]
+        advice = {name: row.advice() for name, row in self.rows.items()}
+        checked = [
+            replace(issue, fix=issue.fix + advice[issue.need.name])
+            if issue.need is not None
+            else issue
+            for issue in check(self._found, device, choices, timeout)
+        ]
+        problems = [*checked, *problems]
         order = {name: number for number, name in enumerate(self.rows)}
         problems.sort(key=lambda issue: -1 if issue.need is None else order[issue.need.name])
-        return choices, timeout, problems
+        return device, choices, timeout, problems
 
     def _explain(self) -> None:
+        problems = self._examine()[3]
         for row in self.rows.values():
             row.show_range()
-        problems = self._examine()[2]
         self._show_watchdog()
         self.connect_button.setEnabled(not problems)
         if self.sources.busy:
@@ -581,11 +690,11 @@ class DeviceDialog(QDialog):
         self.watchdog.setText(visible(self._device.describe_watchdog(timeout)))
 
     def accept(self) -> None:
-        choices, timeout, problems = self._examine()
+        device, choices, timeout, problems = self._examine()
         if problems:  # 按 Enter 也不可略過
             self._explain()
             return
-        self.connection = Connection(self._device, self._found, choices, command_timeout=timeout)
+        self.connection = Connection(device, self._found, choices, command_timeout=timeout)
         super().accept()
 
 

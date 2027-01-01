@@ -662,7 +662,8 @@ def test_a_model_can_be_connected():
     choices = {"IN0": Choice("AI0"), "OUT0": Choice("PWM0", OutputLimit(8, rate=100))}
     connection = Connection(device, found, choices)
     assert connection.describe_outputs() == (
-        "PWM0（模型的「OUT0」）：0 到 40 W，安全值 8 W，每秒最多改變：100 W",
+        "PWM0（模型的「OUT0」）：0 到 40 W，安全值 8 W，每秒最多改變：100 W\n"
+        "    換算後送到裝置的占空比：0 到 1，安全值 0.2（2026-12-31 校正，依據：測試用的數值，不是實測）",
     )
     connection.connect()
     assert connection.wait(LONG)

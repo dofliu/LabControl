@@ -580,6 +580,15 @@ class CalibratedDevice(Device):
         """套用的校正，鍵是通道名稱。"""
         return {name: scale.calibration for name, scale in self._scales.items()}
 
+    def raw_channel(self, name: str) -> ChannelSpec:
+        """校正前的通道規格。"""
+        self._scale_of(name)
+        return next(channel for channel in self._device.channels if channel.name == name)
+
+    def to_raw(self, name: str, value: float) -> float:
+        """物理量 ``value`` 對應的原始值，和 ``write`` 送到裝置的相同。"""
+        return self._scale_of(name).to_raw(value)
+
     def raw_range(self, name: str) -> tuple[float, float]:
         """校正後的通道實際使用的原始值：校正的範圍和裝置的範圍都允許的部分。"""
         scale = self._scale_of(name)

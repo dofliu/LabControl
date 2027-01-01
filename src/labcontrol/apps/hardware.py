@@ -10,10 +10,11 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
-from labcontrol.core.errors import LabControlError
+from labcontrol.core.errors import LabControlError, visible
 from labcontrol.engine.compiler import Plan
 from labcontrol.engine.realtime import Point, RealTime, mismatch, points_of
 from labcontrol.engine.simulation import SimulationError
+from labcontrol.io.calibration import CalibratedDevice
 from labcontrol.io.device import ChannelKind, ChannelSpec, Device, DeviceState, WatchdogError
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs
 from labcontrol.io.simulated import GENERIC_CHANNELS
@@ -286,7 +287,7 @@ class Connection:
         return self._device.describe_watchdog(self.outputs.command_timeout)
 
     def describe_outputs(self) -> tuple[str, ...]:
-        """每個輸出的通道與限制，供操作者在啟用前核對。"""
+        """每個輸出的通道與限制，供操作者在啟用前核對。校正過的通道另外列出對應的原始值。"""
         lines = []
         names = {channel: name for name, channel in self._wiring.items()}
         channels = self.outputs.channels
@@ -302,8 +303,25 @@ class Connection:
                     f"{limit.minimum:g} 到 {limit.maximum:g}{unit}，"
                     f"安全值 {limit.safe:g}{unit}{stops}，每秒最多改變：{rate}"
                 )
+            text += self._describe_raw(name, limit)
             lines.append(f"{name}（模型的「{names[name]}」）：{text}")
         return tuple(lines)
+
+    def _describe_raw(self, name: str, limit: OutputLimit) -> str:
+        """校正過的輸出實際送到裝置的值，以及校正的日期與依據；沒有校正時是空的。"""
+        device = self._device
+        if not isinstance(device, CalibratedDevice) or name not in device.calibrations:
+            return ""
+        calibration, channel = device.calibrations[name], device.raw_channel(name)
+        low, high = sorted(device.to_raw(name, x) for x in (limit.minimum, limit.maximum))
+        unit = "" if channel.unit == "1" else f" {channel.unit}"
+        what = "占空比" if channel.kind is ChannelKind.PWM else "原始值"
+        return (
+            f"\n    換算後送到裝置的{what}：{low:g} 到 {high:g}{unit}，"
+            f"安全值 {device.to_raw(name, limit.safe):g}{unit}"
+            f"（{calibration.day.isoformat()} 校正，依據："
+            f"{' '.join(visible(calibration.basis).split())}）"
+        )
 
     def realtime(self, plan: Plan) -> RealTime:
         """供 ``Execution`` 使用的設定。連線後模型又加入其他通道時丟出錯誤。"""
