@@ -59,7 +59,7 @@
 | 訊號處理 | [移動平均](blocks/signal.md) | 完成 | `test_signal_processing.py`、`test_controller_code.py` | 不適用 | M4-10a、M4-10b |
 | 訊號處理 | [RMS](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
 | 訊號處理 | [峰值](blocks/signal.md) | 完成 | `test_signal_processing.py` | 不適用 | M4-10a |
-| 感測與致動 | [位置伺服](blocks/actuators.md) | 完成 | `test_actuators.py` | 尚未和實體比對 | R3-5 |
+| 感測與致動 | [位置伺服](blocks/actuators.md) | 完成 | `test_actuators.py` | 尚未和實體比對 | R3-5、M6-10 |
 | 感測與致動 | [感測器特性](blocks/sensors.md) | 完成 | `test_sensors.py` | 尚未和實體比對 | M6-9a |
 | 感測與致動 | [編碼器](blocks/encoder.md) | 完成 | `test_encoder.py` | 尚未和實體比對 | M6-9b |
 | 感測與致動 | [編碼器換算](blocks/encoder.md) | 完成 | `test_encoder.py` | 尚未和實體比對 | M6-9b |

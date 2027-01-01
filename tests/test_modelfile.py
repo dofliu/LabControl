@@ -227,6 +227,8 @@ CASES = [
             "period": 0.05,
             "offset": 0.01,
             "initial_angle": 0.2,
+            "signs": "-+",
+            "stall_torque": Quantity(20, "kgf*cm"),
         },
     ),
     *(

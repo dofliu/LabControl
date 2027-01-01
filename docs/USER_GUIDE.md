@@ -533,7 +533,7 @@ labcontrol run examples/dc_motor_speed.lcmodel -o 輸出
 - [輸出](blocks/output.md)：示波器資料、終端、記錄到工作區。
 - [控制器](blocks/control.md)：PID、狀態回授、狀態估計（觀測器與卡爾曼濾波）。
 - [訊號處理](blocks/signal.md)：濾波器、二階區段濾波器、FIR 濾波器、移動平均、RMS、峰值。
-- [致動](blocks/actuators.md)：位置伺服。在模組面板中列在「感測與致動」。
+- [致動](blocks/actuators.md)：位置伺服，可以加上負載力矩：負載使轉速下降，超過堵轉力矩時被推動。在模組面板中列在「感測與致動」。
 - [感測](blocks/sensors.md)：感測器特性，把真實值變成有倍率誤差、偏移、[雜訊](blocks/sources.md#雜訊-noise)、延遲、解析度與範圍的讀值，接在受控體與控制器之間。同樣列在「感測與致動」。
 - [編碼器](blocks/encoder.md)：把角度換成計數，包含解析度、方向與溢位；以及把計數換算成連續的角度與轉速。同樣列在「感測與致動」。
 - [IMU](blocks/imu.md)：裝在單擺、滑車等平面運動物體上的加速度計與陀螺儀，讀值包含重力與安裝位置造成的加速度；誤差與雜訊由感測器特性加上。同樣列在「感測與致動」。
