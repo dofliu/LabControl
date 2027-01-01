@@ -26,7 +26,7 @@ from labcontrol.apps.controller_code import (
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.model import Model
 from labcontrol.core.modelfile import SimulationSettings
-from labcontrol.gui.device_dialog import Setup, Sources
+from labcontrol.gui.device_dialog import Selection, Sources
 from labcontrol.gui.labels import Hint, plain_label
 from labcontrol.io.drivers import DriverRegistry, load_drivers
 
@@ -75,7 +75,7 @@ class BoardDialog(QDialog):
         self.sources = Sources(
             load_drivers() if drivers is None else drivers,
             None,
-            Setup(driver=choice.driver, address=choice.address),
+            Selection(driver=choice.driver, address=choice.address),
         )
         self.message = Hint()
         self.message.setAlignment(Qt.AlignmentFlag.AlignTop)

@@ -158,7 +158,7 @@ def test_known_gain_and_offset_from_reading_to_output(window, qtbot, tmp_path, m
         assert "單位是 K，但裝置的通道「AI0」是 V" in text and "按「校正…」" in text
         assert "換算成 W" in text and not dialog.connect_button.isEnabled()
         during(qtbot, dialog, "IN0", sensor(qtbot))
-        assert opens == [["AI0"]] * 4 and dialog._device.state is DeviceState.CLOSED
+        assert opens == [["AI0"]] * 4 and dialog.slots[0].device.state is DeviceState.CLOSED
         during(qtbot, dialog, "OUT0", heater(qtbot))
         assert len(opens) == 4 and writes == []  # 校正期間沒有選用輸出，也沒有寫入
         assert dialog.rows["IN0"].calibrate.text() == "已校正…"
@@ -441,8 +441,8 @@ def test_pwm_is_offered_when_there_is_no_analog_output(qtbot, monkeypatch):
     """Uno 等板子沒有類比輸出。"""
 
     class Board(SimulatedDevice):
-        def __init__(self, channels):
-            super().__init__(channels=[c for c in channels if not c.name.startswith("AO")])
+        def __init__(self, name, channels):
+            super().__init__(name, [c for c in channels if not c.name.startswith("AO")])
 
     monkeypatch.setattr(device_dialog, "SimulatedDevice", Board)
     dialog = DeviceDialog(found_of(("analog_output", "AO0")))
@@ -459,7 +459,7 @@ def test_calibration_that_no_longer_fits_is_explained(qtbot):
     wrong = calibrate(
         Method.TWO_POINT, [1, 2], [300, 400], raw_unit="V", unit="K", day=DAY, basis="示範"
     )
-    dialog._applied["T"] = wrong
+    dialog.applied(dialog.slots[0])["T"] = wrong
     dialog._explain()
     assert "不能套用校正" in dialog.message.text() and "移除校正" in dialog.message.text()
     assert not dialog.connect_button.isEnabled()

@@ -34,7 +34,7 @@ from labcontrol.core.registry import PluginProblem
 from labcontrol.engine.execution import RunState
 from labcontrol.engine.pacing import CycleStats
 from labcontrol.gui import device_dialog, main_window
-from labcontrol.gui.device_dialog import DeviceDialog, Setup
+from labcontrol.gui.device_dialog import DeviceDialog, Selection
 from labcontrol.io import serial_port
 from labcontrol.io.device import ChannelKind, ChannelSpec, DeviceState, Direction
 from labcontrol.io.deviceconfig import DeviceConfig
@@ -388,7 +388,7 @@ def test_limits_are_kept_but_channels_are_chosen_again(dialog_of, qtbot, plug): 
     assert "reading" not in rows["Z"].fields
     enter(dialog, X={"channel": "AO0"}, Z={"channel": "AI3"})
     read(qtbot, dialog)  # 同一塊控制板重新讀取，保留選擇
-    assert dialog.setup.channels == {"X": "AO0", "AO1": "AO1", "Z": "AI3"}
+    assert dialog.setup.devices[0].channels == {"X": "AO0", "AO1": "AO1", "Z": "AI3"}
     real = dialog.setup
     again = dialog_of(found, real)
     assert again.setup == real and again.connect_button.isEnabled()
@@ -488,7 +488,7 @@ def test_slow_device_is_reported_in_the_status_bar(opened, qtbot, monkeypatch): 
     wait_for(qtbot, opened, RunState.STOPPED)
     assert "略過" in label.text() and "趕不上" not in label.text()  # 停止後仍可查看
     assert device.state is DeviceState.OPEN
-    assert Setup().driver == ""
+    assert Selection().driver == ""
 
 
 def test_saved_board_is_selected_and_read_again(dialog_of, qtbot, plug, tmp_path):  # noqa: F811
@@ -501,4 +501,4 @@ def test_saved_board_is_selected_and_read_again(dialog_of, qtbot, plug, tmp_path
     assert "還沒有讀取裝置的通道" in dialog.message.text()
     read(qtbot, dialog)
     assert dialog.connect_button.isEnabled(), dialog.message.text()
-    assert dialog._device.channels and not dialog._device.simulated
+    assert dialog.slots[0].device.channels and not dialog.slots[0].device.simulated

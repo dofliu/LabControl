@@ -213,6 +213,7 @@ def create_device(
             _gather_secrets(driver, secrets or {}, os.environ if environ is None else environ),
         )
     )
+    device.name = config.name  # 通道由裝置查得的驅動不知道使用者取的名稱；同時使用多個時以它分辨
     return CalibratedDevice(device, config.calibrations) if config.calibrations else device
 
 

@@ -441,7 +441,7 @@ def test_existing_drivers_work_unchanged_with_calibrations():
         dump_config(DeviceConfig("板", "sample.board", "P1", 0.3, calibrations={"AI0": line()}))
     )
     device = create_device(config, Board())
-    assert device.name == "P1" and device.timeout == 0.3
+    assert device.name == "板" and device.timeout == 0.3  # 使用者取的名稱
     with device.connect("AI0"):
         assert device.read().values["AI0"] == 273.15
     wrong = DeviceConfig("板", "sample.board", "P1", calibrations={"AI9": line()})

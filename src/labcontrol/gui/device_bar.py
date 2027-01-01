@@ -12,6 +12,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from labcontrol.apps.checking import Notice
-from labcontrol.apps.hardware import Connection, ConnectionStatus
+from labcontrol.apps.hardware import Connection, ConnectionStatus, DeviceStatus
 from labcontrol.core.errors import visible
 from labcontrol.core.model import Severity
 from labcontrol.gui.panel_item import Text
@@ -33,7 +34,8 @@ STOP_KEY = "F12"
 _REFRESH_MS = 50
 _PATIENCE = 10  # 剛送出的安全值還沒確認時，過了這麼多次更新才警告，避免每次停止都閃過警告
 _UNSURE_FIX = "先切斷設備的動力，再檢查接線與電源"
-_UNSURE = f"無法確認裝置已收到安全值，實際的輸出不明\n修正方式：{_UNSURE_FIX}"
+_PER_ROW = 3  # 有多個裝置時，每一列顯示的個數
+_NAME_WIDTH = 180  # 裝置名稱的寬度上限（點），超過時省略，全名在提示中
 # 底色都夠深，可以使用白字；意義另外以文字表示，不只靠顏色。
 _GRAY, BLUE, _ORANGE, _RED = "#616161", "#1565c0", "#b53d00", "#b71c1c"
 
@@ -54,6 +56,68 @@ class Badge(QLabel):
                 f"background: {color}; color: white; font-weight: bold;"
                 "border-radius: 4px; padding: 4px 8px;"
             )
+
+
+def _plain(text: str) -> str:
+    """提示會自動判斷是否為 HTML，因此先跳脫。"""
+    return visible(text).replace("&", "&amp;").replace("<", "&lt;")
+
+
+def _quoted(names: tuple[str, ...]) -> str:
+    """有多個裝置時才列出名稱。"""
+    return "、".join(f"「{name}」" for name in names)
+
+
+class _Members(QWidget):
+    """同時使用多個裝置時，分別顯示每個裝置的情形；只有一個時不顯示。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.badges: list[Badge] = []
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setColumnStretch(_PER_ROW, 1)
+        self.hide()
+
+    def show_devices(self, devices: tuple[DeviceStatus, ...], alarmed: bool) -> None:
+        """``alarmed`` 是等待確認安全值的時間已經太久。"""
+        if len(devices) < 2:
+            devices = ()
+        while len(self.badges) < len(devices):
+            badge, number = Badge(), len(self.badges)
+            self._grid.addWidget(badge, number // _PER_ROW, number % _PER_ROW)
+            self.badges.append(badge)
+        for number, badge in enumerate(self.badges):
+            badge.setVisible(number < len(devices))
+            if number < len(devices):
+                self._show_one(badge, devices[number], alarmed)
+        self.setVisible(bool(devices))
+
+    def _show_one(self, badge: Badge, device: DeviceStatus, alarmed: bool) -> None:
+        text, color = device.link.label, _GRAY
+        if device.link is DeviceState.LOST:
+            text, color = device.link.label, _RED
+            if device.uncertain:
+                text += "，輸出不明"
+        elif device.uncertain:
+            text, color = ("輸出不明", _RED) if alarmed else ("正在確認安全值", _GRAY)
+        elif device.link is DeviceState.OPEN:
+            if not device.writes:
+                text = "已連線，只讀取"
+            elif device.output is OutputState.ENABLED:
+                text, color = f"● {device.output.label}", _ORANGE
+            else:
+                color = _RED if device.output is OutputState.STOPPED else _GRAY
+                text = device.output.label
+        elide = Qt.TextElideMode.ElideMiddle
+        name = badge.fontMetrics().elidedText(visible(device.device), elide, _NAME_WIDTH)
+        where = "模擬" if device.simulated else "實機"
+        badge.show_text(f"{name}（{where}）：{text}", color)
+        about = device.verification if not device.simulated else "不會輸出到任何硬體"
+        lines = [f"{device.device}：{about}"]
+        if device.reason and device.writes:
+            lines.append(device.reason)
+        badge.setToolTip(_plain("\n".join(lines)))
 
 
 def stop_button(press: Callable[[], None]) -> QPushButton:
@@ -115,6 +179,7 @@ class DeviceBar(QWidget):
         self._status: ConnectionStatus | None = None
         self._pressed = False  # 按過緊急停止，還沒有解除
         self._unsure = False  # 先前的連線結束時，輸出不明
+        self._doubtful: tuple[str, ...] = ()  # 有多個裝置時，輸出不明的裝置
         self._waited = 0  # 等待裝置確認安全值時，已更新的次數
         self._error: Exception | None = None  # 最近一次動作失敗的原因，下一個動作開始時清除
         self._active = self._ready = False
@@ -131,8 +196,12 @@ class DeviceBar(QWidget):
         self.link_button.clicked.connect(self._toggle_link)
         self.output_button.clicked.connect(self._toggle_output)
         self.reset_button.clicked.connect(self.reset)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
+        self.members = _Members()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 4, 8, 4)
+        layout = QHBoxLayout()
+        outer.addLayout(layout)
+        outer.addWidget(self.members)
         for widget in (self.mode, self.link_button, self.output, self.output_button):
             layout.addWidget(widget)
         layout.addWidget(self.reset_button)
@@ -186,9 +255,12 @@ class DeviceBar(QWidget):
         """需要處理的問題；沒有連線成功時說明原因。"""
         status, found = self._status, []
         if self._alarmed:
-            found.append(Notice(Severity.ERROR, _UNSURE))
+            text = f"無法確認裝置{_quoted(self._doubtful)}已收到安全值，實際的輸出不明"
+            found.append(Notice(Severity.ERROR, visible(f"{text}\n修正方式：{_UNSURE_FIX}")))
         if status is not None and status.link is DeviceState.LOST:
-            text = "裝置連線中斷\n修正方式：按「中斷連線」，檢查後重新連接"
+            lost = tuple(d.device for d in status.devices if d.link is DeviceState.LOST)
+            where = visible(_quoted(lost)) if len(status.devices) > 1 else ""
+            text = f"裝置{where}連線中斷\n修正方式：按「中斷連線」，檢查後重新連接"
             found.append(Notice(Severity.ERROR, text))
         if self._error is not None and not (
             self._alarmed and isinstance(self._error, UnsafeStateError)
@@ -256,18 +328,26 @@ class DeviceBar(QWidget):
     def _toggle_output(self) -> None:
         if self._status.output is OutputState.ENABLED:
             self.connection.disable()
-        elif self._status.simulated or self._confirmed():
+        elif not self._real_outputs() or self._confirmed():
             self.connection.enable()
         self.refresh()
 
+    def _real_outputs(self) -> tuple[DeviceStatus, ...]:
+        """會輸出的實機；只讀取的不必在啟用前核對。"""
+        return tuple(d for d in self._status.devices if d.writes and not d.simulated)
+
     def _confirmed(self) -> bool:
         """實機啟用輸出前，請操作者核對；詢問期間情形改變時，視為沒有同意。"""
-        connection, status = self.connection, self._status
+        connection = self.connection
+        names = "、".join(f"「{d.device}」（{d.verification}）" for d in self._real_outputs())
+        watchdog = connection.describe_watchdog()
+        if len(connection.devices) > 1:
+            watchdog = "\n" + "\n".join(f"・{line}" for line in watchdog.split("\n"))
         outputs = "\n".join(f"・{line}" for line in connection.describe_outputs())
         text = (
-            f"啟用後，命令會送到實際的硬體「{status.device}」（{status.verification}）。\n\n"
+            f"啟用後，命令會送到實際的硬體{names}。\n\n"
             f"{outputs}\n\n"
-            f"看門狗：{connection.describe_watchdog()}。\n\n"
+            f"看門狗：{watchdog}。\n\n"
             "確認以下各項後才啟用：\n"
             "・接線、電源與上列的限制都已由人員檢查\n"
             "・設備的動作範圍內沒有人\n"
@@ -309,6 +389,9 @@ class DeviceBar(QWidget):
         else:
             self._waited += 1
         if status is not None:
+            doubtful = tuple(d.device for d in status.devices if d.uncertain)
+            if doubtful or not self._unsure:
+                self._doubtful = doubtful if len(status.devices) > 1 else ()
             if status.error is not None:
                 self._error = status.error
             elif status.busy:
@@ -350,11 +433,13 @@ class DeviceBar(QWidget):
             self.mode.show_text("模擬值", _GRAY)
             self.mode.setToolTip("硬體 I/O 模組使用模型中的模擬值，不使用裝置")
         else:
-            text = "模擬裝置" if status.simulated else f"實機（{status.verification}）"
+            real = dict.fromkeys(d.verification for d in status.devices if not d.simulated)
+            text = f"實機（{'；'.join(real)}）" if real else "模擬裝置"
             self.mode.show_text(text, BLUE if status.simulated else _ORANGE)
-            tip = "不會輸出到任何硬體" if status.simulated else "會輸出到實際的硬體"
-            name = visible(status.device).replace("&", "&amp;").replace("<", "&lt;")
-            self.mode.setToolTip(f"{name}：{tip}")
+            tip = "只讀取實際的硬體，不會輸出" if real else "不會輸出到任何硬體"
+            if self._real_outputs():
+                tip = "會輸出到實際的硬體"
+            self.mode.setToolTip(f"{_plain(status.device)}：{tip}")
         enabled = status is not None and status.output is OutputState.ENABLED
         self.output.setVisible(status is not None or stopped or self._alarmed)
         if self._alarmed:  # 命令已擋下，但不可標示成「輸出關閉」
@@ -382,6 +467,7 @@ class DeviceBar(QWidget):
         )
         self.reset_button.setVisible(stopped)
         self.reset_button.setEnabled(status is None or not status.busy)
+        self.members.show_devices(() if status is None else status.devices, self._alarmed)
         self._show_detail(status)
 
     def _link_hint(self, status: ConnectionStatus | None) -> str:

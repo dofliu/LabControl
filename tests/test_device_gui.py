@@ -20,7 +20,7 @@ from labcontrol.core.units import Quantity
 from labcontrol.engine.compiler import compile_model
 from labcontrol.engine.execution import RunState
 from labcontrol.gui import device_dialog
-from labcontrol.gui.device_dialog import DeviceDialog, Setup
+from labcontrol.gui.device_dialog import DeviceDialog, Selection, Setup
 from labcontrol.gui.main_window import SPEEDS, MainWindow
 from labcontrol.io.device import DeviceState, Watchdog
 from labcontrol.io.safety import OutputLimit, OutputState, UnsafeStateError
@@ -612,7 +612,7 @@ def test_dialog_passes_exactly_what_was_entered(qtbot):
             math.inf if rate is None else rate,
         )
         assert outputs._outputs[pins[1]].safe is truth
-        device = dialog._device
+        device = dialog.slots[0].device
         device.connect(pins[2])
         assert device.read(pins[2]).values[pins[2]] == reading
         device.close()
@@ -620,7 +620,7 @@ def test_dialog_passes_exactly_what_was_entered(qtbot):
         again = DeviceDialog(found, dialog.setup)
         qtbot.addWidget(again)
         assert again.setup == dialog.setup and again.connect_button.isEnabled()
-    assert Setup() == Setup({}, {}, None)
+    assert Setup() == Setup((Selection(),), {}, {}, None)
     assert OutputLimit(safe=0.0).rate is None  # 沒有預設的變化率
 
 

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -64,29 +65,44 @@ _ABOUT_REAL = (
     "軟體的緊急停止不能取代實體急停。"
 )
 _ABOUT_SAVED = (
-    "這個裝置在這台電腦中模擬，不會輸出到任何硬體；通道與讀值來自「裝置管理」中的設定。\n"
+    "裝置在這台電腦中模擬，不會輸出到任何硬體；裝置設定的通道與讀值來自「裝置管理」中的設定。\n"
     "連線後輸出保持關閉，按「啟用輸出」才會送出命令。軟體的緊急停止不能取代實體急停。"
+)
+_ABOUT_SEVERAL = (
+    "每個通道選擇由哪個裝置提供。任何一個裝置失敗時，全部裝置都送出安全值並關閉輸出；"
+    "各裝置依序讀寫，取樣的時刻不同。"
 )
 _SIMULATED = ""
 _SAVED = "裝置設定："  # 後面是設定檔的路徑
 _DISABLED = "停用："
 _POLL_MS = 50
-_HEADERS = ("模型的通道", "裝置的通道", "校正", "安全值", "下限", "上限", "每秒最多改變")
+_HEADERS = ("模型的通道", "裝置", "裝置的通道", "校正", "安全值", "下限", "上限", "每秒最多改變")
 _TIMEOUT = "命令時限"
 
 
 @dataclass(frozen=True)
-class Setup:
-    """使用者填寫的內容（欄位的文字），下次開啟時填回。鍵是模型的通道名稱與欄位。"""
+class Selection:
+    """選擇的一個裝置，以及由它提供的通道（模型的通道 → 裝置的通道）。"""
 
     channels: Mapping[str, str] = field(default_factory=dict)
-    fields: Mapping[tuple[str, str], str] = field(default_factory=dict)
-    timeout: str | None = None  # 使用者沒有改過時是 None，改用建議值
     driver: str = _SIMULATED  # 驅動的代號
     address: str = ""
     device: Device | None = None  # 讀取過通道的實機；重新連線時由驅動確認仍是同一塊
     calibrations: Mapping[str, Calibration] = field(default_factory=dict)  # 鍵是裝置的通道
     digest: str | None = None  # 裝置設定檔的內容；之後改過時，改用檔案中的校正
+
+
+@dataclass(frozen=True)
+class Setup:
+    """使用者填寫的內容（欄位的文字），下次開啟時填回。``fields`` 的鍵是模型的通道名稱與欄位。
+
+    ``owners`` 是提供模型各通道的裝置在 ``devices`` 中的位置；沒有列出的使用第一個。
+    """
+
+    devices: tuple[Selection, ...] = (Selection(),)
+    owners: Mapping[str, int] = field(default_factory=dict)
+    fields: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    timeout: str | None = None  # 使用者沒有改過時是 None，改用建議值
 
 
 class _Row:
@@ -101,6 +117,8 @@ class _Row:
         self.label.setWordWrap(False)
         names = "、".join(dict.fromkeys(point.name for point in need.points))
         self.label.setToolTip(visible(f"模組：{names}").replace("&", "&amp;").replace("<", "&lt;"))
+        self.device = QComboBox()  # 只有一個裝置時不顯示
+        self.device.setAccessibleName(f"{need.name} 使用的裝置")
         self.channel = QComboBox()
         self.channel.addItem("請選擇", None)
         # 種類相同但範圍不合的也列出，選擇後會說明原因。
@@ -249,7 +267,7 @@ class Sources(QWidget):
         self,
         drivers: DriverRegistry,
         simulated: Device | None,
-        setup: Setup,
+        setup: Selection,
         library: DeviceLibrary | None = None,
     ) -> None:
         super().__init__()
@@ -296,7 +314,8 @@ class Sources(QWidget):
         self.read_button.setVisible(simulated is not None)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(QLabel("裝置"))
+        self.title = QLabel("裝置")
+        layout.addWidget(self.title)
         layout.addWidget(self.kind)
         layout.addWidget(self._place, 1)
         layout.addStretch(0)
@@ -351,6 +370,13 @@ class Sources(QWidget):
         if self.saved is not None:
             return self.kind.currentData(), self.saved.config.address
         return self.kind.currentData(), "" if self.simulated else self.address.place
+
+    @property
+    def place(self) -> tuple[str, str]:
+        """實際使用的裝置，用來發現同一個選了兩次；裝置設定和直接選擇連接埠視為相同。"""
+        if self.saved is None or self.practising:
+            return self.key
+        return self.saved.config.driver, self.saved.config.address
 
     @property
     def device(self) -> Device | None:
@@ -408,6 +434,7 @@ class Sources(QWidget):
             self.kind.setCurrentIndex(self.kind.findData(key))
             self.address.clear()
             self.address.setEditText(saved.config.address)
+        device.name = saved.config.name
         self._device, self._read_from = device, self.key
         self._update()
 
@@ -493,11 +520,47 @@ def _issue_of(error: Exception) -> Issue:
     return Issue(f"發生未預期的錯誤：{type(error).__name__}：{error}", "把這段訊息回報給開發者")
 
 
+@dataclass(eq=False)
+class Slot:
+    """「連接裝置」中的一個裝置。"""
+
+    sources: Sources
+    simulated: SimulatedDevice  # 依模型產生通道的模擬裝置；沒有選擇它時不使用
+    frame: QWidget
+    remove: QPushButton
+    device: Device | None = None  # 表格目前使用的裝置
+    current: _Identity | None = None  # 選擇改變後，重建表格時才更新
+    simulating: bool = False
+
+    def refresh(self) -> None:
+        self.device = self.sources.device
+        self.current = None if self.device is None else self._identity(self.device)
+        self.simulating = self.sources.simulated
+
+    @property
+    def outdated(self) -> bool:
+        """選擇改變了，表格須重建。"""
+        return (self.sources.device, self.sources.simulated) != (self.device, self.simulating)
+
+    @property
+    def stored(self) -> Mapping[str, Calibration]:
+        """裝置設定檔中的校正。"""
+        saved = self.sources.saved
+        return {} if saved is None else saved.config.calibrations
+
+    def _identity(self, device: Device) -> _Identity:
+        """分辨裝置。不同的裝置設定分開，因為相同的控制板可能接不同的感測器。"""
+        saved = self.sources.saved
+        return "" if saved is None else str(saved.path), device.name, device.channels
+
+
 class DeviceDialog(QDialog):
     """選擇裝置、通道與限制；按「連線」後由 ``connection`` 取得還沒連線的 ``Connection``。
 
     全部的問題都列出，沒有問題時才能連線。改用其他裝置時，填寫的限制保留，但通道須重新選擇，
     因為相同名稱的通道可能接到不同的電路。
+
+    可以加入多個裝置，此時每個通道另外選擇由哪個裝置提供。只有一個裝置時不顯示這些欄位。
     """
 
     def __init__(
@@ -514,21 +577,23 @@ class DeviceDialog(QDialog):
         self.resize(860, 560)
         setup = setup or Setup()
         self._found = found
-        self._simulated = SimulatedDevice(channels=simulated_channels(found))
         self._library = DeviceLibrary() if library is None else library
-        self.sources = Sources(
-            load_drivers() if drivers is None else drivers, self._simulated, setup, self._library
-        )
+        self._drivers = load_drivers() if drivers is None else drivers
         self.connection: Connection | None = None
-        self._device: Device | None = None  # 表格目前使用的裝置
-        self._current: _Identity | None = None  # 表格目前的裝置；選擇改變後才更新
         self._fields = dict(setup.fields)
-        self._chosen: dict[_Identity, Mapping[str, str]] = {}  # 各個裝置選過的通道
-        self._calibrations: dict[_Identity, dict[str, Calibration]] = {}  # 各個裝置的校正
-        if self.sources.device is not None and self.sources.restored:
-            identity = self._identity(self.sources.device)
-            self._chosen[identity] = setup.channels
-            self._calibrations[identity] = dict(setup.calibrations)
+        # 各個裝置選過的通道與校正；改選其他裝置後再換回來時填回。
+        self._chosen: dict[_Identity, dict[str, str | None]] = {}
+        self._calibrations: dict[_Identity, dict[str, Calibration]] = {}
+        self.slots: list[Slot] = []
+        self._places = QVBoxLayout()
+        for selection in setup.devices:
+            self._add(selection)
+        self._owners = {  # 模型的通道 → 提供它的裝置
+            need.name: self.slots[setup.owners.get(need.name, 0)] for need in found
+        }
+        self.add_button = QPushButton("加入另一個裝置")
+        self.add_button.setAutoDefault(False)
+        self.add_button.clicked.connect(self._add_another)
         self.rows: dict[str, _Row] = {}
         self._suggested = exact_number(suggested_timeout(found))
         self.timeout = QLineEdit(self._suggested if setup.timeout is None else setup.timeout)
@@ -544,7 +609,8 @@ class DeviceDialog(QDialog):
         buttons = QDialogButtonBox()
         self.save_button = buttons.addButton("", QDialogButtonBox.ButtonRole.ActionRole)
         self.save_button.setAutoDefault(False)
-        self.save_button.clicked.connect(self._save)
+        self.save_button.clicked.connect(self._save_only)
+        self.save_menu = QMenu(self)  # 有多個裝置時，選擇要儲存哪一個
         self.connect_button = buttons.addButton("連線", QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.accept)
@@ -554,7 +620,8 @@ class DeviceDialog(QDialog):
         times.addRow("看門狗", self.watchdog)
         self._area = self._scrolled(QWidget())
         layout = QVBoxLayout(self)
-        layout.addWidget(self.sources)
+        layout.addLayout(self._places)
+        layout.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.about)
         layout.addWidget(self._area, 3)
         layout.addLayout(times)
@@ -562,7 +629,7 @@ class DeviceDialog(QDialog):
         layout.addWidget(buttons)
 
         self.timeout.textEdited.connect(self._explain)
-        self.sources.changed.connect(self._source_changed)
+        self._arrange()
         self._build()
         self._explain()
 
@@ -573,8 +640,93 @@ class DeviceDialog(QDialog):
         area.setWidget(content)
         return area
 
+    # --- 裝置的增減 ---
+
+    @property
+    def sources(self) -> Sources:
+        """第一個裝置的選擇。"""
+        return self.slots[0].sources
+
+    @property
+    def _several(self) -> bool:
+        return len(self.slots) > 1
+
+    def _add(self, selection: Selection) -> Slot:
+        taken = {slot.simulated.name for slot in self.slots}
+        name, number = "模擬裝置", 2
+        while name in taken:
+            name, number = f"模擬裝置 {number}", number + 1
+        simulated = SimulatedDevice(name=name, channels=simulated_channels(self._found))
+        sources = Sources(self._drivers, simulated, selection, self._library)
+        frame, remove = QWidget(), QPushButton("移除")
+        remove.setAutoDefault(False)
+        line = QHBoxLayout(frame)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.addWidget(sources, 1)
+        line.addWidget(remove)
+        slot = Slot(sources, simulated, frame, remove)
+        slot.refresh()
+        if slot.device is not None and sources.restored:
+            self._chosen.setdefault(slot.current, {}).update(selection.channels)
+            self._calibrations[slot.current] = dict(selection.calibrations)
+        self.slots.append(slot)
+        self._places.addWidget(frame)
+        remove.clicked.connect(lambda: self._remove(slot))
+        sources.changed.connect(self._source_changed)
+        return slot
+
+    def _add_another(self) -> None:
+        """通道仍由原本的裝置提供，由使用者逐一改選，不猜測。"""
+        self._keep()
+        self._add(Selection()).frame.show()
+        self.resize(max(self.width(), 1040), self.height() + 40)
+        self._arrange()
+        self._build()
+        self._explain()
+
+    def _remove(self, slot: Slot) -> None:
+        """它的通道改由第一個裝置提供。"""
+        self._keep()
+        self.slots.remove(slot)
+        slot.sources.changed.disconnect(self._source_changed)
+        self._places.removeWidget(slot.frame)
+        slot.frame.hide()
+        slot.frame.deleteLater()  # 正在處理它的按鈕，之後才能刪除
+        for name, owner in self._owners.items():
+            if owner is slot:
+                self._owners[name] = self.slots[0]
+        self._arrange()
+        self._build()
+        self._explain()
+
+    def _arrange(self) -> None:
+        for number, slot in enumerate(self.slots, 1):
+            slot.sources.title.setText(f"裝置 {number}" if self._several else "裝置")
+            slot.remove.setVisible(self._several)
+            slot.remove.setAccessibleName(f"移除裝置 {number}")
+        enough = len(self._found) > len(self.slots)
+        self.add_button.setEnabled(enough)
+        self.add_button.setToolTip(
+            "例如由控制板輸出，另一個裝置獨立量測"
+            if enough
+            else "每個裝置至少要提供一個通道，模型沒有更多的通道"
+        )
+
+    def _move(self, row: _Row, number: int) -> None:
+        """通道改由另一個裝置提供。"""
+        name = row.need.name
+        if self._owners[name] is self.slots[number]:
+            return
+        self._keep()
+        self._owners[name] = self.slots[number]
+        self._build()
+        self._explain()
+        self.rows[name].device.setFocus()
+
+    # --- 表格 ---
+
     def _source_changed(self) -> None:
-        if self.sources.device is not self._device or self._simulating != self.sources.simulated:
+        if any(slot.outdated for slot in self.slots):
             self._keep()
             self._build()
         self._explain()
@@ -582,44 +734,75 @@ class DeviceDialog(QDialog):
     def _keep(self) -> None:
         """記住表格的內容，改用其他裝置後再填回。"""
         self._fields = self._all_fields()
-        if self._device is not None:
-            self._chosen[self._current] = self._channels()
+        for name, row in self.rows.items():
+            slot = self._owners[name]
+            if slot.device is None:
+                continue
+            # 沒有選擇也要記住，否則重建表格時又會預先選好相同名稱的通道。
+            chosen = self._chosen.setdefault(slot.current, {})
+            chosen[name] = None if row.chosen is None else row.chosen.name
+
+    def _owned(self, slot: Slot) -> tuple[Need, ...]:
+        """由這個裝置提供的通道。"""
+        return tuple(need for need in self._found if self._owners[need.name] is slot)
 
     def _build(self) -> None:
         """依目前的裝置建立表格。"""
-        device = self._device = self.sources.device
-        self._current = None if device is None else self._identity(device)
-        self._simulating = self.sources.simulated
-        channels = () if device is None else device.channels
-        self.rows = {need.name: _Row(need, channels, self._simulating) for need in self._found}
-        chosen = {} if device is None else self._chosen.get(self._current, {})
-        proposed = propose(self._found, self._calibrated())
-        for name, row in self.rows.items():
-            channel = chosen.get(name, proposed[name].channel if name in proposed else None)
-            row.channel.setCurrentIndex(max(row.channel.findData(channel), 0))
-            for field_name in row.fields:
-                if (name, field_name) in self._fields:
-                    row.fill(field_name, self._fields[name, field_name])
-            for box in (row.channel, *row.fields.values()):
-                signal = box.activated if isinstance(box, QComboBox) else box.textEdited
-                signal.connect(self._explain)
-            row.calibrate.clicked.connect(lambda _=False, row=row: self._calibrate(row))
+        for slot in self.slots:
+            slot.refresh()
+        rows = {}
+        for slot in self.slots:
+            channels = () if slot.device is None else slot.device.channels
+            chosen = {} if slot.device is None else self._chosen.get(slot.current, {})
+            owned = self._owned(slot)
+            proposed = propose(owned, self._calibrated(slot))
+            for need in owned:
+                name = need.name
+                row = rows[name] = _Row(need, channels, slot.simulating)
+                channel = chosen.get(name, proposed[name].channel if name in proposed else None)
+                row.channel.setCurrentIndex(max(row.channel.findData(channel), 0))
+                for field_name in row.fields:
+                    if (name, field_name) in self._fields:
+                        row.fill(field_name, self._fields[name, field_name])
+                for number, other in enumerate(self.slots, 1):
+                    title = "還沒有讀取" if other.device is None else other.device.name
+                    row.device.addItem(visible(f"{number}. {title}"))
+                row.device.setCurrentIndex(self.slots.index(slot))
+                row.device.activated.connect(lambda n, row=row: self._move(row, n))
+                for box in (row.channel, *row.fields.values()):
+                    box.setEnabled(slot.device is not None)
+                    signal = box.activated if isinstance(box, QComboBox) else box.textEdited
+                    signal.connect(self._explain)
+                row.calibrate.clicked.connect(lambda _=False, row=row: self._calibrate(row))
+        self.rows = {need.name: rows[need.name] for need in self._found}
         table = self._table()
-        table.setEnabled(device is not None)
+        table.setEnabled(any(slot.device is not None for slot in self.slots))
+        # 可能正在處理舊表格中的選單，因此不可由 setWidget 立即刪除。
+        old = self._area.takeWidget()
+        old.hide()
+        old.deleteLater()
         self._area.setWidget(table)
-        about = _ABOUT_SAVED if self.sources.practising else _ABOUT_REAL
-        self.about.setText(_ABOUT if self._simulating else about)
+        if all(slot.simulating for slot in self.slots):
+            about = _ABOUT
+        elif all(slot.simulating or slot.sources.practising for slot in self.slots):
+            about = _ABOUT_SAVED
+        else:
+            about = _ABOUT_REAL
+        self.about.setText(f"{about}\n{_ABOUT_SEVERAL}" if self._several else about)
 
     def _table(self) -> QWidget:
         table = QWidget()
         grid = QGridLayout(table)
         for column, title in enumerate(_HEADERS):
-            grid.addWidget(QLabel(title), 0, column)
+            if column != 1 or self._several:
+                grid.addWidget(QLabel(title), 0, column)
         for number, row in enumerate(self.rows.values(), 1):
             grid.addWidget(row.label, number, 0)
-            grid.addWidget(row.channel, number, 1)
+            if self._several:
+                grid.addWidget(row.device, number, 1)
+            grid.addWidget(row.channel, number, 2)
             if row.adjustable:
-                grid.addWidget(row.calibrate, number, 2)
+                grid.addWidget(row.calibrate, number, 3)
             if not row.need.writes:
                 line = QHBoxLayout()
                 if "reading" in row.fields:
@@ -629,16 +812,18 @@ class DeviceDialog(QDialog):
                 else:
                     line.addWidget(QLabel("由裝置讀取"))
                 line.addStretch(1)
-                grid.addLayout(line, number, 3, 1, len(_HEADERS) - 3)
-            for column, name in enumerate(("safe", "minimum", "maximum", "rate"), 3):
+                grid.addLayout(line, number, 4, 1, len(_HEADERS) - 4)
+            for column, name in enumerate(("safe", "minimum", "maximum", "rate"), 4):
                 if name in row.fields:
                     grid.addWidget(row.fields[name], number, column)
         grid.setRowStretch(len(self.rows) + 1, 1)
         grid.setColumnStretch(len(_HEADERS) - 1, 1)
         return table
 
-    def _channels(self) -> dict[str, str]:
-        return {name: row.chosen.name for name, row in self.rows.items() if row.chosen is not None}
+    def _channels(self, slot: Slot) -> dict[str, str]:
+        """由這個裝置提供的通道中，已經選好的。"""
+        rows = {need.name: self.rows[need.name] for need in self._owned(slot)}
+        return {name: row.chosen.name for name, row in rows.items() if row.chosen is not None}
 
     def _all_fields(self) -> dict[tuple[str, str], str]:
         shown = {(name, f): row.text(f) for name, row in self.rows.items() for f in row.fields}
@@ -647,68 +832,88 @@ class DeviceDialog(QDialog):
     @property
     def setup(self) -> Setup:
         timeout = self.timeout.text()
-        driver, address = self.sources.key
         return Setup(
-            self._channels(),
+            tuple(map(self._selection, self.slots)),
+            {name: self.slots.index(slot) for name, slot in self._owners.items()},
             self._all_fields(),
             None if timeout == self._suggested else timeout,
-            driver,
-            address,
-            None if self._simulating or self.sources.practising else self._device,
-            dict(self._applied),
-            None if self.sources.saved is None else self.sources.saved.digest,
         )
 
-    def _identity(self, device: Device) -> _Identity:
-        """分辨裝置。不同的裝置設定分開，因為相同的控制板可能接不同的感測器。"""
-        saved = self.sources.saved
-        return "" if saved is None else str(saved.path), device.name, device.channels
+    def _selection(self, slot: Slot) -> Selection:
+        sources = slot.sources
+        return Selection(
+            self._channels(slot),
+            *sources.key,
+            None if slot.simulating or sources.practising else slot.device,
+            dict(self.applied(slot)),
+            None if sources.saved is None else sources.saved.digest,
+        )
 
-    @property
-    def _applied(self) -> dict[str, Calibration]:
-        """目前裝置的校正，鍵是裝置的通道；沒有選用的通道也保留。"""
-        if self._device is None:
+    def applied(self, slot: Slot) -> dict[str, Calibration]:
+        """裝置的校正，鍵是裝置的通道；沒有選用的通道也保留。"""
+        if slot.device is None:
             return {}
-        return self._calibrations.setdefault(self._current, dict(self._stored))
+        return self._calibrations.setdefault(slot.current, dict(slot.stored))
 
-    @property
-    def _stored(self) -> Mapping[str, Calibration]:
-        """裝置設定檔中的校正。"""
-        saved = self.sources.saved
-        return {} if saved is None else saved.config.calibrations
+    # --- 存成裝置設定 ---
+
+    def _may_save(self, slot: Slot) -> bool:
+        changed = slot.sources.saved is None or self.applied(slot) != slot.stored
+        return slot.device is not None and not slot.simulating and changed
 
     def _show_save(self) -> None:
-        saved = self.sources.saved
-        self.save_button.setVisible(not self._simulating)
+        """只有一個裝置時直接儲存；有多個時由選單選擇。"""
+        self.save_menu.clear()
+        if self._several:
+            self.save_button.setVisible(any(not slot.simulating for slot in self.slots))
+            self.save_button.setText("儲存裝置設定")
+            self.save_button.setToolTip("保存驅動、位址與校正；不含通道的選擇、安全值與限制")
+            for slot in filter(self._may_save, self.slots):
+                what = "存成裝置設定…" if slot.sources.saved is None else "把校正存回裝置設定"
+                name = visible(slot.device.name).replace("&", "&&")
+                action = self.save_menu.addAction(f"{name}：{what}")
+                action.triggered.connect(lambda _=False, slot=slot: self._save(slot))
+            self.save_button.setMenu(self.save_menu)
+            self.save_button.setEnabled(not self.save_menu.isEmpty())
+            return
+        slot = self.slots[0]
+        saved = slot.sources.saved
+        self.save_button.setMenu(None)
+        self.save_button.setVisible(not slot.simulating)
         self.save_button.setText("存成裝置設定…" if saved is None else "把校正存回裝置設定")
         self.save_button.setToolTip(
             "保存驅動、位址與校正，下次直接選用；不含安全值與限制"
             if saved is None
             else "取代裝置設定中的校正；沒有改變時不必儲存"
         )
-        changed = saved is None or self._device is not None and self._applied != self._stored
-        self.save_button.setEnabled(self._device is not None and changed)
+        self.save_button.setEnabled(self._may_save(slot))
 
-    def _save(self) -> None:
-        saved, applied = self.sources.saved, dict(self._applied)
+    def _save_only(self) -> None:
+        if not self._several:
+            self._save(self.slots[0])
+
+    def _save(self, slot: Slot) -> None:
+        saved, applied = slot.sources.saved, dict(self.applied(slot))
         if saved is not None:
             found = self._attempt(
                 lambda: self._library.update(saved, replace(saved.config, calibrations=applied))
             )
         else:
-            found = self._store(applied)
+            found = self._store(slot, applied)
         if found is None:
             return
-        chosen = self._channels()
-        self.sources.adopt(found)
-        self._current = self._identity(self._device)
-        self._calibrations[self._current], self._chosen[self._current] = applied, chosen
+        self._keep()
+        chosen = dict(self._chosen.get(slot.current, {}))
+        slot.sources.adopt(found)
+        slot.refresh()
+        self._calibrations[slot.current], self._chosen[slot.current] = applied, chosen
+        self._build()  # 裝置的名稱改為設定的名稱
         self._explain()
 
-    def _store(self, calibrations: Mapping[str, Calibration]) -> SavedDevice | None:
+    def _store(self, slot: Slot, calibrations: Mapping[str, Calibration]) -> SavedDevice | None:
         """詢問名稱後存成新的裝置設定；名稱不能使用時再問一次，取消時是 None。"""
-        type_id, address = self.sources.key
-        name = self._device.name
+        type_id, address = slot.sources.key
+        name = slot.device.name
         while True:
             dialog = QInputDialog(self)
             dialog.setWindowTitle("存成裝置設定")
@@ -719,7 +924,7 @@ class DeviceDialog(QDialog):
             if not accepted:
                 return None
             config = DeviceConfig(
-                name.strip(), type_id, address, self._device.timeout, calibrations=calibrations
+                name.strip(), type_id, address, slot.device.timeout, calibrations=calibrations
             )
             found = self._attempt(lambda config=config: self._library.add(config))
             if found is not None:
@@ -737,36 +942,41 @@ class DeviceDialog(QDialog):
             box.deleteLater()
             return None
 
+    # --- 校正與檢查 ---
+
     def _calibrate(self, row: _Row) -> None:
         """設定所選通道的校正。這時還沒有連線，因此沒有任何輸出。"""
         channel, wanted = row.chosen, row.need.points[0].wanted
+        slot = self._owners[row.need.name]
+        applied = self.applied(slot)
         dialog = CalibrationDialog(
-            self.sources.spare(), channel, wanted.unit, self._applied.get(channel.name), self
+            slot.sources.spare(), channel, wanted.unit, applied.get(channel.name), self
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             if dialog.calibration is None:
-                self._applied.pop(channel.name, None)
+                applied.pop(channel.name, None)
             else:
-                self._applied[channel.name] = dialog.calibration
+                applied[channel.name] = dialog.calibration
         dialog.deleteLater()
         self._explain()
 
-    def _calibrated(self) -> tuple[ChannelSpec, ...]:
-        """目前裝置校正後的通道，用來預先選擇；校正不適用時，選擇後才說明。"""
-        if self._device is None:
+    def _calibrated(self, slot: Slot) -> tuple[ChannelSpec, ...]:
+        """裝置校正後的通道，用來預先選擇；校正不適用時，選擇後才說明。"""
+        if slot.device is None:
             return ()
         try:
-            return CalibratedDevice(self._device, self._applied).channels
+            return CalibratedDevice(slot.device, self.applied(slot)).channels
         except LabControlError:
-            return self._device.channels
+            return slot.device.channels
 
-    def _prepared(self, problems: list[Issue]) -> Device:
+    def _prepared(self, slot: Slot, problems: list[Issue]) -> Device:
         """套用所選通道的校正；沒有校正時是原本的裝置。"""
-        device, used = self._device, {}
-        for row in self.rows.values():
+        device, applied, used = slot.device, self.applied(slot), {}
+        for need in self._owned(slot):
+            row = self.rows[need.name]
             row.scaled = None
             name = None if row.chosen is None else row.chosen.name
-            calibration = self._applied.get(name) if row.adjustable else None
+            calibration = applied.get(name) if row.adjustable else None
             row.show_calibration(calibration)
             if calibration is None:
                 continue
@@ -775,29 +985,55 @@ class DeviceDialog(QDialog):
             except LabControlError as error:
                 fix = "按「已校正…」修改或移除校正"
                 problems.append(
-                    Issue(f"不能套用校正：裝置的通道「{name}」{error.reason}", fix, row.need)
+                    Issue(f"不能套用校正：裝置的通道「{name}」{error.reason}", fix, need)
                 )
                 continue
             used[name] = calibration
             row.scaled = next(c for c in found.channels if c.name == name)
         return CalibratedDevice(device, used) if used else device
 
-    def _examine(self) -> tuple[Device | None, dict[str, Choice], float, list[Issue]]:
+    def _unusable(self) -> list[Issue]:
+        """裝置本身的問題；有問題時還不能檢查通道。"""
+        issues = []
+        places: dict[tuple[str, str], int] = {}
+        for number, slot in enumerate(self.slots, 1):
+            issue = slot.sources.issue
+            if slot.device is None and issue is not None:
+                where = f"裝置 {number}：" if self._several else ""
+                issues.append(replace(issue, reason=where + issue.reason))
+            if slot.simulating or not slot.sources.key[1]:
+                continue
+            first = places.setdefault(slot.sources.place, number)
+            if first != number:
+                fix = "改選不同的裝置，或移除其中一個"
+                issues.append(Issue(f"裝置 {first} 和裝置 {number} 是同一個", fix))
+        if issues:
+            return issues
+        names = [slot.device.name for slot in self.slots]
+        for name in dict.fromkeys(names):
+            if names.count(name) > 1:
+                fix = "控制板先存成名稱不同的裝置設定；已經存好的，在「裝置管理」改名"
+                issues.append(Issue(f"有 {names.count(name)} 個裝置的名稱都是「{name}」", fix))
+        return issues
+
+    def _examine(self) -> tuple[list[Device], dict[str, Choice], float, list[Issue]]:
         """套用校正的裝置、選擇、命令時限與全部的問題。"""
-        if self._device is None:
-            return None, {}, 0.0, [self.sources.issue]
+        unusable = self._unusable()
+        if unusable:
+            return [], {}, 0.0, unusable
         problems: list[Issue] = []
-        device = self._prepared(problems)
+        devices = [self._prepared(slot, problems) for slot in self.slots]
         choices = {}
         for name, row in self.rows.items():
+            slot = self._owners[name]
             limit = row.limit(problems) if row.need.writes else None
             if "reading" in row.fields:
                 try:
                     if row.chosen is not None:
                         value = row.reading()
-                        self._simulated.set_input(row.chosen.name, value)
+                        slot.simulated.set_input(row.chosen.name, value)
                         reason = (
-                            convertible(row.chosen, self._applied[row.chosen.name], value)
+                            convertible(row.chosen, self.applied(slot)[row.chosen.name], value)
                             if row.scaled is not None
                             else ""
                         )
@@ -809,7 +1045,8 @@ class DeviceDialog(QDialog):
                         Issue(f"模擬的讀值不合規定：{error.reason}", error.fix, row.need)
                     )
             if row.chosen is not None:
-                choices[name] = Choice(row.chosen.name, limit)
+                device = slot.device.name if self._several else ""
+                choices[name] = Choice(row.chosen.name, limit, device)
         try:
             timeout = parse_number(self.timeout.text(), _TIMEOUT)
         except LabControlError as error:
@@ -820,12 +1057,12 @@ class DeviceDialog(QDialog):
             replace(issue, fix=issue.fix + advice[issue.need.name])
             if issue.need is not None
             else issue
-            for issue in check(self._found, device, choices, timeout)
+            for issue in check(self._found, devices, choices, timeout)
         ]
         problems = [*checked, *problems]
         order = {name: number for number, name in enumerate(self.rows)}
         problems.sort(key=lambda issue: -1 if issue.need is None else order[issue.need.name])
-        return device, choices, timeout, problems
+        return devices, choices, timeout, problems
 
     def _explain(self) -> None:
         problems = self._examine()[3]
@@ -833,38 +1070,54 @@ class DeviceDialog(QDialog):
             row.show_range()
         self._show_watchdog()
         self._show_save()
-        self.connect_button.setEnabled(not problems)
-        if self.sources.busy:
-            self.message.show_text(self.sources.busy)
+        busy = [slot.sources.busy for slot in self.slots if slot.sources.busy]
+        self.connect_button.setEnabled(not problems and not busy)
+        if busy:
+            self.message.show_text("\n".join(busy))
             return
         ready = "設定沒有問題，可以連線。"
-        if self._device is not None and not self._simulating:
-            ready = f"已讀取「{self._device.name}」的通道。{ready}"
-            if self.sources.saved is not None and self._applied != self._stored:
-                ready += "校正和裝置設定中的不同，還沒有存回。"
+        read = [slot for slot in self.slots if slot.device is not None and not slot.simulating]
+        if read:
+            ready = f"已讀取{'、'.join(f'「{slot.device.name}」' for slot in read)}的通道。{ready}"
+        for slot in read:
+            if slot.sources.saved is not None and self.applied(slot) != slot.stored:
+                name = f"「{slot.device.name}」的" if self._several else ""
+                ready += f"{name}校正和裝置設定中的不同，還沒有存回。"
         if self._library.problems:
             count = len(self._library.problems)
             ready += f"\n\n另有 {count} 個裝置設定檔無法使用，見「裝置管理」。"
         self.message.show_text("\n\n".join(map(str, problems)) or ready, problem=bool(problems))
 
     def _show_watchdog(self) -> None:
-        if self._device is None:
-            self.watchdog.setText("讀取通道後顯示")
+        if not self._several:
+            self.watchdog.setText(visible(self._describe_watchdog(self.slots[0])))
             return
+        lines = []
+        for number, slot in enumerate(self.slots, 1):
+            name = f"裝置 {number}" if slot.device is None else slot.device.name
+            text = self._describe_watchdog(slot)
+            if slot.device is not None and not any(need.writes for need in self._owned(slot)):
+                text = "不輸出，因此不需要"
+            lines.append(visible(f"{name}：{text}"))
+        self.watchdog.setText("\n".join(lines))
+
+    def _describe_watchdog(self, slot: Slot) -> str:
+        if slot.device is None:
+            return "讀取通道後顯示"
         try:
             timeout = parse_number(self.timeout.text(), _TIMEOUT)
         except LabControlError:
             timeout = None
-        if timeout is not None and not 0 < timeout <= self._device.max_command_timeout:
+        if timeout is not None and not 0 < timeout <= slot.device.max_command_timeout:
             timeout = None  # 不能使用的時限另外說明
-        self.watchdog.setText(visible(self._device.describe_watchdog(timeout)))
+        return slot.device.describe_watchdog(timeout)
 
     def accept(self) -> None:
-        device, choices, timeout, problems = self._examine()
+        devices, choices, timeout, problems = self._examine()
         if problems:  # 按 Enter 也不可略過
             self._explain()
             return
-        self.connection = Connection(device, self._found, choices, command_timeout=timeout)
+        self.connection = Connection(devices, self._found, choices, command_timeout=timeout)
         super().accept()
 
 

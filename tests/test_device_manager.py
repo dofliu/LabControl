@@ -588,7 +588,7 @@ def test_whole_flow_with_the_mouse(window, qtbot, tmp_path, monkeypatch):  # noq
         assert "還沒有存回" in d.message.text()
         click(qtbot, d.save_button)
         assert not d.save_button.isEnabled() and "還沒有存回" not in d.message.text()
-        with d._device.connect("AI3") as device:  # 校正時設定的電壓不可留下
+        with d.slots[0].device.connect("AI3") as device:  # 校正時設定的電壓不可留下
             assert device.read().values == {"AI3": 1.75}
         assert d.connect_button.isEnabled(), d.message.text()
         d.reject()
@@ -626,7 +626,7 @@ def test_read_board_is_saved_and_used_again(connecting, library, qtbot):
     dialog.sources.address.setEditText("P2")
     assert not dialog.save_button.isEnabled()
     read(qtbot, dialog)
-    dialog._applied["AI1"] = line()
+    dialog.applied(dialog.slots[0])["AI1"] = line()
     library.add(simulated("重複"))
     asked = []
 
@@ -658,14 +658,14 @@ def test_read_board_is_saved_and_used_again(connecting, library, qtbot):
 
     library.update(saved, replace(saved.config, calibrations={"AI0": line()}))
     changed = connecting(setup=kept)  # 檔案改過，先前讀取的內容不再使用
-    assert changed._device is None and not changed.connect_button.isEnabled()
+    assert changed.slots[0].device is None and not changed.connect_button.isEnabled()
     assert "還沒有讀取裝置的通道" in changed.message.text()
     read(qtbot, changed)
-    assert changed._applied == {"AI0": line()} and Board.opened == 2
+    assert changed.applied(changed.slots[0]) == {"AI0": line()} and Board.opened == 2
 
     library.delete(library.find(saved.path))
     gone = connecting(setup=kept)
-    assert gone.sources.simulated and gone._applied == {}
+    assert gone.sources.simulated and gone.applied(gone.slots[0]) == {}
 
 
 def test_equal_boards_keep_their_own_calibrations(connecting, library, qtbot):
@@ -675,23 +675,23 @@ def test_equal_boards_keep_their_own_calibrations(connecting, library, qtbot):
     dialog = connecting()
     select(dialog, "甲")
     read(qtbot, dialog)
-    assert dialog._applied == {"AI0": line()}
+    assert dialog.applied(dialog.slots[0]) == {"AI0": line()}
     assert dialog.rows["AI0"].chosen is None  # 校正成 K，和模型的 V 不同，因此不預先選擇
     enter(dialog, AI0={"channel": "AI0"})
     assert "K" in dialog.message.text() and not dialog.connect_button.isEnabled()
     enter(dialog, AI0={"channel": "AI2"})
     select(dialog, "乙")
-    assert dialog._device is None
+    assert dialog.slots[0].device is None
     read(qtbot, dialog)
-    assert dialog._applied == {} and dialog.connect_button.isEnabled()
+    assert dialog.applied(dialog.slots[0]) == {} and dialog.connect_button.isEnabled()
     assert dialog.rows["AI0"].chosen.name == "AI0"  # 沒有沿用另一塊板子的選擇
     select(dialog, "甲")
     read(qtbot, dialog)
-    assert dialog._applied == {"AI0": line()} and dialog.rows["AI0"].chosen.name == "AI2"
+    assert dialog.applied(dialog.slots[0]) == {"AI0": line()} and dialog.rows["AI0"].chosen.name == "AI2"
     select(dialog, "測試板（尚未實機驗證）")
     dialog.sources.address.setEditText("P1")
     read(qtbot, dialog)
-    assert dialog._applied == {}
+    assert dialog.applied(dialog.slots[0]) == {}
 
 
 def test_calibrated_channel_with_the_same_name_is_chosen(connecting, library):
