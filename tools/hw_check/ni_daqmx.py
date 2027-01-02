@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from hw_common import RESULTS, Ask, Report, Stopped, ask_details, attempt, finish, run_program
 
 from labcontrol.io.acquisition import Acquisition
-from labcontrol.io.device import ChannelKind, Device, DeviceError, SampleLossError
+from labcontrol.io.device import ChannelKind, Device, DeviceError, Direction, SampleLossError
 from labcontrol.io.deviceconfig import DeviceConfig, create_device
 from labcontrol.io.drivers import load_drivers
 
@@ -36,7 +36,8 @@ class Steps:
     def __init__(self, device: Device, other: Device, buffer_seconds: float) -> None:
         self.report = Report()
         self._device, self._other, self._buffer = device, other, buffer_seconds
-        self._names = [c.name for c in device.channels if c.kind is ChannelKind.ANALOG][:CHANNELS]
+        self._inputs = [c for c in device.channels if c.direction is Direction.INPUT]
+        self._names = [c.name for c in self._inputs if c.kind is ChannelKind.ANALOG][:CHANNELS]
         if not self._names:
             raise Stopped("這個裝置沒有可以測試的類比輸入")
         self._clock = device.acquisition is not None
@@ -58,7 +59,7 @@ class Steps:
 
     def _channels(self) -> None:
         kinds = {
-            kind.label: sum(c.kind is kind for c in self._device.channels)
+            kind.label: sum(c.kind is kind for c in self._inputs)
             for kind in (ChannelKind.ANALOG, ChannelKind.DIGITAL)
         }
         channel = next(c for c in self._device.channels if c.name == self._names[0])

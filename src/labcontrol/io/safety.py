@@ -374,7 +374,9 @@ class SafeOutputs:
                 raise
 
     def check(self) -> None:
-        """太久沒有新的命令時停用輸出；還沒確認安全值時再試一次。
+        """太久沒有新的命令時停用輸出；還沒確認安全值時再試一次，已確認時維持裝置的看門狗。
+
+        送出其他命令之後不維持看門狗，因此停止更新時裝置仍會自行回到安全值。
 
         連線期間由背景執行緒定期呼叫，不會丟出裝置的錯誤。
         """
@@ -383,7 +385,12 @@ class SafeOutputs:
                 return
             self._settle()
             self._expire()
-            if self._state is OutputState.DISABLED and not self._confirmed:
+            if self._confirmed and self._outputs:
+                try:
+                    self._device.keep_alive()
+                except Exception as error:
+                    self._trip(reason_of(error))
+            elif self._state is OutputState.DISABLED and not self._confirmed:
                 self._send_safe()
 
     def close(self) -> None:

@@ -668,6 +668,12 @@ class CalibratedDevice(Device):
     def verification_label(self) -> str:  # type: ignore[override]
         return self._device.verification_label()
 
+    def check_watchdog(self) -> None:
+        self._device.check_watchdog()
+
+    def describe_watchdog(self, command_timeout: float | None = None) -> str:
+        return self._device.describe_watchdog(command_timeout)
+
     # 驅動；原本的裝置會再檢查一次換算後的值
 
     def _raw(self, values: Mapping[str, float | bool]) -> dict[str, float | bool]:
@@ -693,6 +699,9 @@ class CalibratedDevice(Device):
 
     def _write(self, values: Mapping[str, float | bool]) -> None:
         self._device.write(self._raw(values))
+
+    def _keep_alive(self) -> None:
+        self._device.keep_alive()
 
     def _close(self) -> None:
         if self._device.state is not DeviceState.CLOSED:

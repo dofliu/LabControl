@@ -121,7 +121,7 @@ def test_devices_are_listed(ni, capsys):
     assert found == {"Dev1": "PCIe-6321", "cDAQ1Mod1": "NI 9215，原廠驅動的模擬裝置"}
     cli.main(["devices"])
     shown = capsys.readouterr().out
-    assert "NI 擷取裝置（只能讀取）（尚未實機驗證）：2 個" in shown and "  Dev1：PCIe-6321" in shown
+    assert "NI 擷取裝置（尚未實機驗證）：2 個" in shown and "  Dev1：PCIe-6321" in shown
 
 
 def test_one_broken_device_does_not_hide_others(ni, monkeypatch):

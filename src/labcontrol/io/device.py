@@ -436,6 +436,8 @@ class Device(ABC):
     - ``watchdog`` 說明電腦停止後由誰送出安全值。沒有填寫就視為沒有看門狗，只能讀取，不能
       選用輸出；只有模擬裝置不需要。同一種驅動的裝置可能不同時，在 ``__init__`` 依實際的裝置
       設定。連線時才發現看門狗沒有作用時，``_open`` 須丟出 ``DeviceError``。
+    - 看門狗動作後不會自行恢復的裝置，另外實作 ``_keep_alive``：輸出已經是安全值而沒有新的命令時，
+      由安全管理定期呼叫。會改變輸出的命令只能由 ``_write`` 延長看門狗的時間。
     - 讀寫的等待不可超過 ``self.timeout`` 秒；連線可以較久，例如等待控制板開機。
       逾時丟出 ``TimeoutError``，連線中斷丟出其他 ``OSError``，由基底類別換成有說明的錯誤；
       也可以直接丟出 ``DeviceError``。
@@ -489,6 +491,9 @@ class Device(ABC):
     @abstractmethod
     def _close(self) -> None:
         """釋放資源。"""
+
+    def _keep_alive(self) -> None:
+        """重設裝置的看門狗，不改變輸出。看門狗動作後能自行恢復，或沒有看門狗時不需要實作。"""
 
     # 能連續擷取的裝置另外實作的方法。
 
@@ -633,6 +638,12 @@ class Device(ABC):
                 accepted[name] = channel.convert(value)
             if accepted:
                 self._run(lambda: self._write(MappingProxyType(accepted)), "寫入")
+
+    def keep_alive(self) -> None:
+        """輸出已經是安全值時延長看門狗的時間；只由安全管理呼叫，不可用來取代新的命令。"""
+        with self._lock:
+            self._require_open("重設看門狗")
+            self._run(self._keep_alive, "重設看門狗")
 
     def acquisition_channels(self, *names: str) -> tuple[ChannelSpec, ...]:
         """確認這些選用的通道可以連續擷取並傳回規格；省略名稱時是所有選用的輸入。"""
