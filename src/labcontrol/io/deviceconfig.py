@@ -102,6 +102,11 @@ def find_problems(config: DeviceConfig, driver: Driver) -> tuple[ConfigIssue, ..
     issues = [*_general(config)]
     if config.driver != driver.type_id:
         issues.append(ConfigIssue(f"設定使用驅動「{config.driver}」", f"不可交給「{driver.name}」"))
+    elif isinstance(config.address, str) and config.address.strip():
+        try:
+            driver.check_address(config.address)
+        except LabControlError as error:
+            issues.append(ConfigIssue(error.reason, error.fix, item="位址"))
     issues += _check_values(config.settings, driver.settings, driver, None)[1]
     if driver.channel_settings is None:
         if config.channels:

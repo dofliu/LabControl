@@ -117,6 +117,9 @@ class Driver(ABC):
     ``settings`` 是整個裝置的設定，例如站號。``channel_settings`` 是每個通道的設定，例如暫存器的
     位址與資料型別；None 代表通道由裝置查得，使用者不能列出。``secrets`` 在連線時才取得，驅動不可
     把它寫入檔案、裝置的名稱或錯誤訊息。
+
+    ``place`` 是介面上位置的名稱，``example`` 是填寫的例子。``searchable`` 是 False 代表無法列出
+    可以連線的位置，須由使用者輸入。
     """
 
     type_id: ClassVar[str]
@@ -125,10 +128,16 @@ class Driver(ABC):
     settings: ClassVar[tuple[Setting, ...]] = ()
     channel_settings: ClassVar[tuple[Setting, ...] | None] = None
     secrets: ClassVar[tuple[Secret, ...]] = ()
+    place: ClassVar[str] = "位址"
+    example: ClassVar[str] = ""
+    searchable: ClassVar[bool] = True
 
     @abstractmethod
     def targets(self) -> tuple[Target, ...]:
         """目前可以嘗試連線的位置；不可連線，也不可改變任何輸出。"""
+
+    def check_address(self, address: str) -> None:
+        """位置的寫法不正確時丟出 ``DeviceError``；不通訊。"""
 
     def _identify(self, address: str, timeout: float) -> Device:
         """讀取裝置的通道後關閉，傳回還沒有連線的裝置；不可改變輸出。"""

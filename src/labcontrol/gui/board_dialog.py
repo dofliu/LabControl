@@ -33,7 +33,8 @@ from labcontrol.io.drivers import DriverRegistry, load_drivers
 _ABOUT = (
     "受控體由電腦模擬，控制器由控制板計算，用來確認燒錄的程式和模擬相同。控制板不驅動任何腳位。\n"
     "先儲存控制器程式，和韌體一起燒錄；修改模型的參數後須重新燒錄。連接時資料會送到所選的"
-    "連接埠，並可能使控制板重新開機，因此只選擇確定是控制板的連接埠。"
+    "位置；使用序列埠時，控制板可能重新開機。只選擇確定是控制板的位置。"
+    "經由網路時內容沒有加密，只能用於受信任的網路。"
 )
 _MODES = (
     ("鎖步：等控制板算完才前進，不代表即時效能", False),
@@ -56,7 +57,7 @@ class BoardDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("由控制板計算控制器")
-        self.resize(720, 360)
+        self.resize(720, 430)
         self._model, self._settings, self._folder = model, settings, folder
         self.link: BoardLink | None = None
         self._code: ControllerCode | None = None  # 可以產生的程式，即使目前的設定不能執行

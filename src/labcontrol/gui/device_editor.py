@@ -410,12 +410,14 @@ class DeviceEditor(QDialog):
         self.form.setVisible(bool(driver.settings))
         simulated = isinstance(driver, SimulatedDriver)
         self._rows.setRowVisible(self._place, not simulated)
+        self.address.describe(driver.place, driver.example, listed=driver.searchable)
+        self.list_button.setVisible(driver.searchable)
         if simulated and not self.address.place:
             self.address.setEditText(driver.targets()[0].address)
         self._channel_part.setVisible(driver.channel_settings is not None)
         self.discovered.setVisible(driver.channel_settings is None)
         self._show_channels()
-        if not simulated:
+        if not simulated and driver.searchable:
             self._list()
 
     def _list(self) -> None:

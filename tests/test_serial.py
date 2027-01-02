@@ -22,6 +22,7 @@ from labcontrol.blocks.library import load_library
 from labcontrol.core.model import Model
 from labcontrol.engine.compiler import compile_model
 from labcontrol.io import serial_port
+from labcontrol.io.board import WATCHDOG_MARGIN
 from labcontrol.io.calibration import Calibration, Method
 from labcontrol.io.client import ProtocolVersionError
 from labcontrol.io.device import (
@@ -248,7 +249,7 @@ def test_watchdog_acts_after_the_computer_stops(plug, limit):
     elapsed = time.monotonic() - start
     assert board.firmware.outputs == {"AO0": 0.5, "DO0": True}
     # 只有下限是規格；上限放寬，因為測試電腦可能忙碌。
-    assert limit + serial_port.WATCHDOG_MARGIN <= elapsed < limit + 1.5
+    assert limit + WATCHDOG_MARGIN <= elapsed < limit + 1.5
 
 
 def test_computer_acts_before_the_watchdog(plug):
@@ -436,6 +437,8 @@ def test_ports_are_listed_without_opening(monkeypatch, capsys):
         "  COM3：USB-SERIAL CH340",
         "  COM5",
         "  COM7",
+        "網路控制板（TCP）（尚未實機驗證）：無法列出，須自行輸入位址",
+        "網路控制板（UDP）（尚未實機驗證）：無法列出，須自行輸入位址",
     ]
     assert cli.main(["info"]) == 0
     assert "[驅動] 序列埠控制板：尚未實機驗證" in capsys.readouterr().out

@@ -13,7 +13,7 @@
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、感測器的共同特性、編碼器、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、電路、馬達、流體、氣壓、熱、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
-| `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠驅動（`io/drivers.py`、`io/serial_port.py`）已實作 |
+| `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠與網路驅動（`io/drivers.py`、`io/board.py`、`io/serial_port.py`、`io/network.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
 - 只有 `gui` 可以使用 PySide6 與 pyqtgraph，因此模擬引擎能在沒有桌面環境的樹莓派上執行。
@@ -1233,7 +1233,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 
 ### 硬體抽象層（已實作）
 
-程式在 `io/device.py`。驅動繼承 `Device`，實作 `_open`、`_read`、`_write` 與 `_close`；狀態、數值檢查與錯誤說明由基底類別負責。目前有模擬裝置與序列埠驅動；由軟即時執行接到硬體 I/O 模組。
+程式在 `io/device.py`。驅動繼承 `Device`，實作 `_open`、`_read`、`_write` 與 `_close`；狀態、數值檢查與錯誤說明由基底類別負責。目前有模擬裝置、序列埠與網路驅動；由軟即時執行接到硬體 I/O 模組。
 
 - **通道**（`ChannelSpec`）：類比有範圍與 SI 單位；數位的值是布林；PWM 只能輸出，值是 0 到 1 的占空比；伺服也只能輸出，值是脈寬（s），另以 0 代表停止脈波；計數只能輸入，值是累計的整數（`int`），範圍是計數器的上下限。方向以電腦的角度區分。同一支腳位的不同用途各列成一個通道，填相同的 `pin`，一次只能選用一個；使用兩支腳位的通道以加號分開，例如 `D2+D3`，任何一支相同就不能同時選用。
 - **連線**：連線時指定要用的通道，沒有選用的通道不能讀寫。連線與關閉都不改變輸出，送出安全值由安全管理負責。
@@ -1323,6 +1323,19 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - **看門狗**：設為命令時限加 0.25 秒，讓電腦先處理。
 - **等待**：連線最多等 5 秒，因為有些控制板在開啟序列埠時會重置。送出逾時視為逾時，而不是連線中斷。
 - **獨占**：連接埠不能同時由兩個程式使用。Linux 與 macOS 以檔案鎖達成，只對同樣使用鎖的程式有效；Windows 由作業系統限制。
+
+### 網路驅動（電腦端已實作，尚未實機驗證）
+
+`io/network.py` 有 TCP 與 UDP 兩個驅動，只使用 Python 標準函式庫。和序列埠共用的部分（讀取通道、選用、讀寫與看門狗）在 `io/board.py` 的 `BoardDevice`，各驅動只提供 `_connect`。
+
+- **兩個驅動而不是一個設定**：裝置設定檔的驅動與位址就足以連線，不必另外填寫通訊方式。建議使用 TCP：UDP 遺失一個封包就是一次逾時，輸出啟用時會停用輸出。
+- **必須提供金鑰**：沒有金鑰時在連線之前就拒絕；控制板沒有使用身分驗證時也拒絕。
+- **只在連線期間重送**：連線時有十幾個要求，UDP 遺失一成時，不重送就很難連上。這些要求都不改變輸出。讀寫不重送，維持「逾時代表不知道是否執行」。第一次等待 0.25 秒，之後加倍，最長是裝置的逾時時間。
+- **時限**：建立連線最長 5 秒，包含查詢主機名稱；作業系統的查詢沒有時限，因此在另一個執行緒進行。主機有多個位址時平均分配剩下的時間。之後讀取每個通道與選用通道，各自最長再等 5 秒。
+- **中斷與逾時**：作業系統放棄連線時的 `ETIMEDOUT` 在 Python 也是 `TimeoutError`，須轉換成連線中斷，否則會一直使用已經失效的連線。
+- **位址**：在通訊之前檢查。`192.168.5` 這類寫法會被作業系統解讀成 `192.168.0.5`，因此拒絕；廣播與群播位址也拒絕。
+- **驅動的說明**：`Driver.place`、`example` 與 `searchable` 決定介面上欄位的名稱、例子，以及是否顯示「重新列出」；`check_address` 讓「裝置管理」在存檔前指出位址的錯誤。
+- **同一塊控制板**：以 TCP 與 UDP、或以名稱與 IP 位址各選一次時，介面無法得知是同一塊；後連線的會取代先前的，先前的回報連線中斷，輸出回到安全值。
 
 ### 控制板韌體（已實作，尚未實機驗證）
 
@@ -1459,7 +1472,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 
 | 檢查的內容 | 結果 | 處理 |
 |---|---|---|
-| `Client` 與通訊協定改用 UDP | 不必修改。遺失 10%、重複 30% 時，1000 次寫入有 110 次逾時，其餘確認後的輸出都正確 | M7-7b 只需要新的傳輸類別 |
+| `Client` 與通訊協定改用 UDP | 不必修改。遺失 10%、重複 30% 時，1000 次寫入有 110 次逾時，其餘確認後的輸出都正確 | M7-7b 已加上 TCP 與 UDP 的傳輸類別 |
 | 第二個程式連到同一塊控制板 | 不需授權就取代原本的連線並輸出；原本的程式收到連線中斷 | M7-7a 已加上[身分驗證](PROTOCOL.md#9-身分驗證)，由網路的驅動使用 |
 | 沒有看門狗的裝置 | 仍可啟用，命令時限設為 3600 秒也接受 | M7-1 已改為拒絕輸出 |
 | 非 V 的單位 | 通道可以使用 K、Pa、rad/s，但沒有對應的模組 | M7-2 已新增數值輸入與輸出 |

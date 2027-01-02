@@ -30,6 +30,8 @@ labcontrol = "labcontrol.cli:main"
 
 [project.entry-points."labcontrol.drivers"]
 serial = "labcontrol.io.serial_port:SerialDriver"
+tcp = "labcontrol.io.network:TcpDriver"
+udp = "labcontrol.io.network:UdpDriver"
 
 [tool.setuptools.packages.find]
 where = ["src"]

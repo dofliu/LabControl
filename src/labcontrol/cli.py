@@ -106,8 +106,9 @@ def _show_devices() -> int:
 
     registry = load_drivers()
     for driver in registry:
-        targets = driver.targets()
-        print(visible(f"{driver.name}（{driver.device.verification_label()}）：{len(targets)} 個"))
+        targets = driver.targets() if driver.searchable else ()
+        found = f"{len(targets)} 個" if driver.searchable else f"無法列出，須自行輸入{driver.place}"
+        print(visible(f"{driver.name}（{driver.device.verification_label()}）：{found}"))
         for target in targets:
             detail = f"：{target.description}" if target.description else ""
             print(visible(f"  {target.address}{detail}"))

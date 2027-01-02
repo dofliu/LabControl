@@ -6,27 +6,13 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 
 from labcontrol.core.errors import MissingDependencyError, SpecError
+from labcontrol.io.board import BoardDevice, Link, refuse_bad_channels
 from labcontrol.io.client import Client
-from labcontrol.io.device import (
-    ChannelError,
-    ChannelKind,
-    ChannelSpec,
-    Device,
-    DeviceDataError,
-    DeviceError,
-    DeviceLostError,
-    DeviceTimeoutError,
-    Direction,
-    Fallback,
-    Reading,
-    Watchdog,
-)
+from labcontrol.io.device import ChannelSpec, DeviceError, DeviceLostError, DeviceTimeoutError
 from labcontrol.io.drivers import Driver, Target
-from labcontrol.io.protocol import ControllerInfo, Welcome
+from labcontrol.io.protocol import Welcome
 
 try:
     from serial import Serial, SerialException, SerialTimeoutException
@@ -42,15 +28,6 @@ BAUD_RATE = 115200
 
 CONNECT_TIMEOUT = 5.0
 """有些控制板在開啟序列埠時會重置，須等待它開機。"""
-
-WATCHDOG_MARGIN = 0.25
-"""看門狗比電腦端的命令時限多幾秒，讓電腦先處理。"""
-
-MAX_COMMAND_TIMEOUT = 65.0
-"""協定以 16 位元的毫秒數設定看門狗，最長約 65.5 秒，須包含上面多出的時間。"""
-
-MAX_CHANNELS = 25
-"""一個封包能設定的通道數，見 ``docs/PROTOCOL.md``。"""
 
 _POLL = 0.01
 
@@ -80,15 +57,7 @@ class SerialTransport:
         self._port.close()
 
 
-@dataclass(frozen=True)
-class _Link:
-    transport: SerialTransport
-    client: Client
-    welcome: Welcome
-    channels: tuple[ChannelSpec, ...]
-
-
-def _connect(port: str, timeout: float) -> _Link:
+def _connect(port: str, timeout: float) -> Link:
     """開啟連接埠並讀取控制板的通道，不改變輸出。"""
     try:
         transport = SerialTransport(port, timeout)
@@ -111,17 +80,11 @@ def _connect(port: str, timeout: float) -> _Link:
     except BaseException:
         transport.close()
         raise
-    return _Link(transport, client, welcome, channels)
+    return Link(transport, client, welcome, channels)
 
 
-class SerialDevice(Device):
-    """以序列埠連接的控制板；由 ``SerialDriver.identify`` 產生。
-
-    通道以先前讀到的為準。重新連線時若控制板不同就拒絕，否則限制與安全值可能用在別的腳位。
-    """
-
-    # 看門狗是通訊協定的一部分，使用這個協定的韌體都有。
-    watchdog = Watchdog("控制板的韌體", MAX_COMMAND_TIMEOUT, WATCHDOG_MARGIN)
+class SerialDevice(BoardDevice):
+    """以序列埠連接的控制板；由 ``SerialDriver.identify`` 產生。"""
 
     def __init__(
         self,
@@ -131,81 +94,18 @@ class SerialDevice(Device):
         *,
         timeout: float = 1.0,
     ) -> None:
-        super().__init__(f"{welcome.board}（{port}）", channels, timeout=timeout)
+        super().__init__(port, welcome, channels, timeout=timeout)
         self.port = port
-        self.welcome = welcome
-        self._indices = {channel.name: index for index, channel in enumerate(self.channels)}
-        self._counters = {
-            self._indices[c.name]: c.minimum for c in self.channels if c.kind is ChannelKind.COUNTER
-        }
-        self._link: _Link | None = None
 
-    def _open(self, channels: tuple[ChannelSpec, ...], fallback: Fallback | None) -> None:
-        if len(channels) > MAX_CHANNELS:
-            raise DeviceError(
-                f"選用了 {len(channels)} 個通道", fix=f"一次最多選用 {MAX_CHANNELS} 個"
-            )
-        if fallback is None:
-            for channel in channels:
-                if channel.direction is Direction.OUTPUT:
-                    raise ChannelError(
-                        "是輸出，但沒有安全值", fix="經由 SafeOutputs 連線", channel=channel.name
-                    )
-            fallback = Fallback({}, 1.0)  # 只有輸入時，看門狗不會動作
-        self._link = link = _connect(self.port, self.timeout)
-        if (link.welcome, link.channels) != (self.welcome, self.channels):
-            raise DeviceError(
-                "控制板或它的韌體和先前讀取時不同", fix="重新讀取通道，並重新確認限制與接線"
-            )
-        link.client.setup(
-            fallback.command_timeout + WATCHDOG_MARGIN,
-            {self._indices[c.name]: fallback.values.get(c.name, 0.0) for c in channels},
-        )
-
-    def _read(self, channels: tuple[ChannelSpec, ...]) -> Reading:
-        time, values = self._link.client.read(
-            (self._indices[c.name] for c in channels), self._counters
-        )
-        return Reading(
-            {c.name: _value(c, value) for c, value in zip(channels, values, strict=True)}, time
-        )
-
-    def _write(self, values: Mapping[str, float | bool]) -> None:
-        self._link.client.write({self._indices[name]: value for name, value in values.items()})
-
-    def _controller(self) -> ControllerInfo | None:
-        return self._link.client.controller()
-
-    def _reset_controller(self, id: int) -> None:
-        self._link.client.reset_controller(id)
-
-    def _step_controller(
-        self, number: int, inputs: Sequence[float], outputs: int
-    ) -> tuple[float, ...]:
-        return self._link.client.step_controller(number, inputs, outputs)
-
-    def _close(self) -> None:
-        link, self._link = self._link, None
-        if link is not None:
-            link.transport.close()
-
-
-def _value(channel: ChannelSpec, value: float) -> float | bool:
-    if channel.kind is not ChannelKind.DIGITAL:
-        return value
-    if value not in (0.0, 1.0):
-        raise DeviceDataError(
-            f"傳回的值是 {value:g}，但數位只能是 0 或 1",
-            fix="確認韌體和軟體的版本相符；仍發生時回報問題",
-            channel=channel.name,
-        )
-    return value == 1.0
+    def _connect(self) -> Link:
+        return _connect(self.port, self.timeout)
 
 
 class SerialDriver(Driver):
     type_id = "labcontrol.serial"
     name = "序列埠控制板"
     device = SerialDevice
+    place = "連接埠"
 
     def targets(self) -> tuple[Target, ...]:
         """所有連接埠，包含不是控制板的；pyserial 不列出虛擬序列埠。"""
@@ -232,7 +132,4 @@ class SerialDriver(Driver):
         try:
             return SerialDevice(address, link.welcome, link.channels, timeout=timeout)
         except SpecError as error:
-            raise DeviceDataError(
-                f"連接埠「{address}」的控制板傳回的通道不合規定：{error.reason}",
-                fix="確認韌體和軟體的版本相符；仍發生時回報問題",
-            ) from error
+            raise refuse_bad_channels(f"連接埠「{address}」", error) from error

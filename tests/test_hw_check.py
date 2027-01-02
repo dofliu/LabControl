@@ -366,7 +366,7 @@ def test_port_is_never_chosen_automatically(r1, capsys):
 
 def test_watchdog_matches_the_driver(r1):
     pytest.importorskip("serial")
-    from labcontrol.io.serial_port import WATCHDOG_MARGIN
+    from labcontrol.io.board import WATCHDOG_MARGIN
 
     assert r1.WATCHDOG == r1.COMMAND_TIMEOUT + WATCHDOG_MARGIN
 

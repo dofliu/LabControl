@@ -14,12 +14,17 @@ from labcontrol.io.drivers import Target
 class AddressBox(QComboBox):
     def __init__(self, label: str) -> None:
         super().__init__()
-        self.setAccessibleName(label)
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.setCompleter(None)  # 自動補完可能把 COM1 變成 COM10
-        self.lineEdit().setPlaceholderText(f"選擇或輸入{label}")
+        self.describe(label)
         self.setMinimumWidth(260)
+
+    def describe(self, label: str, example: str = "", *, listed: bool = True) -> None:
+        """說明要填寫的內容；``listed`` 是 False 代表清單永遠是空的，只能輸入。"""
+        self.setAccessibleName(label)
+        hint = f"，例如 {example}" if example else ""
+        self.lineEdit().setPlaceholderText(f"{'選擇或' if listed else ''}輸入{label}{hint}")
 
     @property
     def place(self) -> str:

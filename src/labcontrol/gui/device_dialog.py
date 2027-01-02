@@ -59,8 +59,9 @@ _ABOUT = (
     "連線後輸出保持關閉，按「啟用輸出」才會送出命令。軟體的緊急停止不能取代實體急停。"
 )
 _ABOUT_REAL = (
-    "讀取通道與連線時，資料會送到所選的連接埠，並可能使控制板重新開機，因此只選擇確定是控制板的"
-    "連接埠。開機時腳位是高阻抗，會動作的電路須以外接電阻決定電位。\n"
+    "讀取通道與連線時，資料會送到所選的位置；使用序列埠時，控制板可能重新開機。只選擇確定是控制板的"
+    "位置。開機時腳位是高阻抗，會動作的電路須以外接電阻決定電位。\n"
+    "經由網路時內容沒有加密，只能用於受信任的網路。\n"
     "連線後控制板收到安全值，輸出保持關閉，按「啟用輸出」並確認後才會送出命令。"
     "軟體的緊急停止不能取代實體急停。"
 )
@@ -254,7 +255,7 @@ class _Row:
 class Sources(QWidget):
     """選擇裝置：模擬裝置，或某個驅動的位置（例如連接埠）；實機須先讀取通道。
 
-    列出位置與讀取通道都在背景進行。不會自動讀取：選錯連接埠時，資料會送到別的設備。
+    列出位置與讀取通道都在背景進行。不會自動讀取：選錯位置時，資料會送到別的設備。
 
     ``simulated`` 是 None 時只選擇實機的位置，不讀取通道，由使用者的下一個動作連接。
     ``library`` 中的裝置設定也可以選擇；位址以設定為準，不能在這裡修改。
@@ -299,7 +300,7 @@ class Sources(QWidget):
             key = f"{_DISABLED}{problem.plugin}"
             self._disabled[key] = problem
             self.kind.addItem(visible(f"{problem.plugin}（驅動已停用）"), key)
-        self.address = AddressBox("連接埠")
+        self.address = AddressBox(Driver.place)
         self.list_button = QPushButton("重新列出")
         self.read_button = QPushButton("讀取通道")
         self.read_button.setToolTip("連接控制板並讀取它有哪些通道，不會輸出")
@@ -308,7 +309,7 @@ class Sources(QWidget):
         self._place = QWidget()
         place = QHBoxLayout(self._place)
         place.setContentsMargins(0, 0, 0, 0)
-        self._place_label = QLabel("連接埠")
+        self._place_label = QLabel()
         place.addWidget(self._place_label)
         place.addWidget(self.address, 1)
         place.addWidget(self.list_button)
@@ -369,7 +370,7 @@ class Sources(QWidget):
         """正在讀取通道時的說明；其他時候是空的。"""
         if self._reading is None:
             return ""
-        return f"正在讀取「{self._read_from[1]}」的通道，可能需要數秒，期間控制板可能重新開機…"
+        return f"正在讀取「{self._read_from[1]}」的通道，可能需要數秒，控制板可能重新開機…"
 
     @property
     def key(self) -> tuple[str, str]:
@@ -486,7 +487,7 @@ class Sources(QWidget):
 
     def _list(self) -> None:
         driver = self.driver
-        if driver is not None:
+        if driver is not None and driver.searchable:
             self._listing = driver.type_id, Lookup(driver.targets)
             self._timer.start()
             self._update()
@@ -527,12 +528,14 @@ class Sources(QWidget):
     def _update(self) -> None:
         reading, driver, saved = self._reading is not None, self.driver, self.saved
         self._place.setVisible(driver is not None or saved is not None and not self.practising)
-        self._place_label.setText("連接埠" if saved is None else "位址")
+        shown = Driver if driver is None else driver  # 裝置設定的位址不能在這裡修改
+        self._place_label.setText(shown.place)
+        self.address.describe(shown.place, shown.example, listed=shown.searchable)
         self.kind.setEnabled(not reading)
         self.address.setEnabled(not reading and saved is None)
         if self._secret_area is not None:
             self._secret_area.setEnabled(not reading)
-        self.list_button.setVisible(saved is None)
+        self.list_button.setVisible(saved is None and shown.searchable)
         self.list_button.setEnabled(not reading and self._listing is None)
         self.read_button.setEnabled(
             not reading and bool(self.key[1]) and self._unusable is None
@@ -555,13 +558,18 @@ class Sources(QWidget):
             return Issue("還沒有讀取裝置的通道", "確認位址正確後，按「讀取通道」")
         if self._list_failure is not None and not self.key[1]:
             return _issue_of(self._list_failure)
+        driver = self.driver
+        if driver is None:
+            return Issue("沒有可以使用的驅動", "安裝提供驅動的套件後重新啟動")
+        place = driver.place
+        if not driver.searchable and not self.key[1]:
+            example = f"，例如 {driver.example}" if driver.example else ""
+            return Issue(f"還沒有輸入控制板的{place}", f"輸入{place}{example}")
         if self._listing is None and not self.address.count() and not self.key[1]:
-            return Issue("沒有找到連接埠", "接上控制板後按「重新列出」；已知名稱時可以直接輸入")
+            return Issue(f"沒有找到{place}", "接上控制板後按「重新列出」；已知名稱時可以直接輸入")
         if self._simulated is None:
-            if self.driver is None:
-                return Issue("沒有可以使用的驅動", "安裝提供驅動的套件後重新啟動")
-            return Issue("還沒有選擇控制板的連接埠", "選擇或輸入連接埠")
-        return Issue("還沒有讀取控制板的通道", "選擇控制板的連接埠，再按「讀取通道」")
+            return Issue(f"還沒有選擇控制板的{place}", f"選擇或輸入{place}")
+        return Issue("還沒有讀取控制板的通道", f"確認控制板的{place}正確後，按「讀取通道」")
 
 
 def _issue_of(error: Exception) -> Issue:
@@ -625,7 +633,7 @@ class DeviceDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("連接裝置")
-        self.resize(860, 560)
+        self.resize(860, 620)
         setup = setup or Setup()
         self._found = found
         self._library = DeviceLibrary() if library is None else library

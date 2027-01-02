@@ -97,7 +97,7 @@ def test_software_works_without_pyserial(prepare):
         assert result.returncode == status, result.stderr
         assert "[停用] 外掛「labcontrol：serial」已停用" in result.stdout
         assert "pip install pyserial" in result.stdout
-        assert "[驅動]" not in result.stdout
+        assert "[驅動] 序列埠" not in result.stdout  # 其他驅動不受影響
 
 
 def test_plugin_without_a_watchdog_can_only_read():
