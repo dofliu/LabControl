@@ -64,6 +64,7 @@ Item = Variable | NamedSystem
 
 if TYPE_CHECKING:
     from labcontrol.apps.modelsource import ModelCopy
+    from labcontrol.gui.acquire_dialog import AcquireDialog, CaptureEntries
     from labcontrol.gui.linearize_dialog import LinearizeEntries
     from labcontrol.gui.ode_dialog import OdeEntries
     from labcontrol.gui.optimize_dialog import OptimizeEntries
@@ -115,6 +116,7 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self._optimization: OptimizeEntries | None = None  # 上次填寫的目標與條件
         self._linearization: LinearizeEntries | None = None  # 上次選擇的訊號與工作點
         self._study: StudyEntries | None = None  # 上次填寫的參數與指標
+        self._acquisition: CaptureEntries | None = None  # 上次擷取的設定
         self._data_folder = ""  # 上次匯入的資料夾
         self._video_folder = ""  # 上次開啟影片的資料夾
         self._past: list[tuple[Item, ...]] = []
@@ -163,6 +165,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             "Ctrl+I",
             self.choose_data,
             "把 CSV 等文字檔的內容加入工作區",
+        )
+        self.acquire_action = action(
+            "擷取資料…",
+            "擷取資料",
+            "Ctrl+Shift+A",
+            self.acquire,
+            "裝置以自己的時脈連續取樣，可以設定觸發，適合頻譜分析與變化快的訊號",
         )
         self.video_action = action(
             "影片量測…",
@@ -359,7 +368,13 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         edit.addSeparator()
         edit.addActions([self.edit_action, self.remove_action])
         self.menuBar().addMenu("資料").addActions(
-            [self.result_action, self.import_action, self.video_action, self.enter_action]
+            [
+                self.result_action,
+                self.import_action,
+                self.acquire_action,
+                self.video_action,
+                self.enter_action,
+            ]
         )
         self.sweep_action = action(
             "參數掃描與公差分析…",
@@ -405,7 +420,12 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         bar.addActions([self.new_action, self.open_action, self.save_action])
         bar.addSeparator()
         bar.addActions(
-            [self.result_action, self.import_action, self.video_action, self.enter_action]
+            [
+                self.result_action,
+                self.import_action,
+                self.video_action,
+                self.enter_action,
+            ]
         )
         bar.addSeparator()
         bar.addActions(analyses)
@@ -421,7 +441,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.insertToolBarBreak(control)
         control.setMovable(False)
         control.toggleViewAction().setEnabled(False)
-        control.addAction(self.sweep_action)  # 和線性化一樣使用主視窗的模型；第一列放不下
+        control.addAction(self.acquire_action)  # 第一列放不下
+        control.addAction(self.sweep_action)  # 和線性化一樣使用主視窗的模型
         control.addActions(self._designs)
         bar = self.addToolBar("緊急停止")
         bar.setMovable(False)
@@ -454,7 +475,8 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
         self.table.addActions([self.edit_action, self.place_action, self.remove_action])
         self.empty = QLabel(
             "工作區還沒有變數。\n\n執行模型後按「取得模擬結果」，"
-            "按「匯入資料」讀取 CSV 等文字檔，按「影片量測」由影片量測角度，"
+            "按「匯入資料」讀取 CSV 等文字檔，按「擷取資料」由裝置取樣，"
+            "按「影片量測」由影片量測角度，"
             "按「輸入數值」直接輸入，按「微分方程式」由方程式計算，"
             "按「建立系統」輸入轉移函數，按「模型線性化」由方塊圖求得線性系統，"
             "或按「開啟」選擇工作區檔。"
@@ -616,6 +638,15 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             return False
         return self._add_from(ImportDialog(path, self))
 
+    def acquire(self) -> bool:
+        """開啟擷取精靈；回傳是否加入了變數。"""
+        from labcontrol.gui.acquire_dialog import AcquireDialog  # 使用時才載入驅動
+
+        dialog = AcquireDialog(self._acquisition, self)
+        added = self._add_from(dialog)
+        self._acquisition = dialog.entries  # 再次擷取時不必重新填寫
+        return added
+
     def choose_video(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "影片量測", self._video_folder, _VIDEO_FILTER)
         if path:
@@ -687,7 +718,9 @@ class WorkspaceWindow(FilePrompts, QMainWindow):
             order=looks_like_command,  # 一起選取時，輸入不是輸出
         )
 
-    def _add_from(self, dialog: EntryDialog | ImportDialog | AnalysisDialog) -> bool:
+    def _add_from(
+        self, dialog: EntryDialog | ImportDialog | AnalysisDialog | AcquireDialog
+    ) -> bool:
         """名稱重複而取消時回到對話框，不必重新設定。"""
         added = False
         while not added and dialog.exec() == QDialog.DialogCode.Accepted:

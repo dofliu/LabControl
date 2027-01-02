@@ -215,7 +215,7 @@
 
 驅動、位址、通道的對應與校正可以存成[裝置設定檔](USER_GUIDE.md#裝置設定檔)（`io/deviceconfig.py`，M7-4a，`test_deviceconfig.py`），由「裝置管理」編輯並在「連接裝置」選用（M7-4b，`test_device_manager.py`），也可以用 Python 與命令列；尚未實機驗證。
 
-裝置可以用自己的時脈[連續擷取](USER_GUIDE.md#連續擷取)（`io/acquisition.py`，M7-9a，`test_acquisition.py`），目前只有模擬裝置支援，也只能以 Python 操作；尚未實機驗證。
+裝置可以用自己的時脈[連續擷取](USER_GUIDE.md#連續擷取)（`io/acquisition.py`，M7-9a，`test_acquisition.py`），可以設定觸發，由工作區的[擷取精靈](USER_GUIDE.md#使用擷取精靈)操作（`gui/acquire_dialog.py`，M7-9b，`test_acquire_gui.py`）；目前只有模擬裝置支援，尚未實機驗證。
 
 控制板的[通訊協定](PROTOCOL.md)（M7a-5，`test_protocol.py`）在電腦上與 Uno 的模擬器中測試過，尚未實機驗證，由序列埠驅動使用。網路使用的[身分驗證](PROTOCOL.md#9-身分驗證)（M7-7a，`test_authentication.py`）由網路驅動與 ESP32 的韌體使用（M7-7c，`test_wireless_firmware.py`）。
 

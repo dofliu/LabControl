@@ -641,6 +641,19 @@ class Device(ABC):
                     )
             return channels
 
+    def check_rate(self, rate: float, channels: int) -> None:
+        """裝置不能以這個取樣率（Hz）擷取 ``channels`` 個通道時丟出錯誤；不需要連線。"""
+        if self.acquisition is None:
+            raise self._no_acquisition()
+        lowest = self.acquisition.minimum_rate
+        highest = self.acquisition.highest_rate(channels)
+        if not (is_number(rate) and lowest <= rate <= highest):
+            raise self._error(
+                DeviceError,
+                f"不能以取樣率「{rate}」Hz 擷取 {channels} 個通道",
+                f"使用 {lowest:g} 到 {highest:g} Hz" if lowest <= highest else "減少通道的數量",
+            )
+
     def start_acquisition(self, rate: float, *names: str) -> float:
         """裝置開始以自己的時脈取樣，傳回實際的取樣率（Hz）。一般使用 ``Acquisition``。
 
@@ -650,14 +663,7 @@ class Device(ABC):
             channels = self.acquisition_channels(*names)
             if self._sampling:
                 raise self._error(DeviceStateError, "已經在連續擷取", "先停止目前的擷取")
-            lowest = self.acquisition.minimum_rate
-            highest = self.acquisition.highest_rate(len(channels))
-            if not (is_number(rate) and lowest <= rate <= highest):
-                raise self._error(
-                    DeviceError,
-                    f"不能以取樣率「{rate}」Hz 擷取 {len(channels)} 個通道",
-                    f"使用 {lowest:g} 到 {highest:g} Hz" if lowest <= highest else "減少通道的數量",
-                )
+            self.check_rate(rate, len(channels))
             try:
                 actual = self._run(
                     lambda: self._start_acquisition(channels, float(rate)), "開始擷取"

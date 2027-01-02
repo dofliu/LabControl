@@ -16,7 +16,7 @@ from labcontrol.apps.acquired import acquired_variables
 from labcontrol.core.errors import SpecError
 from labcontrol.core.units import Temperature
 from labcontrol.io import acquisition
-from labcontrol.io.acquisition import Acquisition
+from labcontrol.io.acquisition import Acquisition, Edge, Trigger, check_request
 from labcontrol.io.calibration import CalibratedDevice, Method, calibrate
 from labcontrol.io.device import (
     AcquisitionSpec,
@@ -559,3 +559,235 @@ def test_example_in_the_guide_prints_what_it_says(capsys):
     code = re.search(r"```python\n(.*?)```", section, re.S)[1]
     exec(compile(code, "USER_GUIDE.md", "exec"), {})
     assert capsys.readouterr().out == re.search(r"```text\n(.*?)```", section, re.S)[1]
+
+
+# 觸發
+
+
+def reference_trigger(values, edge, level, gap, before):
+    """逐筆的定義：先到過另一側，之後第一次越過準位。"""
+    sign = 1 if edge is Edge.RISING else -1
+    armed = False
+    for index, value in enumerate(values):
+        if armed and sign * (value - level) >= 0:
+            armed = False
+            if index >= before:
+                return index
+        elif sign * (value - (level - sign * gap)) < 0:
+            armed = True
+    return None
+
+
+@pytest.mark.parametrize("edge", list(Edge))
+def test_trigger_matches_the_definition_for_any_batches(edge):
+    """隨機的訊號、準位與分批的大小，和逐筆的定義比對；整段資料都和原本的相同。"""
+    random = np.random.default_rng(7)
+    found = 0
+    for _ in range(300):
+        values = (
+            np.round(random.uniform(0, 5, 120))
+            if random.random() < 0.5
+            else (np.clip(2.5 + np.cumsum(random.normal(0, 0.4, 120)), 0, 5))
+        )
+        level, gap = float(random.integers(1, 5)), float(random.choice([0, 0.3, 0.9]))
+        if not 0 < level - gap < level + gap < 5:
+            continue
+        before, count = int(random.integers(0, 30)), 40
+        cuts = np.sort(random.integers(0, 121, 6))
+        edges = [0, *cuts.tolist(), 120]
+        batches = [
+            SampleBatch(a, {"AI0": values[a:b]}) for a, b in zip(edges, edges[1:], strict=False)
+        ]
+        trigger = Trigger("AI0", edge, level, gap, before)
+        run = Acquisition(Scripted(*batches).connect("AI0"), 100, count, trigger=trigger)
+        run.start()
+        for _ in batches:
+            run.poll()
+        place = reference_trigger(values, edge, level, gap, before)
+        got = run.samples
+        if place is None:
+            assert got.before is None and len(got) == 0
+            assert run.span == (values.min(), values.max())
+            continue
+        found += 1
+        start = place - before
+        np.testing.assert_array_equal(got.values["AI0"], values[start : start + count])
+        assert got.before == before and got.time[before] == 0.0
+        assert got.time[0] == -before / 100
+    assert found > 100
+
+
+def test_trigger_is_accurate_to_one_sample(clock):
+    """已知的斜坡在 2 V 的時刻；其他通道使用相同的時刻。"""
+    device = simulated(clock, "AI0", "AI1", "DI0", "CNT0")
+    device.set_input("AI0", lambda t: min(5.0, 0.5 * t))  # 第 4 秒到達 2 V
+    device.set_input("AI1", lambda t: t)
+    trigger = Trigger("AI0", level=2.0, before=50)
+    samples = acquire_with(device, clock, 100, 200, trigger).run()
+    assert samples.complete and samples.before == 50
+    assert samples.values["AI0"][49] < 2.0 <= samples.values["AI0"][50]
+    assert samples.values["AI1"][50] == pytest.approx(4.0, abs=0.0101)
+    np.testing.assert_allclose(samples.values["AI1"] - samples.values["AI1"][50], samples.time)
+
+
+def acquire_with(device, clock, rate, count, trigger):
+    return Acquisition(device, rate, count, trigger=trigger, clock=clock, sleep=clock.sleep)
+
+
+@pytest.mark.parametrize(("edge", "moment"), [(Edge.RISING, 1.0), (Edge.FALLING, 2.0)])
+def test_digital_and_counter_trigger(clock, edge, moment):
+    device = simulated(clock, "DI0", "CNT0", "AI1")
+    device.set_input("DI0", lambda t: 0.995 <= t < 1.995)
+    device.set_input("CNT0", lambda t: 2 if 0.995 <= t < 1.995 else 0)
+    device.set_input("AI1", lambda t: t)
+    for trigger in (Trigger("DI0", edge), Trigger("CNT0", edge, 1.0 if edge is Edge.RISING else 0)):
+        samples = acquire_with(device, clock, 100, 10, trigger).run()
+        assert samples.values["AI1"][0] == pytest.approx(moment), trigger
+        device.close()
+        device.connect("DI0", "CNT0", "AI1")
+
+
+def test_hysteresis_ignores_noise(clock):
+    """緩慢下降並帶有雜訊的訊號，沒有遲滯時會誤判成上升。"""
+
+    def first(gap):
+        device = simulated(clock, "AI0")
+        device.set_input("AI0", lambda t: 4 - t if t < 3 else 4.0)
+        device.set_noise("AI0", 0.05)
+        return acquire_with(device, clock, 1000, 1, Trigger("AI0", level=2.5, hysteresis=gap))
+
+    begin = clock.now
+    first(0.0).run()
+    assert clock.now - begin < 2
+    begin = clock.now
+    first(0.5).run()
+    assert 2.999 < clock.now - begin < 3.2
+
+
+def test_waiting_ends_with_the_observed_range(clock):
+    device = simulated(clock, "AI0")
+    device.set_input("AI0", lambda t: 1.0 if t < 0.5 else 1.5)
+    run = acquire_with(device, clock, 100, 10, Trigger("AI0", level=3.0, before=5, wait=2.0))
+    with pytest.raises(DeviceTimeoutError, match=r"2 秒仍沒有觸發.*1 到 1\.5") as caught:
+        run.run()
+    assert caught.value.channel == "AI0"
+    assert len(run.samples) == 0 and run.samples.before is None
+    assert "仍沒有觸發" in run.samples.notes[-1]
+    assert device.state is DeviceState.OPEN
+    device.read()  # 已停止取樣，因此可以逐點讀取
+
+
+def test_stopping_before_the_trigger_says_so(clock):
+    device = simulated(clock, "AI0")
+    run = acquire_with(device, clock, 100, 10, Trigger("AI0", level=3.0))
+    run.start()
+    clock.sleep(0.2)
+    assert run.poll() == 0 and run.examined == 21
+    run.stop()
+    assert "還沒有觸發就停止" in run.samples.notes[-1]
+
+
+def test_waiting_keeps_only_what_is_needed(clock):
+    """等待很久時不累積資料。"""
+    device = simulated(clock, "AI0")
+    run = acquire_with(device, clock, 1000, 10, Trigger("AI0", level=3.0, before=7))
+    run.start()
+    for _ in range(20):
+        clock.sleep(1)
+        run.poll()
+    assert [len(a) for a in run._search._kept.values()] == [7]
+    assert all(a.base is None for a in run._search._kept.values())  # 不留住整批資料
+
+
+def test_loss_after_the_trigger_keeps_the_data(clock):
+    device = simulated(clock, "AI0")
+    start = clock.now
+    device.set_input("AI0", lambda t: 4.0 if t >= 1 else 0.0)
+    run = acquire_with(device, clock, 100, 1000, Trigger("AI0", level=3.0, before=10))
+    run.start()
+    while clock.now - start < 2:
+        clock.sleep(0.05)
+        run.poll()
+    kept = len(run.samples)
+    device.lose_samples(3)
+    clock.sleep(0.1)
+    with pytest.raises(SampleLossError):
+        run.poll()
+    assert len(run.samples) == kept > 100 and run.samples.before == 10
+
+
+@pytest.mark.parametrize(
+    ("trigger", "words"),
+    [
+        (Trigger("AI1", level=1.0), "沒有在擷取"),
+        (Trigger("AI0", level=5.5), "不可能上升"),
+        (Trigger("AI0", level=0.0), "不可能上升"),
+        (Trigger("AI0", level=1.0, hysteresis=1.0), "不可能上升"),
+        (Trigger("AI0", Edge.FALLING, 5.0), "不可能下降"),
+        (Trigger("AI0", Edge.FALLING, 4.0, 1.0), "不可能下降"),
+        (Trigger("AI0", Edge.FALLING, -0.1), "不可能下降"),
+        (Trigger("AI0", level=math.nan), "準位"),
+        (Trigger("AI0", level=1.0, hysteresis=-0.1), "遲滯"),
+        (Trigger("AI0", level=1.0, before=10), "0 到 9"),
+        (Trigger("AI0", level=1.0, before=-1), "0 到 9"),
+        (Trigger("AI0", level=1.0, wait=0), "等待觸發的時間"),
+    ],
+)
+def test_impossible_triggers_are_refused_before_starting(clock, trigger, words):
+    device = simulated(clock, "AI0")
+    run = acquire_with(device, clock, 100, 10, trigger)
+    with pytest.raises(ChannelError, match=words):
+        run.start()
+    with pytest.raises(ChannelError, match=words):
+        check_request(device, 100, 10, (AI0,), trigger)
+    device.read()  # 沒有開始取樣
+
+
+def test_request_is_checked_without_a_connection():
+    device = SimulatedDevice(channels=CHANNELS)
+    check_request(device, 100, 10, (AI0,), Trigger("AI0", level=5.0))  # 上限可以到達
+    check_request(device, 100, 10, (AI0,), Trigger("AI0", Edge.FALLING, 0.0))
+    for rate, count in ((0, 10), (1e9, 10), (100, 0), (100, 30_000_000)):
+        with pytest.raises(DeviceError):
+            check_request(device, rate, count, (AI0,))
+
+
+def test_trigger_uses_calibrated_values(clock):
+    """準位使用校正後的物理量。"""
+    raw = simulated(clock, channels=CHANNELS)
+    raw.close()
+    raw.set_input("AI0", lambda t: min(5.0, t))
+    scale = calibrate(
+        Method.TWO_POINT,
+        [0, 5],
+        [0, 100],
+        raw_unit="V",
+        unit="Pa",
+        day=date(2027, 1, 2),
+        basis="測試",
+    )
+    device = CalibratedDevice(raw, {"AI0": scale}).connect("AI0")
+    samples = acquire_with(device, clock, 100, 5, Trigger("AI0", level=50.0)).run()
+    assert samples.values["AI0"][0] == pytest.approx(50, abs=0.21)
+    assert samples.values["AI0"][0] >= 50
+
+
+def test_triggered_data_keeps_negative_times_in_the_workspace(clock):
+    device = simulated(clock, "AI0")
+    device.set_input("AI0", lambda t: 2.5 - 2 * math.cos(2 * math.pi * 7 * t))
+    samples = acquire_with(device, clock, 200, 400, Trigger("AI0", level=2.0, before=100)).run()
+    (variable,) = acquired_variables(samples)
+    assert variable.time[0] == pytest.approx(-0.5) and variable.time[100] == 0
+    tone = find_tones(variable, 1)
+    assert tone.frequency.values[0] == pytest.approx(7, rel=1e-6)
+
+
+def test_value_exactly_at_the_ready_level_does_not_arm():
+    """必須低於「準位減遲滯」，剛好相等不算。"""
+    for first, found in ((1.0, None), (0.99, 0)):
+        batch = SampleBatch(0, {"AI0": np.array([first, 2.0])})
+        device = Scripted(batch).connect("AI0")
+        run = Acquisition(device, 100, 1, trigger=Trigger("AI0", level=2.0, hysteresis=1.0))
+        run.start()
+        run.poll()
+        assert run.samples.before == found
