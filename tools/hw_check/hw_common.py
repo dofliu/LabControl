@@ -208,6 +208,19 @@ def versions() -> dict[str, Any]:
     }
 
 
+def without_place(value: Any, device: Device) -> Any:
+    """移除文字中的連接埠或網路位址；錯誤訊息的裝置名稱含有它，但結果檔會公開。"""
+    if isinstance(value, Mapping):
+        return {key: without_place(item, device) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [without_place(item, device) for item in value]
+    if not isinstance(value, str):
+        return value
+    place = device.name.removeprefix(f"{device.welcome.board}（").removesuffix("）")
+    # 找不到主機等錯誤只寫出主機，不含號碼。
+    return value.replace(place, "…").replace(place.rsplit(":", 1)[0], "…")
+
+
 def save(path: Path, result: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8", newline="\n") as file:  # 不覆寫先前的結果
@@ -268,7 +281,7 @@ def finish(
             **settings,
             "checks": report.checks,
         }
-        save(path, result)
+        save(path, result if simulated else without_place(result, device))
         print(f"\n結果檔：{path}")
         for name, text in (tables or {}).items():
             table = beside(path, name)

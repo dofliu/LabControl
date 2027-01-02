@@ -349,7 +349,7 @@ def resistor_problem(r1: float, r2: float) -> str | None:
     return None
 
 
-def _channels(device: Device, args: argparse.Namespace) -> tuple[ChannelSpec, ChannelSpec]:
+def channels_of(device: Device, args: argparse.Namespace) -> tuple[ChannelSpec, ChannelSpec]:
     names = {channel.name for channel in device.channels}
     output, read = next((pair for pair in PINS if names.issuperset(pair)), ("", ""))
     if not (args.output_channel or output) or not (args.input_channel or read):
@@ -360,7 +360,7 @@ def _channels(device: Device, args: argparse.Namespace) -> tuple[ChannelSpec, Ch
     )
 
 
-def _wiring(output: ChannelSpec, read: ChannelSpec, r1: float, r2: float) -> str:
+def wiring_text(output: ChannelSpec, read: ChannelSpec, r1: float, r2: float) -> str:
     return f"""
 先拔除 USB，再依下圖接線。不可接上其他電路。
 
@@ -396,7 +396,7 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
         device = SimulatedLoop() if args.simulate else open_board(args.port)
     label = device.verification_label()
     print(f"\n裝置：{device.name}（{label}）")
-    output, read = _channels(device, args)
+    output, read = channels_of(device, args)
     r1, r2 = ask_resistors(
         {"R1（輸出端）": ("--r1", args.r1), "R2（接地端）": ("--r2", args.r2)},
         resistor_problem,
@@ -409,7 +409,7 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
         print("\n以下是實機的步驟；模擬裝置不必接線，直接按 Enter 繼續。")
     else:
         details = ask_details(ask)
-    print(_wiring(output, read, r1, r2))
+    print(wiring_text(output, read, r1, r2))
     ask("接好後按 Enter 連線，按 Ctrl+C 取消：")
 
     def confirm() -> None:

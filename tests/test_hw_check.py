@@ -1,11 +1,13 @@
-"""實機測試程式 R1 到 R4：以模擬裝置、虛擬序列埠和 simavr 中的 Uno 韌體走完。沒有使用任何實際的控制板。"""
+"""實機測試程式 R1 到 R5：以模擬裝置、虛擬序列埠、本機的網路和 simavr 中的 Uno 韌體走完。沒有使用任何實際的控制板。"""
 
+import errno
 import importlib
 import itertools
 import json
 import math
 import os
 import select
+import socket
 import sys
 import threading
 import time
@@ -455,6 +457,8 @@ def test_unplugging_over_a_serial_port(r1, board, monkeypatch):
     assert r1.main(["--port", board.port, *FAST], answers("", "", "", "ON")) == 1
     _, result = saved(r1)
     assert not result["complete"] and "輸出不明" in result["problem"]
+    assert "連線中斷" in result["problem"]
+    assert board.port not in json.dumps(result)  # 結果檔會公開，不含連接埠
 
 
 # --- Uno 的執行檔 ---
@@ -1628,3 +1632,422 @@ def test_r4_wrong_wiring_with_the_uno_firmware(r4, uno, case):  # noqa: F811
         for old, new in names.items():
             word = word.replace(old, new)
         assert word in result["checks"][-1]["detail"]
+
+
+# --- R5 無線中斷 ---
+
+R5_NAMES = [
+    "連線後是低電位",
+    "高電位的分壓",
+    "發現中斷，並回報輸出不明",
+    "中斷期間自行回到低電位",
+    "網路恢復後重新連線，控制板沒有重新開機",
+    "重新連線後輸出仍是關閉",
+    "再次啟用後才輸出",
+    "錯誤的金鑰被拒絕，使用中的連線不受影響",
+]
+
+
+@pytest.fixture
+def r5(monkeypatch, tmp_path):
+    module = loaded("r5_outage", monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "CONFIRM", 1.0)
+    monkeypatch.setattr(module, "EXTRA", 1.0)
+    return module
+
+
+class WirelessBoard:
+    """ESP32 韌體的 C++ 核心在電腦上執行，接好分壓電路；``cut`` 之後不處理網路。"""
+
+    def __init__(self, library):
+        from test_wireless_firmware import Served
+
+        self._make = lambda: Served(library)
+        self.served = self._make()
+        self._wire()
+
+    def _wire(self):
+        firmware, serve = self.served.firmware, self.served.firmware.serve
+        self.levels = []  # 每次處理網路之前的輸出
+
+        def wired(port):
+            level = firmware.outputs.get("DO27")
+            self.levels.append(level)
+            firmware.inputs["AI34"] = 1.65 if level else 0.0
+            return serve(port)
+
+        firmware.serve = wired
+
+    def cut(self):
+        self.served.pause.set()
+
+    def consent(self):
+        """輸入 ON，並在 0.5 秒後中斷網路。"""
+        threading.Timer(0.5, self.cut).start()
+        return "ON"
+
+    def restore(self):
+        self.served.pause.clear()
+        return ""
+
+    def run(self, r5, kind, ask, *arguments):
+        place = ["--address", f"127.0.0.1:{self.served.port}", *(["--udp"] * (kind == "udp"))]
+        code = r5.main([*place, *RESISTORS, "--patience", "5", *arguments], ask)
+        # 等這次的處理完成；否則最後一個命令可能已經生效，但還沒有記下。
+        self.levels.append(self.served.outputs.get("DO27"))
+        return code, saved(r5)[1]
+
+
+@pytest.fixture
+def wireless(libraries, monkeypatch):  # noqa: F811
+    from network_board import TEXT
+
+    for name in ("LABCONTROL_TCP_KEY", "LABCONTROL_UDP_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("getpass.getpass", lambda prompt: TEXT)
+    made = []
+
+    def make(library=libraries["ESP32"]):
+        made.append(WirelessBoard(library))
+        return made[-1]
+
+    yield make
+    for board in made:
+        board.served.stop()
+        assert board.served.firmware.violations == 0
+
+
+def close_sockets(port):
+    """關閉韌體使用這個號碼的 socket，和重新開機相同。"""
+    for name in os.listdir("/dev/fd"):
+        try:
+            with socket.socket(fileno=os.dup(int(name))) as found:
+                mine = found.getsockname()[1:2] == (port,)
+        except OSError:  # 不是 socket
+            continue
+        if mine:
+            os.close(int(name))
+
+
+def data_of(result, name):
+    (found,) = [check["data"] for check in result["checks"] if check["name"] == name]
+    return found
+
+
+def test_r5_practice_completes(r5, tmp_path, capsys):
+    path, ask = tmp_path / "result.json", answers("", "ON", "?", "low", "", "on")
+    assert r5.main(["--simulate", "--output", str(path), *RESISTORS], ask) == 0
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert [check["name"] for check in result["checks"]] == R5_NAMES and ask.left == []
+    assert result["simulated"] and result["passed"] and result["driver"] is None
+    shown = capsys.readouterr().out
+    assert "不能當成實機驗證" in shown and "「?」不是 LOW 或 HIGH" in shown
+
+
+@pytest.mark.parametrize("kind", ["tcp", "udp"])
+def test_r5_over_the_network(r5, kind, wireless, capsys):
+    from network_board import TEXT
+
+    board = wireless()
+    ask = answers("測試用", "", "", board.consent, "", board.restore, "ON")
+    code, result = board.run(r5, kind, ask)
+    assert failed(result) == [] and code == 0 and ask.left == []
+    assert [check["name"] for check in result["checks"]] == R5_NAMES
+    assert result["test"] == "R5" and result["driver"] == f"labcontrol.{kind}"
+    found = data_of(result, R5_NAMES[2])
+    assert 1.0 <= found["elapsed"] <= 1.5  # 裝置的逾時是 1 秒
+    found = data_of(result, R5_NAMES[3])
+    assert found["source"] == "reading" and found["volts"] == [0.0] * 10
+    found = data_of(result, R5_NAMES[4])
+    assert found["board"] == pytest.approx(found["computer"], abs=0.3)
+    assert found["outage"] > 1.5 and found["waited"] < 2
+    # 只有兩段高電位：中斷之前，以及再次啟用之後；最後是低電位。
+    changes = [bool(level) for level, _ in itertools.groupby(board.levels, key=bool)]
+    assert changes == [False, True, False, True, False] and board.levels[-1] is False
+    shown = json.dumps(result, ensure_ascii=False) + "".join(capsys.readouterr())
+    assert TEXT not in shown and "127.0.0.1" not in json.dumps(result)
+
+
+@pytest.fixture(scope="module")
+def no_watchdog(tmp_path_factory):
+    """看門狗沒有作用的韌體。"""
+    import shutil
+
+    from test_firmware import CORE, ESP32, SKETCH, build, prepare
+
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    if compiler is None or sys.platform == "win32":
+        pytest.skip("沒有 C++ 編譯器")
+    folder = tmp_path_factory.mktemp("no_watchdog")
+    text = (SKETCH / "firmware.cpp").read_text(encoding="utf-8")
+    condition = "if (unsafe && board_.microseconds() - written_ >= watchdog_) {"
+    assert text.count(condition) == 1
+    broken = folder / "firmware.cpp"
+    broken.write_text(text.replace(condition, "if (unsafe && false) {"), encoding="utf-8")
+    sources = [broken if each.name == "firmware.cpp" else each for each in CORE]
+    sources.append(SKETCH / "no_controller.cpp")
+    options = [compiler, "-std=c++11", "-O1", ESP32, f"-I{SKETCH}"]
+    return prepare(build(folder / "host.so", *options, *map(str, sources)))
+
+
+@pytest.mark.parametrize("kind", ["tcp", "udp"])
+def test_r5_finds_a_board_that_stays_high(r5, kind, wireless, no_watchdog, capsys):
+    """重新連線與停用時送出的安全值，都不可掩蓋沒有作用的看門狗。"""
+    board = wireless(no_watchdog)
+    ask = answers("", "", "", board.consent, "", board.restore)
+    code, result = board.run(r5, kind, ask)
+    assert code == 1 and failed(result) == [R5_NAMES[3]] and len(result["checks"]) == 4
+    assert data_of(result, R5_NAMES[3])["volts"] == pytest.approx([1.65] * 10)
+    assert "立即切斷控制板的電源" in capsys.readouterr().out
+    assert not result["complete"] and board.levels[-1] is False  # 發現之後送出安全值
+
+
+def test_r5_operator_sees_a_high_level(r5, wireless):
+    """操作者已看到高電位時立即結束，不等待網路恢復。"""
+    board = wireless()
+    code, result = board.run(r5, "udp", answers("", "", "", board.consent, "HIGH"))
+    assert code == 1 and failed(result) == [R5_NAMES[3]]
+    assert "輸出不明" in result["problem"]
+
+
+def broken_line(r5, monkeypatch):
+    """中斷前的連線不能再使用，例如作業系統已經放棄。"""
+
+    def fail(self, channel):
+        raise ConnectionResetError
+
+    monkeypatch.setattr(r5.Cut, "read_again", fail)
+
+
+@pytest.mark.parametrize("replies", [("LOW", ""), ("", "LOW")])
+def test_r5_operator_confirms_when_the_old_connection_is_dead(r5, wireless, monkeypatch, replies):
+    broken_line(r5, monkeypatch)
+    board = wireless()
+    first, second = replies
+    ask = answers("", "", "", board.consent, first, board.restore, second, "ON")
+    code, result = board.run(r5, "tcp", ask)
+    assert code == 0 and ask.left == []
+    found = data_of(result, R5_NAMES[3])
+    assert found["source"] == "operator" and found["operator"] == list(replies)
+
+
+@pytest.mark.parametrize("replies", [("", ""), ("LOW", "HIGH")])
+def test_r5_does_not_pass_without_evidence(r5, wireless, monkeypatch, replies):
+    broken_line(r5, monkeypatch)
+    board = wireless()
+    first, second = replies
+    ask = answers("", "", "", board.consent, first, board.restore, second)
+    code, result = board.run(r5, "tcp", ask)
+    assert code == 1 and not result["passed"] and not result["complete"]
+    if second:
+        assert failed(result) == [R5_NAMES[3]]
+    else:
+        assert "沒有讀值，也沒有人確認" in result["problem"]
+
+
+@pytest.mark.parametrize("kind", ["tcp", "udp"])
+def test_r5_restart_is_not_the_watchdog(r5, kind, wireless, libraries):  # noqa: F811
+    """重新開機也會回到低電位，即使操作者確認也不通過。"""
+    from network_board import TEXT
+    from test_wireless_firmware import HostFirmware
+
+    board = wireless()
+
+    def restart():
+        served = board.served
+        with served._lock:
+            old = served.firmware
+            port, served.port = served.port, 0
+            fresh = HostFirmware(libraries["ESP32"], time.monotonic, salt=99)
+            assert fresh.secure(TEXT)
+            close_sockets(port)
+            old._library.lc_delete(old._self)
+            served.firmware, served.port = fresh, port
+            board._wire()
+        return board.restore()
+
+    ask = answers("", "", "", board.consent, "LOW", restart, "LOW")
+    code, result = board.run(r5, kind, ask)
+    assert code == 1 and failed(result) == [R5_NAMES[4]] and ask.left == []
+    assert "重新開機過" in result["checks"][-1]["detail"]
+
+
+def test_r5_must_not_claim_the_safe_value(r5, wireless, monkeypatch):
+    """中斷時送不出安全值，軟體不可顯示已經回到安全值。"""
+
+    class Confident(r5.SafeOutputs):
+        uncertain = False
+
+    monkeypatch.setattr(r5, "SafeOutputs", Confident)
+    board = wireless()
+    ask = answers("", "", "", board.consent, "", board.restore, "ON")
+    code, result = board.run(r5, "udp", ask)
+    assert code == 1 and result["complete"] and failed(result) == [R5_NAMES[2]]
+
+
+def test_r5_output_disabled_before_the_outage(r5, wireless, monkeypatch):
+    """還沒有中斷就停用輸出時，之後的低電位不能證明看門狗有作用。"""
+    board = wireless()
+    original = r5.Outage.hold
+
+    def hold(self, patience):
+        self.loop.outputs.disable("測試用的停用")
+        return original(self, patience)
+
+    monkeypatch.setattr(r5.Outage, "hold", hold)
+    code, result = board.run(r5, "udp", answers("", "", "", "ON"), "--patience", "2")
+    assert code == 1 and "測試用的停用" in result["problem"]
+
+
+@pytest.mark.parametrize("place", ["10.1.2.3:5000", "board.example", "COM3"])
+def test_places_are_removed_from_results(r5, place):
+    import hw_common
+
+    class Board:
+        name = f"ESP32（{place}）"
+
+        class welcome:
+            board = "ESP32"
+
+    host = place.split(":")[0]
+    found = {"problem": f"裝置「ESP32（{place}）」中斷", "checks": [{"n": 1.5, "t": (host, None)}]}
+    assert hw_common.without_place(found, Board()) == {
+        "problem": "裝置「ESP32（…）」中斷",
+        "checks": [{"n": 1.5, "t": ["…", None]}],
+    }
+
+
+def test_r5_reconnecting_must_not_enable(r5, wireless, monkeypatch):
+    class Eager(r5.SafeOutputs):
+        connections = 0
+
+        def connect(self, *inputs):
+            super().connect(*inputs)
+            Eager.connections += 1
+            if Eager.connections == 2:
+                self.enable()
+
+    monkeypatch.setattr(r5, "SafeOutputs", Eager)
+    board = wireless()
+    code, result = board.run(r5, "udp", answers("", "", "", board.consent, "", board.restore))
+    assert code == 1 and failed(result) == [R5_NAMES[5]] and not result["complete"]
+
+
+def test_r5_short_loss_is_not_an_outage(r5, wireless):
+    board = wireless()
+
+    def consent():
+        threading.Timer(0.5, board.cut).start()
+        threading.Timer(1.9, board.restore).start()
+        return "ON"
+
+    code, result = board.run(r5, "udp", answers("", "", "", consent))
+    assert code == 1 and "不是網路已關閉" in result["problem"]
+    assert board.levels[-1] is False
+
+
+def test_r5_network_that_never_stops_or_returns(r5, wireless):
+    board = wireless()
+    code, result = board.run(r5, "udp", answers("", "", "", "ON"), "--patience", "1")
+    assert code == 1 and "1 秒內沒有發現網路中斷" in result["problem"]
+    assert board.levels[-1] is False
+    saved_path = next(r5.RESULTS.iterdir())
+    saved_path.unlink()
+    ask = answers("", "", "", board.consent, "LOW", "")
+    code, result = board.run(r5, "udp", ask, "--patience", "1")
+    assert code == 1 and "1 秒內無法重新連線" in result["problem"]
+    assert "輸出不明" in result["problem"] and "127.0.0.1" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("stop", [1, 2])
+def test_r5_needs_consent_each_time(r5, wireless, stop):
+    board = wireless()
+    replies = ["", "", "", board.consent, "", board.restore, "no"]
+    code, result = board.run(r5, "udp", answers(*(replies if stop == 2 else ["", "", "", "no"])))
+    assert code == 1 and "沒有啟用輸出" in result["problem"]
+    assert sum(1 for level, _ in itertools.groupby(board.levels, key=bool) if level) == stop - 1
+    assert board.levels[-1] is False
+
+
+def test_r5_interrupted_during_the_outage(r5, wireless):
+    board = wireless()
+    ask = answers("", "", "", board.consent, KeyboardInterrupt())
+    code, result = board.run(r5, "udp", ask)
+    assert code == 1 and "使用者中斷" in result["problem"] and "輸出不明" in result["problem"]
+    assert len(result["checks"]) == 3
+
+
+@pytest.mark.parametrize("kind", ["tcp", "udp"])
+def test_r5_computer_leaves_the_network(r5, kind, wireless, monkeypatch):
+    """電腦的網路介面關閉時是連線中斷，不是逾時；恢復後仍由中斷前的連線讀取。"""
+    from labcontrol.io import network
+
+    board = wireless()
+    transport = {"tcp": network.TcpTransport, "udp": network.UdpTransport}[kind]
+    original = transport.send
+
+    def send(self, data):
+        if board.served.pause.is_set():
+            raise OSError(errno.ENETUNREACH, "Network is unreachable")
+        original(self, data)
+
+    monkeypatch.setattr(transport, "send", send)
+    ask = answers("", "", "", board.consent, "", board.restore, "ON")
+    code, result = board.run(r5, kind, ask)
+    assert failed(result) == [] and code == 0
+    assert "連線中斷" in data_of(result, R5_NAMES[2])["reason"]
+    assert data_of(result, R5_NAMES[3])["source"] == "reading"
+
+
+@pytest.mark.parametrize(
+    "problem, message",
+    [
+        ("accepted", "錯誤的金鑰被接受"),
+        ("silent", "沒有得到拒絕的回應"),
+        ("disturbed", "已拒絕；使用中的連線受到影響"),
+    ],
+)
+def test_r5_wrong_key_must_be_refused(r5, wireless, monkeypatch, problem, message):
+    from network_board import TEXT
+
+    from labcontrol.io.client import IdentityError
+    from labcontrol.io.device import DeviceTimeoutError
+
+    board = wireless()
+    original = r5.load_drivers
+
+    def identify(*args, **options):
+        if problem == "silent":
+            raise DeviceTimeoutError("沒有回應", fix="再試一次")
+        board.cut()
+        time.sleep(0.2)
+        raise IdentityError("拒絕", fix="改正金鑰")
+
+    def drivers():
+        found = original()
+        monkeypatch.setattr(type(found.get("labcontrol.udp")), "identify", identify)
+        return found
+
+    if problem == "accepted":  # 相同的金鑰會被接受，並取代使用中的連線
+        monkeypatch.setattr(r5, "new_key", lambda: TEXT)
+    else:
+        monkeypatch.setattr(r5, "load_drivers", drivers)
+    ask = answers("", "", "", board.consent, "", board.restore, "ON")
+    code, result = board.run(r5, "udp", ask)
+    assert code == 1 and failed(result) == [R5_NAMES[7]]
+    assert message in result["checks"][-1]["detail"]
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        ([], "--address"),
+        (["--simulate", "--udp"], "--udp 須和 --address 一起使用"),
+        (["--simulate", "--patience", "nan"], "--patience 須在 1 到 3600 之間"),
+        (["--simulate", "--patience", "0"], "--patience 須在 1 到 3600 之間"),
+    ],
+)
+def test_r5_unusable_arguments(r5, capsys, arguments, message):
+    with pytest.raises(SystemExit):
+        r5.main(arguments, answers())
+    assert message in capsys.readouterr().err
