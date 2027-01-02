@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from labcontrol.io.device import (
+    AcquisitionSpec,
     ChannelError,
     ChannelKind,
     ChannelSpec,
@@ -20,6 +21,7 @@ from labcontrol.io.device import (
     Direction,
     Fallback,
     Reading,
+    SampleBatch,
     is_integer,
     is_number,
 )
@@ -43,11 +45,16 @@ def _generic_channels() -> tuple[ChannelSpec, ...]:
 # 通用的通道，不代表任何實際的板子。
 GENERIC_CHANNELS = _generic_channels()
 
+TIMEBASE = 10_000_000
+"""模擬的取樣時脈（Hz）。取樣率由它除以整數得到，因此和實際的裝置一樣，不一定等於要求的值。"""
+
 
 class Operation(Enum):
     CONNECT = "connect"
     READ = "read"
     WRITE = "write"
+    START = "start"
+    FETCH = "fetch"
 
 
 class FaultKind(Enum):
@@ -71,11 +78,19 @@ class SimulatedDevice(Device):
       和實際的類比輸入相同。計數填入累計的整數，超出範圍時由另一端繼續，和實際的計數器相同。
     - ``output`` 是裝置目前的輸出，還沒寫入過時為 None。重新連線會清除，和重置的板子相同；
       關閉或斷線不會清除，因此可以確認裝置最後收到的值。這裡沒有看門狗。
+    - 連續擷取由 ``clock`` 決定已經取得幾筆，輸入的函數以各取樣點的時刻計算。每個通道的緩衝區有
+      ``buffer`` 筆，太久沒有取回時最舊的會被蓋掉；``lose_samples`` 可以模擬傳輸時遺失。
     - ``latency`` 是每次讀寫所花的時間，達到 ``timeout`` 就逾時。
     - ``clock`` 與 ``sleep`` 可以換成測試用的時鐘，不必真的等待。
     """
 
     simulated = True
+    acquisition = AcquisitionSpec(
+        0.01,
+        100_000.0,
+        total_rate=200_000.0,
+        kinds=frozenset({ChannelKind.ANALOG, ChannelKind.DIGITAL, ChannelKind.COUNTER}),
+    )
 
     def __init__(
         self,
@@ -84,12 +99,16 @@ class SimulatedDevice(Device):
         *,
         timeout: float = 1.0,
         latency: float = 0.0,
+        buffer: int = 200_000,
         seed: int | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         super().__init__(name, channels, timeout=timeout)
         self.latency = self._non_negative(latency, "回應時間")
+        if not (is_integer(buffer) and buffer >= 1):
+            raise self._error(DeviceError, f"緩衝區「{buffer}」筆不合規定", "使用 1 以上的整數")
+        self._buffer = int(buffer)
         self._clock = clock
         self._sleep = sleep
         self._random = np.random.default_rng(seed)
@@ -100,6 +119,10 @@ class SimulatedDevice(Device):
         self._plugged = True
         self._link = False
         self._start = 0.0
+        self._rate = 0.0
+        self._begin = 0.0
+        self._fetched = 0
+        self._to_lose = 0
 
     # 設定模擬的情形
 
@@ -148,6 +171,13 @@ class SimulatedDevice(Device):
         with self._lock:
             self._faults.append(_Fault(kind, operation, skip, count, applied))
 
+    def lose_samples(self, count: int) -> None:
+        """下一次取回時，最前面的 ``count`` 筆在傳輸中遺失；還沒有那麼多筆時繼續遺失。"""
+        if not (is_integer(count) and count >= 1):
+            raise self._error(DeviceError, f"遺失「{count}」筆不合規定", "使用 1 以上的整數")
+        with self._lock:
+            self._to_lose += int(count)
+
     def unplug(self) -> None:
         """拔除裝置；下一次讀寫時才會發現。"""
         with self._lock:
@@ -178,6 +208,28 @@ class SimulatedDevice(Device):
 
     def _close(self) -> None:
         self._link = False
+
+    def _start_acquisition(self, channels: tuple[ChannelSpec, ...], rate: float) -> float:
+        self._exchange(Operation.START)
+        self._rate = TIMEBASE / round(TIMEBASE / rate)
+        self._begin = self._clock()
+        self._fetched = self._to_lose = 0
+        return self._rate
+
+    def _fetch(self, channels: tuple[ChannelSpec, ...]) -> SampleBatch:
+        self._exchange(Operation.FETCH)
+        # 加上很小的量，時刻剛好是取樣點時不會因為捨入而少算一筆。
+        ready = math.floor((self._clock() - self._begin) * self._rate + 1e-6) + 1
+        first = max(self._fetched, ready - self._buffer)
+        lost = min(self._to_lose, ready - first)
+        self._to_lose -= lost
+        first += lost
+        self._fetched = ready
+        times = self._begin - self._start + np.arange(first, ready) / self._rate
+        return SampleBatch(first, {c.name: self._record(c, times) for c in channels})
+
+    def _stop_acquisition(self) -> None:
+        self._rate = 0.0
 
     def _exchange(self, operation: Operation, apply: Callable[[], None] = lambda: None) -> None:
         fault = self._next_fault(operation)
@@ -227,6 +279,22 @@ class SimulatedDevice(Device):
         if deviation > 0:
             source += self._random.normal(0.0, deviation)
         return min(max(source, channel.minimum), channel.maximum)
+
+    def _record(self, channel: ChannelSpec, times: np.ndarray) -> np.ndarray:
+        """各時刻的讀值，規則和 ``_measure`` 相同。"""
+        source = self._sources.get(channel.name)
+        if channel.kind is not ChannelKind.ANALOG:
+            kind = np.bool_ if channel.kind is ChannelKind.DIGITAL else np.int64
+            return np.array([self._measure(channel, t) for t in times.tolist()], dtype=kind)
+        if callable(source):
+            found = [self._physical(channel, source(t)) for t in times.tolist()]
+            values = np.array(found, dtype=np.float64)
+        else:
+            values = np.full(len(times), 0.0 if source is None else source)
+        deviation = self._noise.get(channel.name, 0.0)
+        if deviation > 0:
+            values += self._random.normal(0.0, deviation, len(times))
+        return np.clip(values, channel.minimum, channel.maximum)
 
     def _physical(self, channel: ChannelSpec, value: Any) -> float | bool:
         """實際的物理量可以超出量測範圍，但型別必須正確且為有限的數值；計數須是整數。"""

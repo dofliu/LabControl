@@ -66,6 +66,10 @@ class DeviceDataError(DeviceError):
     """裝置傳回的資料不完整或不合規格，不可使用。"""
 
 
+class SampleLossError(DeviceDataError):
+    """連續擷取時有取樣點遺失，例如裝置的緩衝區已滿。"""
+
+
 class ChannelError(DeviceError):
     """選錯通道，或寫入通道不接受的值。"""
 
@@ -289,6 +293,57 @@ class Reading:
 
 
 @dataclass(frozen=True)
+class AcquisitionSpec:
+    """裝置以自己的時脈連續取樣的能力。
+
+    取樣率的單位是 Hz，``minimum_rate`` 與 ``maximum_rate`` 是每個通道的範圍。通道輪流使用同一個
+    類比轉換器時，``total_rate`` 是全部通道合計的上限。``kinds`` 是可以連續取樣的通道種類。
+    """
+
+    minimum_rate: float
+    maximum_rate: float
+    total_rate: float | None = None
+    kinds: frozenset[ChannelKind] = frozenset({ChannelKind.ANALOG})
+
+    def __post_init__(self) -> None:
+        rates = [self.minimum_rate, self.maximum_rate]
+        if self.total_rate is not None:
+            rates.append(self.total_rate)
+        if not (
+            all(is_number(r) and math.isfinite(r) and r > 0 for r in rates)
+            and self.minimum_rate <= min(rates[1:])
+        ):
+            raise SpecError(
+                "連續擷取的取樣率範圍不合規定",
+                fix="填入大於 0 的頻率（Hz），minimum_rate 不超過其他兩個",
+            )
+        object.__setattr__(self, "kinds", frozenset(self.kinds))
+
+    def highest_rate(self, channels: int) -> float:
+        """同時擷取這麼多個通道時，每個通道最高的取樣率。"""
+        if self.total_rate is None:
+            return float(self.maximum_rate)
+        return min(float(self.maximum_rate), self.total_rate / channels)
+
+
+@dataclass(frozen=True)
+class SampleBatch:
+    """連續擷取時一次取回的資料，每個通道的筆數相同。
+
+    ``first`` 是第一筆由開始擷取算起的編號（由 0 開始），必須來自裝置，不可由驅動計算收到幾筆，
+    否則無法發現遺失。沒有新的資料時，``first`` 是下一筆的編號。``problem`` 由 ``Device.fetch``
+    填入：這一批之後的資料不能使用的原因。
+    """
+
+    first: int
+    values: Mapping[str, np.ndarray]
+    problem: DeviceError | None = None
+
+    def __len__(self) -> int:
+        return min(map(len, self.values.values()), default=0)
+
+
+@dataclass(frozen=True)
 class Verification:
     """驅動通過實機測試的紀錄，依據是 ``docs/hw_tests/`` 的結果檔。"""
 
@@ -368,6 +423,7 @@ class Device(ABC):
     - 讀寫的等待不可超過 ``self.timeout`` 秒；連線可以較久，例如等待控制板開機。
       逾時丟出 ``TimeoutError``，連線中斷丟出其他 ``OSError``，由基底類別換成有說明的錯誤；
       也可以直接丟出 ``DeviceError``。
+    - 能以自己的時脈連續取樣的裝置填寫 ``acquisition``，並實作三個擷取的方法；沒有填寫時不能擷取。
     - 其他例外視為驅動的缺陷，原樣丟出，並把狀態改為連線中斷，因為無法確定裝置的情形。
 
     同一時間只有一個執行緒能使用裝置，另一個執行緒最多等待進行中的動作完成。
@@ -376,6 +432,7 @@ class Device(ABC):
     simulated: ClassVar[bool] = False
     verification: ClassVar[Verification | None] = None
     watchdog: Watchdog | None = None
+    acquisition: AcquisitionSpec | None = None
 
     def __init__(self, name: str, channels: Iterable[ChannelSpec], *, timeout: float = 1.0) -> None:
         if not isinstance(name, str) or not name.strip():
@@ -395,6 +452,8 @@ class Device(ABC):
         self._available = {channel.name: channel for channel in self.channels}
         self._selected: dict[str, ChannelSpec] = {}
         self._state = DeviceState.CLOSED
+        self._sampling: tuple[ChannelSpec, ...] = ()  # 正在連續擷取的通道
+        self._next_sample = 0
         self._lock = threading.RLock()
 
     # 驅動實作的方法
@@ -414,6 +473,25 @@ class Device(ABC):
     @abstractmethod
     def _close(self) -> None:
         """釋放資源。"""
+
+    # 能連續擷取的裝置另外實作的方法。
+
+    def _start_acquisition(self, channels: tuple[ChannelSpec, ...], rate: float) -> float:
+        """由編號 0 開始取樣，傳回裝置實際使用的取樣率。"""
+        raise self._no_acquisition()
+
+    def _fetch(self, channels: tuple[ChannelSpec, ...]) -> SampleBatch:
+        """取回裝置已經取得、還沒有取回的資料；不可等待新的資料，才不會耽誤安全值。"""
+        raise self._no_acquisition()
+
+    def _stop_acquisition(self) -> None:
+        """停止取樣。必須能處理只完成一半的開始。"""
+        raise self._no_acquisition()
+
+    def _no_acquisition(self) -> DeviceError:
+        return self._error(
+            DeviceError, "不能以自己的時脈連續擷取", "改用支援連續擷取的裝置，或由模型逐點讀取"
+        )
 
     # 能執行控制器程式的裝置另外實作的方法。計算控制器不可改變任何輸出。
 
@@ -512,6 +590,10 @@ class Device(ABC):
         """讀取輸入通道；省略名稱時讀取所有選用的輸入。"""
         with self._lock:
             self._require_open("讀取")
+            if self._sampling:
+                raise self._error(
+                    DeviceStateError, "正在連續擷取，不能逐點讀取", "先停止擷取，或使用擷取的資料"
+                )
             if names:
                 channels = tuple(self._pick(name, Direction.INPUT) for name in dict.fromkeys(names))
             else:
@@ -535,6 +617,85 @@ class Device(ABC):
                 accepted[name] = channel.convert(value)
             if accepted:
                 self._run(lambda: self._write(MappingProxyType(accepted)), "寫入")
+
+    def acquisition_channels(self, *names: str) -> tuple[ChannelSpec, ...]:
+        """確認這些選用的通道可以連續擷取並傳回規格；省略名稱時是所有選用的輸入。"""
+        with self._lock:
+            self._require_open("連續擷取")
+            if self.acquisition is None:
+                raise self._no_acquisition()
+            if names:
+                channels = tuple(self._pick(name, Direction.INPUT) for name in dict.fromkeys(names))
+            else:
+                channels = tuple(c for c in self.selected if c.direction is Direction.INPUT)
+            if not channels:
+                raise self._error(ChannelError, "沒有選用輸入通道，不能擷取", "連線時選用輸入通道")
+            for channel in channels:
+                if channel.kind not in self.acquisition.kinds:
+                    raise self._error(
+                        ChannelError,
+                        f"是{channel.label}，這個裝置不能連續擷取",
+                        "改用"
+                        + "或".join(k.label for k in ChannelKind if k in self.acquisition.kinds),
+                        channel.name,
+                    )
+            return channels
+
+    def start_acquisition(self, rate: float, *names: str) -> float:
+        """裝置開始以自己的時脈取樣，傳回實際的取樣率（Hz）。一般使用 ``Acquisition``。
+
+        裝置做不到的取樣率直接拒絕，不自動改成上限。擷取時仍可寫入輸出，但不能逐點讀取。
+        """
+        with self._lock:
+            channels = self.acquisition_channels(*names)
+            if self._sampling:
+                raise self._error(DeviceStateError, "已經在連續擷取", "先停止目前的擷取")
+            lowest = self.acquisition.minimum_rate
+            highest = self.acquisition.highest_rate(len(channels))
+            if not (is_number(rate) and lowest <= rate <= highest):
+                raise self._error(
+                    DeviceError,
+                    f"不能以取樣率「{rate}」Hz 擷取 {len(channels)} 個通道",
+                    f"使用 {lowest:g} 到 {highest:g} Hz" if lowest <= highest else "減少通道的數量",
+                )
+            try:
+                actual = self._run(
+                    lambda: self._start_acquisition(channels, float(rate)), "開始擷取"
+                )
+                if not (is_number(actual) and math.isfinite(actual) and actual > 0):
+                    raise self._error(
+                        DeviceDataError, f"傳回的取樣率「{actual}」不合規定", "回報驅動的問題"
+                    )
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    self._stop_acquisition()
+                raise
+            self._sampling = channels
+            self._next_sample = 0
+            return float(actual)
+
+    def fetch(self) -> SampleBatch:
+        """取回新的資料，不等待。
+
+        傳回的都緊接在上一批之後，並且檢查過。遺失或不正確時只傳回之前的部分，原因在 ``problem``。
+        """
+        with self._lock:
+            self._require_open("取回資料")
+            if not self._sampling:
+                raise self._error(DeviceStateError, "沒有在連續擷取", "先開始擷取")
+            batch = self._run(lambda: self._fetch(self._sampling), "取回資料")
+            checked = self._checked_batch(batch, self._sampling)
+            self._next_sample += len(checked)
+            return checked
+
+    def stop_acquisition(self) -> None:
+        """停止取樣；沒有在擷取時沒有作用。還沒取回的資料會捨棄。"""
+        with self._lock:
+            if not self._sampling:
+                return
+            self._sampling = ()
+            if self._state is DeviceState.OPEN:
+                self._run(self._stop_acquisition, "停止擷取")
 
     def controller(self) -> ControllerInfo | None:
         """裝置上的控制器程式；沒有時傳回 None。"""
@@ -570,6 +731,8 @@ class Device(ABC):
         with self._lock:
             if self._state is DeviceState.CLOSED:
                 raise self._error(DeviceStateError, "沒有連線，不能關閉", "只在連線後關閉一次")
+            with contextlib.suppress(Exception):  # 無論如何都要關閉
+                self.stop_acquisition()
             lost = self._state is DeviceState.LOST
             try:
                 self._run(self._close, "關閉")
@@ -712,3 +875,54 @@ class Device(ABC):
                 raise self._error(DeviceDataError, f"傳回的時間「{time}」不是有限的數值", fix)
             time = float(time)
         return Reading(MappingProxyType(values), time)
+
+    def _checked_batch(self, batch: SampleBatch, channels: tuple[ChannelSpec, ...]) -> SampleBatch:
+        fix = "回報驅動的問題"
+        arrays = {}
+        for channel in channels:
+            if channel.name not in batch.values:
+                raise self._error(DeviceDataError, "沒有傳回資料", fix, channel.name)
+            array = np.array(batch.values[channel.name])  # 驅動可能重複使用同一塊記憶體
+            allowed = "b" if channel.kind is ChannelKind.DIGITAL else "iuf"
+            if array.ndim != 1 or len(array) and array.dtype.kind not in allowed:
+                raise self._error(DeviceDataError, "傳回的資料型別不符", fix, channel.name)
+            arrays[channel.name] = array
+        counts = {len(array) for array in arrays.values()}
+        if len(counts) > 1:
+            raise self._error(DeviceDataError, "各通道傳回的筆數不同", fix)
+        count, expected, problem = counts.pop(), self._next_sample, batch.problem
+        if not is_integer(batch.first) or batch.first < expected:
+            raise self._error(DeviceDataError, f"傳回的取樣編號「{batch.first}」不合規定", fix)
+        if batch.first > expected:
+            count = 0
+            problem = self._error(
+                SampleLossError,
+                f"第 {expected + 1} 筆到第 {int(batch.first)} 筆的取樣遺失",
+                "降低取樣率或減少通道；仍發生時關閉其他占用電腦的程式，並檢查連線",
+            )
+        for channel in channels:
+            array = arrays[channel.name][:count]
+            wrong = np.flatnonzero(_unusable(channel, array))
+            if len(wrong):  # 只保留到最早有問題的一筆之前
+                count = int(wrong[0])
+                reason, _ = channel.problem(array[count])
+                problem = self._error(
+                    DeviceDataError,
+                    f"第 {expected + count + 1} 筆{reason}",
+                    "檢查感測器的範圍與接線",
+                    channel.name,
+                )
+        for name, array in arrays.items():
+            arrays[name] = array[:count]
+            arrays[name].flags.writeable = False
+        return SampleBatch(expected, MappingProxyType(arrays), problem)
+
+
+def _unusable(channel: ChannelSpec, array: np.ndarray) -> np.ndarray:
+    """哪些值不能用於此通道；和 ``ChannelSpec.problem`` 的規則相同。"""
+    if channel.kind is ChannelKind.DIGITAL:
+        return np.zeros(len(array), dtype=bool)
+    wrong = ~((array >= channel.minimum) & (array <= channel.maximum))  # NaN 也是 True
+    if channel.kind is ChannelKind.COUNTER:
+        wrong |= array != np.floor(array)
+    return wrong

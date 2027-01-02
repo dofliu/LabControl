@@ -19,6 +19,8 @@ from enum import Enum
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from labcontrol.core.errors import LabControlError, visible
 from labcontrol.core.units import (
     Temperature,
@@ -39,12 +41,13 @@ from labcontrol.io.device import (
     Direction,
     Fallback,
     Reading,
+    SampleBatch,
     is_number,
 )
 from labcontrol.io.safety import OutputLimit
 
 if TYPE_CHECKING:
-    from labcontrol.io.device import Verification, Watchdog
+    from labcontrol.io.device import AcquisitionSpec, Verification, Watchdog
     from labcontrol.io.protocol import ControllerInfo
 
 LARGE_RESIDUAL = 0.05
@@ -82,6 +85,14 @@ class _Curve:
         right = min(left + 1, len(self.x) - 1)
         near = left if x - self.x[left] <= self.x[right] - x else right
         return self.y[near] + (x - self.x[near]) * self.slopes[left]
+
+    def many(self, x: np.ndarray) -> np.ndarray:
+        """一次計算許多點，結果和逐點計算相同。"""
+        points, y, slopes = map(np.array, (self.x, self.y, self.slopes))
+        left = np.clip(np.searchsorted(points, x, side="right") - 1, 0, len(slopes) - 1)
+        right = np.minimum(left + 1, len(points) - 1)
+        near = np.where(x - points[left] <= points[right] - x, left, right)
+        return y[near] + (x - points[near]) * slopes[left]
 
     def inverse(self) -> _Curve | None:
         """由 ``y`` 求 ``x``；不是嚴格單調時是 None。"""
@@ -649,6 +660,10 @@ class CalibratedDevice(Device):
     def watchdog(self) -> Watchdog | None:  # type: ignore[override]
         return self._device.watchdog
 
+    @property
+    def acquisition(self) -> AcquisitionSpec | None:  # type: ignore[override]
+        return self._device.acquisition
+
     def verification_label(self) -> str:  # type: ignore[override]
         return self._device.verification_label()
 
@@ -681,6 +696,34 @@ class CalibratedDevice(Device):
     def _close(self) -> None:
         if self._device.state is not DeviceState.CLOSED:
             self._device.close()
+
+    def _start_acquisition(self, channels: tuple[ChannelSpec, ...], rate: float) -> float:
+        return self._device.start_acquisition(rate, *(c.name for c in channels))
+
+    def _fetch(self, channels: tuple[ChannelSpec, ...]) -> SampleBatch:
+        batch = self._device.fetch()
+        values, count, problem = dict(batch.values), len(batch), batch.problem
+        for name in values.keys() & self._scales.keys():
+            calibration = self._scales[name].calibration
+            low, high = calibration.raw_range
+            raw = values[name]
+            wrong = np.flatnonzero((raw[:count] < low) | (raw[:count] > high))
+            if len(wrong):  # 只保留到最早有問題的一筆之前
+                count = int(wrong[0])
+                try:
+                    calibration.to_value(float(raw[count]))
+                except CalibrationError as error:
+                    problem = self._error(
+                        DeviceDataError,
+                        f"第 {batch.first + count + 1} 筆的讀值 {error.reason}",
+                        error.fix,
+                        name,
+                    )
+            values[name] = calibration._forward.many(raw)
+        return SampleBatch(batch.first, {n: v[:count] for n, v in values.items()}, problem)
+
+    def _stop_acquisition(self) -> None:
+        self._device.stop_acquisition()
 
     def _controller(self) -> ControllerInfo | None:
         return self._device.controller()

@@ -620,6 +620,57 @@ connection.wait()
 - **只讀取的裝置**可以沒有看門狗；要輸出的裝置仍然必須有。
 - **取樣的時刻不同**：各裝置依序讀取，後面的裝置較晚。一個週期的時間是全部裝置讀寫的總和，裝置愈多，可以使用的週期愈長；以執行時量測的工作時間與逾時次數為準。
 
+### 連續擷取
+
+> **尚未實機驗證。** 目前只有模擬裝置可以使用，也只能以 Python 操作；擷取精靈與 NI-DAQmx 的驅動還在開發。Arduino 與 ESP32 的韌體沒有這項功能。
+
+執行模型時，每個週期讀取一筆，時刻由電腦決定，會有抖動，也不能太快。連續擷取由裝置以自己的時脈取樣，電腦分批取回，適合頻譜分析與變化快的訊號。
+
+```python
+import math
+
+from labcontrol.analysis.spectrum import find_tones
+from labcontrol.apps.acquired import acquired_variables
+from labcontrol.io.acquisition import Acquisition
+from labcontrol.io.simulated import SimulatedDevice
+
+# 模擬的振動：2.5 V 上下 1.5 V，頻率 123.4 Hz（計算產生，不是實測資料）
+device = SimulatedDevice()
+device.set_input("AI0", lambda t: 2.5 + 1.5 * math.cos(2 * math.pi * 123.4 * t))
+
+with device.connect("AI0"):
+    samples = Acquisition(device, 3000, 1500).run()  # 每秒 3000 次，共 1500 筆
+
+print(f"取得 {len(samples)} 筆，共 {samples.time[-1]:.3f} 秒")
+print("\n".join(samples.notes))
+(voltage,) = acquired_variables(samples)
+tone = find_tones(voltage, 1)
+print(f"{voltage.name}：{tone.frequency.values[0]:.3f} Hz，振幅 {tone.amplitude.values[0]:.3f} V")
+```
+
+```text
+取得 1500 筆，共 0.500 秒
+要求 3000 Hz，裝置實際使用 3000.30003 Hz
+模擬裝置_AI0：123.400 Hz，振幅 1.500 V
+```
+
+- **時刻**：第 k 筆（由 0 開始）的時刻是 k ÷ 取樣率，和電腦何時收到無關。裝置由自己的時脈分頻，實際的取樣率可能和要求的不同，計算一律使用實際的值，並列在 `notes`。
+- **取樣率的範圍**由裝置決定，多個通道可能共用合計的上限；做不到時拒絕，不會自動降低。高於取樣率一半的成分會混成錯誤的低頻，軟體無法分辨，須在量測之前濾除。
+- **通道**：連線時選用輸入，`Acquisition(device, 3000, 1500, "AI0")` 只擷取其中一部分。可以使用[校正](#校正與工程單位換算)後的裝置，結果是物理量。
+- **發生問題時**丟出錯誤並停止。之前的資料都是連續而正確的，仍可由 `samples` 取得，原因在 `samples.problem`：
+
+| 情形 | 處理方式 |
+|---|---|
+| 取樣遺失 | 裝置的緩衝區已滿，或傳輸時遺失。降低取樣率、減少通道，或關閉其他占用電腦的程式 |
+| 連線中斷 | 檢查接線與電源，關閉後再重新連線 |
+| 沒有回應，或沒有新的資料 | 檢查裝置與外部時脈。連線仍保留，可以再擷取一次 |
+| 某一筆的值超出範圍 | 檢查感測器的範圍與接線；超過校正範圍時見校正的說明 |
+
+- 要在錯誤之後使用資料、顯示進度或中途停止時，把 `Acquisition` 存成變數。`run(progress)` 每次取回後以目前的筆數呼叫 `progress`；其他執行緒可以呼叫 `stop()`。也可以自行以 `start()` 開始，再反覆呼叫 `poll()`，兩次的間隔不可太久。每個 `Acquisition` 只能使用一次。
+- 擷取時不能逐點讀取同一個裝置，因此不能同時用它執行模型；寫入輸出不受影響。
+- 一次最多 2000 萬個數值（全部通道合計），資料放在記憶體。
+- 各通道視為同時取樣。通道輪流使用同一個類比轉換器的裝置，通道之間其實有很小的時間差，目前沒有修正。
+
 ### 由控制板計算控制器
 
 > **尚未實機驗證。** 只以虛擬序列埠和模擬的韌體測試過。
