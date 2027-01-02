@@ -791,10 +791,10 @@ def config(tmp_path):
 class Process:
     """``labcontrol node``，並收集它顯示的文字。"""
 
-    def __init__(self, *arguments):
+    def __init__(self, *arguments, port=0):
         environment = os.environ | {"LABCONTROL_NODE_KEY": TEXT, "PYTHONIOENCODING": "utf-8"}
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "labcontrol", "node", *map(str, arguments), "--port", "0"],
+            [sys.executable, "-m", "labcontrol", "node", *map(str, arguments), "--port", str(port)],
             env=environment,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

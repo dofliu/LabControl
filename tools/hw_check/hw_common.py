@@ -22,6 +22,8 @@ from labcontrol.core.errors import LabControlError
 from labcontrol.engine.execution import Execution, RunStatus
 from labcontrol.io.device import ChannelKind, ChannelSpec, Device, Direction, Fallback, Reading
 from labcontrol.io.drivers import load_drivers
+from labcontrol.io.node import SIMULATED_LABEL
+from labcontrol.io.protocol import NODE
 from labcontrol.io.protocol import VERSION as PROTOCOL_VERSION
 
 SERIAL, TCP, UDP = "labcontrol.serial", "labcontrol.tcp", "labcontrol.udp"
@@ -30,7 +32,7 @@ FORMAT_VERSION = 1
 
 COMMAND_TIMEOUT = 0.5
 WATCHDOG = 0.75
-"""控制板的看門狗：序列埠驅動設為命令時限加 0.25 秒。"""
+"""控制板或遠端節點的看門狗：驅動設為命令時限加 0.25 秒。"""
 
 Ask = Callable[[str], str]
 
@@ -104,7 +106,22 @@ def open_network_board(address: str, *, udp: bool) -> Device:
     if not os.environ.get(secret.variable(driver.type_id)):
         given[secret.name] = getpass.getpass("控制板的金鑰（不顯示）：")
     print(f"正在讀取「{address}」的通道…", flush=True)
-    return driver.identify(address, secrets=given)
+    device = driver.identify(address, secrets=given)
+    if device.welcome.board.startswith(SIMULATED_LABEL):
+        raise Stopped("節點使用的是模擬裝置，結果不能當成實機驗證；只要練習時改用 --simulate")
+    return device
+
+
+def is_node(device: Device) -> bool:
+    """是否經由遠端節點；此時命令與看門狗先由節點處理，再由節點後方的裝置處理。"""
+    welcome = getattr(device, "welcome", None)
+    return welcome is not None and welcome.firmware.startswith(NODE)
+
+
+def choose(ask: Ask, question: str, allowed: Sequence[str]) -> str:
+    while (answer := ask(question).strip().lower()) not in allowed:
+        print(f"請輸入 {'、'.join(allowed)} 其中一個")
+    return answer
 
 
 def ask_details(ask: Ask) -> tuple[str, str]:
@@ -160,7 +177,12 @@ def find_channel(device: Device, name: str, kind: ChannelKind, direction: Direct
         if channel.name == name and (channel.kind, channel.direction) == (kind, direction):
             return channel
     names = "、".join(c.name for c in device.channels if (c.kind, c.direction) == (kind, direction))
-    raise Stopped(f"沒有{kind.label}{direction.label}「{name}」；可以使用：{names or '（沒有）'}")
+    hint = ""
+    if is_node(device) and direction is Direction.OUTPUT:
+        hint = f"。節點只提供以 --output 列出的輸出，結束節點後加上 --output {name} 再執行"
+    raise Stopped(
+        f"沒有{kind.label}{direction.label}「{name}」；可以使用：{names or '（沒有）'}{hint}"
+    )
 
 
 def run_to_end(execution: Execution) -> RunStatus:
@@ -208,6 +230,10 @@ def versions() -> dict[str, Any]:
     }
 
 
+PORT = re.compile(r"/dev/[^\s「」（）]*|(?<![A-Za-z0-9])COM\d+")
+"""節點後方的連接埠；Linux 依序號命名的連接埠含有控制板的序號。名稱太長時可能只剩前半。"""
+
+
 def without_place(value: Any, device: Device) -> Any:
     """移除文字中的連接埠或網路位址；錯誤訊息的裝置名稱含有它，但結果檔會公開。"""
     if isinstance(value, Mapping):
@@ -218,7 +244,7 @@ def without_place(value: Any, device: Device) -> Any:
         return value
     place = device.name.removeprefix(f"{device.welcome.board}（").removesuffix("）")
     # 找不到主機等錯誤只寫出主機，不含號碼。
-    return value.replace(place, "…").replace(place.rsplit(":", 1)[0], "…")
+    return PORT.sub("…", value.replace(place, "…").replace(place.rsplit(":", 1)[0], "…"))
 
 
 def save(path: Path, result: Mapping[str, Any]) -> None:
@@ -259,9 +285,12 @@ def finish(
     board = device.name
     if not simulated:
         welcome = device.welcome
-        board = f"{welcome.board}，韌體 {welcome.firmware}"
+        board = f"{welcome.board}，{'版本' if is_node(device) else '韌體'} {welcome.firmware}"
         if path is None:
-            slug = re.sub(r"[^A-Za-z0-9]+", "-", welcome.board).strip("-") or "board"
+            # 檔名同樣會公開，不可含有節點後方的連接埠。
+            slug = re.sub(r"[^A-Za-z0-9]+", "-", PORT.sub("", welcome.board)).strip("-") or "board"
+            if is_node(device):
+                slug = f"node-{slug}"
             path = folder / f"{test}-{slug}-{started:%Y%m%d-%H%M%S}.json"
     if path is not None:
         result = {

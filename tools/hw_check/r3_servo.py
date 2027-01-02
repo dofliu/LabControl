@@ -31,6 +31,7 @@ from hw_common import (
     ask_details,
     attempt,
     beside,
+    choose,
     finish,
     open_board,
     run_program,
@@ -157,12 +158,6 @@ class Rig:
         return self.report.add(
             name, answer == "y", "使用者確認" if answer == "y" else "使用者回答沒有", **data
         )
-
-
-def choose(ask: Ask, question: str, allowed: Sequence[str]) -> str:
-    while (answer := ask(question).strip().lower()) not in allowed:
-        print(f"請輸入 {'、'.join(allowed)} 其中一個")
-    return answer
 
 
 # --- 檢查 ---

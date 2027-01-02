@@ -1,4 +1,4 @@
-"""R5 第二部分：關閉無線網路，確認輸出自行回到安全值，恢復後能重新連線。
+"""R5 與 R6 的第二部分：中斷網路，確認輸出自行回到安全值，恢復後能重新連線。
 
     python tools/hw_check/r5_outage.py --simulate                       # 先練習，不輸出到任何硬體
     python tools/hw_check/r5_outage.py --address 192.168.1.50 --udp     # 實機
@@ -35,6 +35,7 @@ from hw_common import (
     ask_resistors,
     attempt,
     finish,
+    is_node,
     open_network_board,
     run_program,
 )
@@ -146,6 +147,9 @@ def until(condition: Callable[[], bool], seconds: float) -> bool:
 class Outage:
     """一次中斷的經過。``last`` 是最後一次成功寫入的時刻，``clock`` 是當時控制板的時間。"""
 
+    event = "網路中斷"
+    alive = "仍可連線：只是短暫沒有回應，不是網路已關閉。靠近基地台或檢查網路後重做"
+
     def __init__(self, loop: Loop, device: Device) -> None:
         self.loop, self.device = loop, device
         self.last = self.clock = self.ended = 0.0
@@ -157,10 +161,10 @@ class Outage:
         while not gate.lost:
             sent = time.monotonic()
             if sent > deadline:
-                raise Stopped(f"{patience:g} 秒內沒有發現網路中斷")
+                raise Stopped(f"{patience:g} 秒內沒有發現{self.event}")
             try:
                 if loop.write(True) is None and not gate.lost:
-                    raise Stopped(f"網路中斷之前輸出就已停用：{loop.outputs.reason}")
+                    raise Stopped(f"{self.event}之前輸出就已停用：{loop.outputs.reason}")
                 reading = loop.outputs.read(loop.input.name)
             except LabControlError:
                 if not gate.lost:
@@ -183,15 +187,15 @@ class Outage:
             limit=limit,
             reason=loop.outputs.reason,
         )
-        print("正在確認網路已經關閉…", flush=True)
+        print(f"正在確認{self.event}…", flush=True)
         if until(lambda: reachable(self.device), CONFIRM):
-            raise Stopped("控制板仍可連線：只是短暫沒有回應，不是網路已關閉。靠近基地台後重做")
+            raise Stopped(self.alive)
         return passed
 
     def restored(self, patience: float) -> float:
         """等待控制板可以連線，傳回等了幾秒。"""
         start = time.monotonic()
-        print(f"等待控制板重新加入網路，最長 {patience:g} 秒…", flush=True)
+        print(f"等待可以重新連線，最長 {patience:g} 秒…", flush=True)
         if not until(lambda: reachable(self.device), patience):
             raise Stopped(f"{patience:g} 秒內無法重新連線")
         self.ended = time.monotonic()
@@ -365,7 +369,11 @@ class Steps:
 
     def _interrupt(self, outage: Outage) -> float | None:
         pin = self._output.pin
-        print("\n現在關閉行動熱點或無線基地台。不可拔除控制板的電源，也不必按任何鍵。", flush=True)
+        if is_node(self._device):
+            print("\n現在中斷這台電腦的網路，例如關閉 Wi-Fi 或拔除網路線。不可結束節點，", end="")
+        else:
+            print("\n現在關閉行動熱點或無線基地台。", end="")
+        print("不可拔除控制板的電源，也不必按任何鍵。", flush=True)
         practice = self._device if isinstance(self._device, Practice) else None
         if practice is not None:
             print("（練習：1 秒後由程式中斷）", flush=True)
@@ -375,7 +383,7 @@ class Steps:
         seen = ask_level(self._ask, pin)
         waited = 0.0
         if seen != "HIGH":
-            self._ask("重新開啟無線網路，然後立即按 Enter：")
+            self._ask("恢復網路，然後立即按 Enter：")
             if practice is not None:
                 practice.offline = False
             waited = outage.restored(self._patience)
@@ -401,7 +409,7 @@ class Steps:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="R5 無線中斷的測試")
     where = parser.add_mutually_exclusive_group(required=True)
-    where.add_argument("--address", help="控制板的位址，例如 192.168.1.50；金鑰另外詢問")
+    where.add_argument("--address", help="控制板或遠端節點的位址，例如 192.168.1.50；金鑰另外詢問")
     where.add_argument("--simulate", action="store_true", help="使用模擬裝置，不輸出到任何硬體")
     parser.add_argument("--udp", action="store_true", help="和 --address 一起使用，改用 UDP")
     parser.add_argument("--out", dest="output_channel", metavar="通道", help="數位輸出的通道")

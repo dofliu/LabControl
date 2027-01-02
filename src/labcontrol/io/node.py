@@ -69,6 +69,9 @@ MAX_PEERS = 8
 
 NO_CONTROLLER = ControllerInfo(0, 0, 0)
 
+SIMULATED_LABEL = "遠端節點（模擬）："
+"""節點使用模擬裝置時，名稱的開頭；另一台電腦據此得知不是實機。"""
+
 
 def _shortened(text: str, size: int) -> bytes:
     """不超過 ``size`` 個位元組，且不切斷一個字。"""
@@ -101,10 +104,8 @@ class Node(Responder):
         self._start = clock()
         self.channels = _offered_channels(device, tuple(outputs))
         self._descriptions = tuple(_description(device, channel) for channel in self.channels)
-        label = (
-            f"遠端節點（模擬）：{device.name}" if device.simulated else f"遠端節點：{device.name}"
-        )
-        name = _shortened(label, 80).decode()
+        label = SIMULATED_LABEL if device.simulated else "遠端節點："
+        name = _shortened(label + device.name, 80).decode()
         self._greeting = Welcome(len(self.channels), name, f"{NODE} {__version__}").pack()
         self._outputs: SafeOutputs | None = None
         self._configured: bytes | None = None  # 目前的設定；None 代表須重新設定

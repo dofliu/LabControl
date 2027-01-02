@@ -2,7 +2,7 @@
 
     python tools/hw_check/r1_loopback.py --simulate      # 先用模擬裝置練習，不輸出到任何硬體
     python tools/hw_check/r1_loopback.py --port COM3     # 實機
-    python tools/hw_check/r1_loopback.py --address 192.168.1.50     # 經由無線網路
+    python tools/hw_check/r1_loopback.py --address 192.168.1.50     # 經由無線網路或遠端節點
 
 程式逐步提示接線，經使用者確認才啟用輸出，並把結果存成 JSON。接線與判讀見
 ``docs/hw_tests/R1.md``。
@@ -37,6 +37,7 @@ from hw_common import (
     attempt,
     find_channel,
     finish,
+    is_node,
     milliseconds,
     open_board,
     open_network_board,
@@ -281,11 +282,11 @@ def check_period(loop: Loop, period: str, seconds: float) -> bool:
     )
 
 
-def check_watchdog(loop: Loop) -> bool:
-    """電腦不再送出任何命令，包含安全值，由控制板自己回到低電位。"""
+def check_watchdog(loop: Loop, holder: str) -> bool:
+    """電腦不再送出任何命令，包含安全值，由 ``holder`` 自己回到低電位。"""
     loop.outputs.enable()
     try:
-        return loop.falls("控制板的看門狗", WATCHDOG, block=True)
+        return loop.falls(f"{holder}的看門狗", WATCHDOG, block=True)
     finally:
         loop.gate.blocked = False
         loop.outputs.disable("看門狗測試結束")
@@ -320,7 +321,7 @@ def check_stop(loop: Loop) -> bool:
     )
 
 
-def run(loop: Loop, confirm: Callable[[], None], seconds: float) -> None:
+def run(loop: Loop, confirm: Callable[[], None], seconds: float, holder: str) -> None:
     """依序檢查。電壓不正確時不繼續，因為之後的結果沒有意義。"""
     if not (loop.level("連線後是低電位", 0.0) and check_disabled(loop)):
         return
@@ -332,7 +333,7 @@ def run(loop: Loop, confirm: Callable[[], None], seconds: float) -> None:
     loop.falls("電腦的命令時限", COMMAND_TIMEOUT)
     for period in PERIODS:
         check_period(loop, period, seconds)
-    check_watchdog(loop)
+    check_watchdog(loop, holder)
     check_stop(loop)
 
 
@@ -353,6 +354,11 @@ def channels_of(device: Device, args: argparse.Namespace) -> tuple[ChannelSpec, 
     names = {channel.name for channel in device.channels}
     output, read = next((pair for pair in PINS if names.issuperset(pair)), ("", ""))
     if not (args.output_channel or output) or not (args.input_channel or read):
+        if is_node(device):
+            raise Stopped(
+                "節點沒有提供測試用的輸出；結束節點後加上 --output DO8（Uno 與 Nano）或"
+                " --output DO27（ESP32）再執行，使用其他腳位時另外以 --out 與 --in 指定"
+            )
         raise Stopped("不認得這塊板子，以 --out 與 --in 指定數位輸出與類比輸入的通道")
     return (
         find_channel(device, args.output_channel or output, ChannelKind.DIGITAL, Direction.OUTPUT),
@@ -427,7 +433,7 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
         with SafeOutputs(gate, limits, command_timeout=COMMAND_TIMEOUT) as outputs:
             outputs.connect(read.name)
             loop = Loop(outputs, gate, output, read, ratio * read.maximum, report)
-            run(loop, confirm, args.seconds)
+            run(loop, confirm, args.seconds, "遠端節點" if is_node(device) else "控制板")
 
     problem = attempt(check)
     return finish(
