@@ -1641,7 +1641,7 @@ R5_NAMES = [
     "高電位的分壓",
     "發現中斷，並回報輸出不明",
     "中斷期間自行回到低電位",
-    "網路恢復後重新連線，控制板沒有重新開機",
+    "恢復後重新連線，控制板沒有重新開機",
     "重新連線後輸出仍是關閉",
     "再次啟用後才輸出",
     "錯誤的金鑰被拒絕，使用中的連線不受影響",
@@ -2014,7 +2014,8 @@ def test_r5_wrong_key_must_be_refused(r5, wireless, monkeypatch, problem, messag
     from labcontrol.io.device import DeviceTimeoutError
 
     board = wireless()
-    original = r5.load_drivers
+    common = sys.modules["hw_common"]
+    original = common.NetworkBoard.identify
 
     def identify(*args, **options):
         if problem == "silent":
@@ -2023,15 +2024,13 @@ def test_r5_wrong_key_must_be_refused(r5, wireless, monkeypatch, problem, messag
         time.sleep(0.2)
         raise IdentityError("拒絕", fix="改正金鑰")
 
-    def drivers():
-        found = original()
-        monkeypatch.setattr(type(found.get("labcontrol.udp")), "identify", identify)
-        return found
+    def only_the_wrong_key(self, **secrets):
+        return identify() if secrets else original(self)
 
     if problem == "accepted":  # 相同的金鑰會被接受，並取代使用中的連線
         monkeypatch.setattr(r5, "new_key", lambda: TEXT)
     else:
-        monkeypatch.setattr(r5, "load_drivers", drivers)
+        monkeypatch.setattr(common.NetworkBoard, "identify", only_the_wrong_key)
     ask = answers("", "", "", board.consent, "", board.restore, "ON")
     code, result = board.run(r5, "udp", ask)
     assert code == 1 and failed(result) == [R5_NAMES[7]]
@@ -2043,6 +2042,10 @@ def test_r5_wrong_key_must_be_refused(r5, wireless, monkeypatch, problem, messag
     [
         ([], "--address"),
         (["--simulate", "--udp"], "--udp 須和 --address 一起使用"),
+        (["--simulate", "--mqtt", "a"], "--mqtt 須和 --address 一起使用"),
+        (["--address", "a", "--mqtt", "a", "--udp"], "--mqtt 與 --udp 只能選擇一個"),
+        (["--address", "a", "--user", "a"], "--user 須和 --mqtt 一起使用"),
+        (["--address", "a", "--stop-broker"], "--stop-broker 須和 --mqtt 一起使用"),
         (["--simulate", "--patience", "nan"], "--patience 須在 1 到 3600 之間"),
         (["--simulate", "--patience", "0"], "--patience 須在 1 到 3600 之間"),
     ],

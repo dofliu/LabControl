@@ -51,12 +51,15 @@ def check_topic(topic: str) -> None:
 
 
 class MqttTransport(BrokerSession):
-    """每個訊息是一個完整的封包。回應送到這次連線自己的主題，因此不會收到別台電腦的。"""
+    """每個訊息是一個完整的封包。回應送到這次連線自己的主題，因此不會收到別台電腦的。
 
-    def __init__(self, setup: DeviceSetup) -> None:
+    ``name`` 是主題中這次連線的名稱，只有接續先前的連線時才指定。
+    """
+
+    def __init__(self, setup: DeviceSetup, name: str | None = None) -> None:
         super().__init__(setup)
-        name, topic = secrets.token_hex(8), setup.settings["topic"]
-        self._request, self._reply = f"{topic}/request/{name}", f"{topic}/reply/{name}"
+        self.name, topic = name or secrets.token_hex(8), setup.settings["topic"]
+        self._request, self._reply = f"{topic}/request/{self.name}", f"{topic}/reply/{self.name}"
         self._replies: deque[bytes] = deque(maxlen=256)  # 別人也能送到這個主題，因此不可無限保留
         self._setup = setup
 

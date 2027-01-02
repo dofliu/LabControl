@@ -446,7 +446,7 @@ while true; do mosquitto_pub -h 127.0.0.1 -t lab/tank/temperature -m 25.3; sleep
 
 ### 經由 MQTT 連接控制板
 
-> 控制板須是 ESP32，並先[設定代理伺服器](FIRMWARE.md#經由-mqtt-代理伺服器)。只在同一台電腦的代理伺服器（amqtt 與 Mosquitto）測試過，沒有經過無線網路，也沒有使用控制板，**尚未實機驗證**。
+> 控制板須是 ESP32，並先[設定代理伺服器](FIRMWARE.md#經由-mqtt-代理伺服器)。只在同一台電腦的代理伺服器（amqtt 與 Mosquitto）測試過，沒有經過無線網路，也沒有使用控制板，**尚未實機驗證**。實機的測試程序見 [R5 第三部分](hw_tests/R5.md#第三部分經由-mqtt)。
 
 電腦和控制板都連到同一個 MQTT 代理伺服器時，可以讀取與輸出，使用方式和其他控制板相同。需要選用套件 paho-mqtt：`pip install -e ".[gui,mqtt]"`。一般的 MQTT 裝置（例如市售的開關）不使用 LabControl 的通訊協定，不能用這個方式輸出。
 

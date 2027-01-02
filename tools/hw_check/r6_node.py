@@ -24,20 +24,20 @@ from pathlib import Path
 from hw_common import (
     COMMAND_TIMEOUT,
     RESULTS,
-    SERIAL,
-    TCP,
-    UDP,
     Ask,
+    NetworkBoard,
     Report,
     Stopped,
+    add_network_options,
     ask_details,
     ask_resistors,
     attempt,
     choose,
+    driver_of,
     find_channel,
     finish,
     is_node,
-    open_network_board,
+    network_problem,
     run_program,
 )
 from r1_loopback import Loop, channels_of, resistor_problem, wiring_text
@@ -232,7 +232,7 @@ def _parser() -> argparse.ArgumentParser:
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--address", help="節點的位址，例如 192.168.1.20；金鑰另外詢問")
     where.add_argument("--simulate", action="store_true", help="使用模擬裝置，不輸出到任何硬體")
-    parser.add_argument("--udp", action="store_true", help="和 --address 一起使用，改用 UDP")
+    add_network_options(parser, mqtt=False)
     parser.add_argument("--out", dest="output_channel", metavar="通道", help="數位輸出的通道")
     parser.add_argument("--in", dest="input_channel", metavar="通道", help="類比輸入的通道")
     parser.add_argument("--led", metavar="通道", help="板上指示燈的通道，例如 DO13")
@@ -255,7 +255,7 @@ def _lamp(device: Device, output: ChannelSpec, name: str | None) -> ChannelSpec:
 
 
 def _test(args: argparse.Namespace, ask: Ask) -> int:
-    device = Practice() if args.simulate else open_network_board(args.address, udp=args.udp)
+    device = Practice() if args.simulate else NetworkBoard(args).open()
     if not (args.simulate or is_node(device)):
         raise Stopped("這個位址是控制板，不是遠端節點；控制板的無線連線使用 r5_outage.py")
     print(f"\n裝置：{device.name}（{device.verification_label()}）")
@@ -290,7 +290,7 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
         started=started,
         path=args.output,
         folder=RESULTS,
-        driver=SERIAL if args.simulate else UDP if args.udp else TCP,
+        driver=driver_of(args),
         wiring={
             "output": output.name,
             "output_pin": output.pin,
@@ -306,8 +306,8 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
 
 
 def _problem(args: argparse.Namespace) -> str | None:
-    if args.udp and args.address is None:
-        return "--udp 須和 --address 一起使用"
+    if (problem := network_problem(args)) is not None:
+        return problem
     if 1 <= args.patience <= 3600:
         return None
     return "--patience 須在 1 到 3600 之間"

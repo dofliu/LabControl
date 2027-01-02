@@ -24,23 +24,23 @@ from pathlib import Path
 from hw_common import (
     COMMAND_TIMEOUT,
     RESULTS,
-    SERIAL,
-    TCP,
-    UDP,
     WATCHDOG,
     Ask,
     Gate,
+    NetworkBoard,
     Report,
     Stopped,
+    add_network_options,
     ask_details,
     ask_resistors,
     attempt,
+    driver_of,
     find_channel,
     finish,
     is_node,
     milliseconds,
+    network_problem,
     open_board,
-    open_network_board,
     run_program,
     run_to_end,
 )
@@ -385,7 +385,7 @@ def _parser() -> argparse.ArgumentParser:
     where.add_argument("--port", help="控制板的連接埠，例如 COM3 或 /dev/ttyACM0")
     where.add_argument("--address", help="經由網路連接時的位址，例如 192.168.1.50；金鑰另外詢問")
     where.add_argument("--simulate", action="store_true", help="使用模擬裝置，不輸出到任何硬體")
-    parser.add_argument("--udp", action="store_true", help="和 --address 一起使用，改用 UDP")
+    add_network_options(parser, mqtt=True)
     parser.add_argument("--out", dest="output_channel", metavar="通道", help="數位輸出的通道")
     parser.add_argument("--in", dest="input_channel", metavar="通道", help="類比輸入的通道")
     parser.add_argument("--r1", help="輸出端的電阻，例如 4.7k；省略時詢問")
@@ -397,7 +397,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _test(args: argparse.Namespace, ask: Ask) -> int:
     if args.address is not None:
-        device = open_network_board(args.address, udp=args.udp)
+        device = NetworkBoard(args).open()
     else:
         device = SimulatedLoop() if args.simulate else open_board(args.port)
     label = device.verification_label()
@@ -446,7 +446,7 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
         started=started,
         path=args.output,
         folder=RESULTS,
-        driver=SERIAL if args.address is None else UDP if args.udp else TCP,
+        driver=driver_of(args),
         wiring={
             "output": output.name,
             "output_pin": output.pin,
@@ -460,8 +460,8 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
 
 
 def _problem(args: argparse.Namespace) -> str | None:
-    if args.udp and args.address is None:
-        return "--udp 須和 --address 一起使用"
+    if (problem := network_problem(args)) is not None:
+        return problem
     if math.isfinite(args.seconds) and 0 < args.seconds <= 3600:
         return None
     return "--seconds 須大於 0，且不超過 3600"
