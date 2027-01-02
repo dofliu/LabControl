@@ -298,7 +298,9 @@ def test_secrets_stay_out_of_the_repository():
     path = "firmware/labcontrol/wireless_secrets.h"
     example = (SKETCH / "wireless_secrets.example.h").read_text(encoding="utf-8")
     values = re.findall(r'#define (\w+) "(.*)"', example)
-    assert values == [("LC_WIFI_NAME", ""), ("LC_WIFI_PASSWORD", ""), ("LC_KEY", "")]
+    filled = {name for name, value in values if value}
+    assert {name for name, _ in values} >= {"LC_WIFI_PASSWORD", "LC_KEY", "LC_MQTT_PASSWORD"}
+    assert filled == {"LC_MQTT_TOPIC"}
     if not (ROOT / ".git").exists():
         pytest.skip("不是 git 的資料夾")
     ignored = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT)

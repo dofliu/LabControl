@@ -107,7 +107,13 @@ def find_problems(config: DeviceConfig, driver: Driver) -> tuple[ConfigIssue, ..
             driver.check_address(config.address)
         except LabControlError as error:
             issues.append(ConfigIssue(error.reason, error.fix, item="位址"))
-    issues += _check_values(config.settings, driver.settings, driver, None)[1]
+    settings, found = _check_values(config.settings, driver.settings, driver, None)
+    issues += found
+    if not found:
+        try:
+            driver.check_settings(settings)
+        except LabControlError as error:
+            issues.append(ConfigIssue(error.reason, error.fix))
     if driver.channel_settings is None:
         if config.channels:
             issues.append(

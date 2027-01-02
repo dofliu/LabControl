@@ -119,7 +119,8 @@ class Driver(ABC):
     把它寫入檔案、裝置的名稱或錯誤訊息。
 
     ``place`` 是介面上位置的名稱，``example`` 是填寫的例子。``searchable`` 是 False 代表無法列出
-    可以連線的位置，須由使用者輸入。
+    可以連線的位置，須由使用者輸入。``place_settings`` 是和位址一起決定是哪一個裝置的設定，例如同一個
+    代理伺服器的不同主題。
     """
 
     type_id: ClassVar[str]
@@ -131,6 +132,7 @@ class Driver(ABC):
     place: ClassVar[str] = "位址"
     example: ClassVar[str] = ""
     searchable: ClassVar[bool] = True
+    place_settings: ClassVar[tuple[str, ...]] = ()
 
     @abstractmethod
     def targets(self) -> tuple[Target, ...]:
@@ -138,6 +140,9 @@ class Driver(ABC):
 
     def check_address(self, address: str) -> None:
         """位置的寫法不正確時丟出 ``DeviceError``；不通訊。"""
+
+    def check_settings(self, settings: Mapping[str, Any]) -> None:
+        """整個裝置的設定不能使用時丟出 ``DeviceError``；不通訊。已經各自檢查並補上預設值。"""
 
     def check_channel(self, channel: ListedChannel) -> None:
         """使用者列出的通道不能使用時丟出 ``DeviceError``；不通訊。

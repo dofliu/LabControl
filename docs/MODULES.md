@@ -200,8 +200,9 @@
 |---|---|---|---|---|
 | 模擬裝置 | 完成，可由圖形介面或 Python 操作 | `test_device.py`、`test_device_gui.py` | 不適用，沒有硬體 | M7a-1、M7a-8b |
 | 序列埠控制板（`labcontrol.serial`） | 電腦端完成，可由圖形介面或 Python 操作 | `test_serial.py`、`test_drivers.py`、`test_board_gui.py`：虛擬序列埠與模擬的韌體，包含逾時、拔除、重新開機與看門狗 | **尚未實機驗證** | M7a-6、M7a-8c |
-| 網路控制板 TCP、UDP（`labcontrol.tcp`、`labcontrol.udp`） | 完成，可連接 ESP32 的韌體 0.5.0；沒有經過無線網路，**尚未實機驗證** | `test_network.py`、`test_network_gui.py`：本機的連線與模擬的韌體，包含遺失、重複、亂序、合併與分段、拒絕連線、中斷、沒有回應與看門狗 | **尚未實機驗證** | M7-7b |
+| 網路控制板 TCP、UDP（`labcontrol.tcp`、`labcontrol.udp`） | 完成，可連接 ESP32 的韌體 0.5.0 以上；沒有經過無線網路，**尚未實機驗證** | `test_network.py`、`test_network_gui.py`：本機的連線與模擬的韌體，包含遺失、重複、亂序、合併與分段、拒絕連線、中斷、沒有回應與看門狗 | **尚未實機驗證** | M7-7b |
 | [MQTT 輸入](USER_GUIDE.md#由-mqtt-讀取感測器)（`labcontrol.mqtt`，`io/mqtt.py`） | 完成，只能讀取；需要選用套件 paho-mqtt；沒有使用過任何感測器 | `test_mqtt.py`、`test_mqtt_gui.py`：本機的代理伺服器（amqtt 與 Mosquitto），包含保留的舊訊息、太舊、格式錯誤、沒有資料、中斷、網路停住、帳號、權限與加密 | **尚未實機驗證** | M7-8a |
+| [網路控制板 MQTT](USER_GUIDE.md#經由-mqtt-連接控制板)（`labcontrol.mqtt_board`，`io/mqtt_board.py`） | 完成，可讀取與輸出，連接 ESP32 的韌體 0.6.0；需要選用套件 paho-mqtt；沒有經過無線網路 | `test_mqtt_board.py`、`test_mqtt_board_gui.py`：本機的代理伺服器（amqtt 與 Mosquitto）和在電腦上執行的韌體，包含沒有裝置收到、重複、亂序、保留與過期的命令、代理伺服器停止與恢復、金鑰、帳號與權限 | **尚未實機驗證** | M7-8b |
 | [遠端節點](USER_GUIDE.md#遠端節點)（`labcontrol node`，`io/node.py`） | 完成，把另一台電腦的裝置經由 TCP 或 UDP 提供出來，由上列的網路驅動連接；沒有經過實際的網路，也沒有在樹莓派執行過 | `test_node.py`、`test_network_gui.py`：兩個程序經由本機連線讀取、輸出、緊急停止、網路中斷與結束；經由虛擬序列埠連接模擬的韌體並強制結束節點；裝置逾時、拔除與驅動的缺陷 | **尚未實機驗證** | M7-7d |
 | 控制板韌體：Arduino Uno、Nano | 完成並編譯成功 | `test_firmware.py`：核心和參考實作比對；Uno 的執行檔以 simavr 執行；Nano 只編譯過 | **尚未實機驗證** | M7a-7 |
 | 控制板韌體：ESP32 | 完成並編譯成功 | `test_firmware.py`：核心和參考實作比對；操作腳位的程式只編譯過，沒有執行過 | **尚未實機驗證** | M7a-7 |

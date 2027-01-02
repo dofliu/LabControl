@@ -1,4 +1,6 @@
-"""MQTT 驅動：訂閱主題，把訊息中的數值當成輸入通道。只能讀取，輸出屬於 M7-8b。
+"""MQTT 驅動：訂閱主題，把訊息中的數值當成輸入通道，只能讀取。
+
+輸出須由裝置端確認，因此使用控制板的通訊協定，在 ``io/mqtt_board.py``；和代理伺服器連線的部分共用。
 
 和讀取控制板不同，資料由感測器自己決定何時送出，經由代理伺服器轉送，因此讀值是最近一次收到的
 訊息。代理伺服器會在訂閱後立即傳來保留的舊訊息，內容可能是很久以前的，一律不當成讀值。
@@ -16,6 +18,7 @@ import socket
 import ssl
 import threading
 import time
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -178,7 +181,7 @@ class _Source:
         if spec.direction is Direction.OUTPUT:
             raise ChannelError(
                 "是輸出，但 MQTT 只能讀取：代理伺服器收到命令，不代表有裝置收到",
-                fix="改為輸入；需要輸出時，改用網路控制板",
+                fix="改為輸入；需要輸出時，改用「網路控制板（MQTT）」等控制板的驅動",
             )
         _check_topic(settings["topic"])
         for label, path in (("欄位", settings["field"]), ("時間的欄位", settings["time_field"])):
@@ -235,16 +238,15 @@ def _check_topic(topic: str) -> None:
 # 連線
 
 
-class _Session:
+class BrokerSession(ABC):
     """和代理伺服器的一次連線。套件在自己的執行緒接收，只有這裡的資料會被兩個執行緒使用。
 
     每次連線各有一個，因此先前的連線遲到的訊息不會混入。中斷後不自動重新連線，由使用者決定。
+    ``setup`` 須包含 ``BROKER_SETTINGS`` 與密碼。
     """
 
     def __init__(self, setup: DeviceSetup) -> None:
         self._changed = threading.Condition()
-        self._messages: dict[str, _Message] = {}
-        self._retained: set[str] = set()
         self._answer: Any = None  # 代理伺服器對連線的回答
         self._granted: list[Any] | None = None  # 對每個訂閱的回答
         self._lost = ""
@@ -257,6 +259,7 @@ class _Session:
         client.on_subscribe = self._subscribed
         client.on_disconnect = self._disconnected
         client.on_message = self._received
+        client.on_socket_open = _send_at_once
         if setup.settings["username"]:
             client.username_pw_set(setup.settings["username"], setup.secrets.get("password"))
         if setup.settings["tls"]:
@@ -281,11 +284,12 @@ class _Session:
 
     def _received(self, client: Client, data: Any, message: MQTTMessage) -> None:
         with self._changed:
-            if message.retain:
-                self._retained.add(message.topic)
-            else:
-                self._messages[message.topic] = _Message(message.payload)
+            self._store(message)
             self._changed.notify_all()
+
+    @abstractmethod
+    def _store(self, message: MQTTMessage) -> None:
+        """保存收到的訊息；呼叫時已取得 ``_changed``。"""
 
     # 由使用裝置的執行緒呼叫
 
@@ -316,6 +320,30 @@ class _Session:
             if not ready():
                 raise ConnectionResetError(self._lost)
 
+    def close(self) -> None:
+        self._client.disconnect()
+        self._client.loop_stop()
+
+
+def _send_at_once(client: Client, data: Any, connection: Any) -> None:
+    """否則作業系統會把很短的訊息留著，等待前一個的確認。"""
+    connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+class _Inbox(BrokerSession):
+    """保留每個主題最近的訊息。"""
+
+    def __init__(self, setup: DeviceSetup) -> None:
+        super().__init__(setup)
+        self._messages: dict[str, _Message] = {}
+        self._retained: set[str] = set()
+
+    def _store(self, message: MQTTMessage) -> None:
+        if message.retain:
+            self._retained.add(message.topic)
+        else:
+            self._messages[message.topic] = _Message(message.payload)
+
     def latest(self, topics: set[str], seconds: float = 0.0) -> Mapping[str, _Message]:
         """各主題最近的訊息。還沒有收到時最多等待 ``seconds`` 秒，之後仍沒有的不在其中。"""
         with self._changed:
@@ -330,10 +358,6 @@ class _Session:
     def only_retained(self, topic: str) -> bool:
         with self._changed:
             return topic in self._retained and topic not in self._messages
-
-    def close(self) -> None:
-        self._client.disconnect()
-        self._client.loop_stop()
 
 
 def _tls_context(ca_file: str) -> ssl.SSLContext:
@@ -358,7 +382,9 @@ def _refused(code: Any) -> DeviceError:
     )
 
 
-def _explained(address: str, port: int, tls: bool, error: OSError) -> DeviceError:
+def explained(setup: DeviceSetup, error: OSError) -> DeviceError:
+    """無法和代理伺服器連線的原因。"""
+    address, tls, port = setup.address.strip(), setup.settings["tls"], broker_place(setup)[1]
     if isinstance(error, ssl.SSLCertVerificationError):
         return DeviceError(
             f"無法確認代理伺服器「{address}」的憑證（{error.verify_message}）",
@@ -396,18 +422,17 @@ class MqttDevice(Device):
         self._setup = setup
         self._sources = {channel.spec.name: _Source.of(channel) for channel in setup.channels}
         self.max_age: float = setup.settings["max_age"]
-        self._session: _Session | None = None
+        self._session: _Inbox | None = None
 
     def _open(self, channels: tuple[ChannelSpec, ...], fallback: Fallback | None) -> None:
         """連線、訂閱，並等到每個通道都有新的資料，因此最多等待 ``max_age`` 再加上連線的時間。"""
-        address, tls = self._setup.address.strip(), self._setup.settings["tls"]
-        host, port = parse_address(address, TLS_PORT if tls else PORT)
+        host, port = broker_place(self._setup)
         topics = {self._sources[channel.name].topic for channel in channels}
-        self._session = session = _Session(self._setup)
+        self._session = session = _Inbox(self._setup)
         try:
             session.open(host, port, sorted(topics), CONNECT_TIMEOUT)
         except OSError as error:
-            raise _explained(address, port, tls, error) from error
+            raise explained(self._setup, error) from error
         session.latest(topics, self.max_age)
         self._read(channels)
 
@@ -483,6 +508,36 @@ def _text(name: str, label: str, description: str) -> ParamSpec:
     return ParamSpec(name, label, "", kind=ParamKind.TEXT, description=description)
 
 
+BROKER_SETTINGS = (
+    Setting(_text("username", "帳號", "代理伺服器不需要帳號時留白")),
+    Setting(
+        ParamSpec(
+            "tls",
+            "加密連線",
+            False,
+            kind=ParamKind.BOOLEAN,
+            description="使用 TLS；沒有使用時，密碼與資料都沒有加密",
+        )
+    ),
+    Setting(_text("ca_file", "憑證檔", "自行簽發憑證時，憑證機構的 PEM 檔；其他情形留白")),
+)
+BROKER_PASSWORD = Secret("password", "密碼", required=False)
+
+
+def broker_place(setup: DeviceSetup) -> tuple[str, int]:
+    """代理伺服器的主機與號碼。"""
+    return parse_address(setup.address.strip(), TLS_PORT if setup.settings["tls"] else PORT)
+
+
+def check_account(driver: Driver, setup: DeviceSetup) -> None:
+    if setup.secrets.get(BROKER_PASSWORD.name) and not setup.settings["username"]:
+        raise DeviceError(
+            "提供了密碼，但裝置設定沒有填寫帳號",
+            fix="在裝置設定填寫帳號；不需要帳號時，清除密碼與環境變數 "
+            + BROKER_PASSWORD.variable(driver.type_id),
+        )
+
+
 class MqttDriver(Driver):
     type_id = "labcontrol.mqtt"
     name = "MQTT（只能讀取）"
@@ -499,17 +554,7 @@ class MqttDriver(Driver):
                 description="超過這段時間沒有新的訊息就停止使用；至少是感測器送出間隔的 2 倍",
             )
         ),
-        Setting(_text("username", "帳號", "代理伺服器不需要帳號時留白")),
-        Setting(
-            ParamSpec(
-                "tls",
-                "加密連線",
-                False,
-                kind=ParamKind.BOOLEAN,
-                description="使用 TLS；沒有使用時，密碼與資料都沒有加密",
-            )
-        ),
-        Setting(_text("ca_file", "憑證檔", "自行簽發憑證時，憑證機構的 PEM 檔；其他情形留白")),
+        *BROKER_SETTINGS,
     )
     channel_settings = (
         Setting(_text("topic", "主題", "感測器送出資料的完整主題，例如 lab/tank/level"), True),
@@ -533,7 +578,7 @@ class MqttDriver(Driver):
             )
         ),
     )
-    secrets = (Secret("password", "密碼", required=False),)
+    secrets = (BROKER_PASSWORD,)
     example = "192.168.1.20"
     searchable = False
 
@@ -547,10 +592,5 @@ class MqttDriver(Driver):
         _Source.of(channel)
 
     def _create(self, setup: DeviceSetup) -> MqttDevice:
-        if setup.secrets.get("password") and not setup.settings["username"]:
-            raise DeviceError(
-                "提供了密碼，但裝置設定沒有填寫帳號",
-                fix="在裝置設定填寫帳號；不需要帳號時，清除密碼與環境變數 "
-                + self.secrets[0].variable(self.type_id),
-            )
+        check_account(self, setup)
         return MqttDevice(setup)

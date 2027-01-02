@@ -382,14 +382,19 @@ class Sources(QWidget):
         return self.kind.currentData(), "" if self.simulated else self.address.place
 
     @property
-    def place(self) -> tuple[str, str]:
+    def place(self) -> tuple[str, ...]:
         """實際使用的裝置，用來發現同一個選了兩次；裝置設定和直接選擇連接埠視為相同。
 
         通道由使用者列出時，同一個位址可以有多個設定，例如不同的主題，因此只比較設定。
         """
         if self.saved is None or self._shared:
             return self.key
-        return self.saved.config.driver, self.saved.config.address
+        config = self.saved.config
+        try:
+            names = driver_of(config, self._drivers).place_settings
+        except LabControlError:  # 沒有安裝驅動
+            names = ()
+        return config.driver, config.address, *(str(config.settings.get(n, "")) for n in names)
 
     @property
     def _shared(self) -> bool:

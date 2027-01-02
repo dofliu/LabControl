@@ -13,7 +13,7 @@
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、感測器的共同特性、編碼器、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、電路、馬達、流體、氣壓、熱、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
-| `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/responder.py`、`io/simulated_firmware.py`）已實作；序列埠與網路驅動（`io/drivers.py`、`io/board.py`、`io/serial_port.py`、`io/network.py`）、MQTT 輸入（`io/mqtt.py`）與遠端節點（`io/node.py`）已實作 |
+| `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/responder.py`、`io/simulated_firmware.py`）已實作；序列埠與網路驅動（`io/drivers.py`、`io/board.py`、`io/serial_port.py`、`io/network.py`）、MQTT 輸入（`io/mqtt.py`）、MQTT 控制板（`io/mqtt_board.py`）與遠端節點（`io/node.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
 - 只有 `gui` 可以使用 PySide6 與 pyqtgraph，因此模擬引擎能在沒有桌面環境的樹莓派上執行。
@@ -1339,7 +1339,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 
 ### MQTT 輸入（已實作，尚未實機驗證）
 
-`io/mqtt.py` 使用 paho-mqtt。`_Source` 由訊息取得一個通道的值，`_Session` 是一次連線，`MqttDevice` 檢查新舊。用法見[使用說明](USER_GUIDE.md#由-mqtt-讀取感測器)。
+`io/mqtt.py` 使用 paho-mqtt。`_Source` 由訊息取得一個通道的值，`BrokerSession` 是和代理伺服器的一次連線，`_Inbox` 保留各主題最近的訊息，`MqttDevice` 檢查新舊。用法見[使用說明](USER_GUIDE.md#由-mqtt-讀取感測器)。
 
 - **讀值是最近一次收到的訊息**：`_read` 不等待，因此不影響即時執行的週期。`_open` 等到每個選用的通道都有新的訊息，避免執行到一半才發現沒有資料。
 - **保留的訊息一律不使用**，即使記載的時間是新的：規則簡單，代價是連線時須等待下一個訊息。已經訂閱之後才送出的訊息，代理伺服器不標示為保留，因此感測器每次都要求保留時仍可使用。
@@ -1348,9 +1348,20 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - **QoS 0**：重送的訊息可能是舊的，因此不需要更高的等級。
 - **不自動重新連線**：關閉套件的這項功能，每次連線使用新的物件與代號，先前的連線遲到的訊息不會混入。
 - **中斷**：每 5 秒詢問代理伺服器，網路停住時約 10 秒內發現；資料的期限較短時先由它發現。
-- **不提供輸出**：代理伺服器的確認不代表有裝置收到，因此沒有 `watchdog`，設定也拒絕輸出通道。輸出屬於 M7-8b。
+- **不提供輸出**：代理伺服器的確認不代表有裝置收到，因此沒有 `watchdog`，設定也拒絕輸出通道。需要輸出時使用下一節的驅動。
 - **加密**：使用 Python 的預設設定，一定檢查憑證與名稱，沒有略過檢查的選項。
 - **位址相同的設定**：通道由使用者列出時，兩個設定可以使用相同的位址，「連接裝置」不視為選了同一個裝置兩次。需要裝置設定的驅動（`needs_config`）不直接列在「連接裝置」。
+
+### MQTT 控制板（已實作，尚未實機驗證）
+
+`io/mqtt_board.py` 以代理伺服器的主題傳送和網路控制板相同的封包，規格見 [PROTOCOL.md](PROTOCOL.md#12-經由-mqtt)，韌體是 `mqtt_link.cpp`。連線、身分驗證與重送沿用 `io/network.py` 的 `greet` 與 `insist`，讀寫沿用 `BoardDevice`，因此只新增傳輸方式。
+
+- **沿用現有的協定**，不另外設計 JSON 格式的命令：裝置端的確認、序號、識別碼與看門狗都已經有兩份實作互相比對。代價是一般的 MQTT 裝置不能輸出。
+- **和 MQTT 輸入分成兩個驅動**：輸入的通道由使用者列出，控制板的通道由裝置查得；合併後會有一半的設定不適用。
+- **韌體自行實作 MQTT 用戶端**（約 250 行，QoS 0），不使用函式庫：常用的函式庫在連線時會等待，而等待時不能檢查看門狗；自行實作也能在電腦上和兩種代理伺服器測試。代價是不支援 TLS 與主機名稱。
+- **每次連線的回應主題不同**，先前的連線遲到的回應不會混入，也不需要辨識是哪一台電腦的。
+- **位址與主題一起決定是哪一個裝置**（`Driver.place_settings`），因此「連接裝置」可以同時使用同一個代理伺服器的兩塊控制板，選了同一塊兩次時仍會指出。
+- 在同一台電腦上，寫入一次並收到確認的時間，中位數是 Mosquitto 約 0.7 ms、amqtt 約 1.4 ms（各 500 次）。這不包含無線網路，不能代表實際的週期。
 
 ### 遠端節點（已實作，尚未實機驗證）
 
@@ -1509,7 +1520,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 | 非 V 的單位 | 通道可以使用 K、Pa、rad/s，但沒有對應的模組 | M7-2 已新增數值輸入與輸出 |
 | ±10 V 的通道傳回 10.02 V | 當成錯誤資料，輸出啟用時會停用輸出 | M7-10a 決定滿刻度外的處理方式 |
 | 驅動的等待超過 `timeout` | 基底類別不攔截 | 由驅動負責，見下方規則 |
-| MQTT 的 QoS 1 | 沒有任何訂閱者時仍然成功 | 不可視為裝置已收到（M7-8b） |
+| MQTT 的 QoS 1 | 沒有任何訂閱者時仍然成功 | M7-8b 已改為只採用控制板自己的回應 |
 | MQTT 的保留訊息 | 訂閱後立即收到先前的值（測試時是 5 秒前） | M7-8a 已改為一律不使用 |
 | Modbus（pymodbus 3.17.0） | 斷線與沒有回應的例外都不是 `OSError`；沒有的位址以錯誤的回應物件傳回，不丟出例外 | 由驅動轉換 |
 | OPC UA（asyncua 3.0.1） | 沒有回應是 `TimeoutError`，斷線是 `ConnectionError`，可以直接使用；寫入唯讀節點是它自己的例外 | 由驅動轉換後者 |

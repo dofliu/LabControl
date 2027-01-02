@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import socket
+import subprocess
 import threading
 import time
 
@@ -23,8 +24,8 @@ def free_port():
 class RunningBroker:
     """在另一個執行緒執行的代理伺服器。``plugins`` 與 ``listener`` 是 amqtt 的設定。"""
 
-    def __init__(self, plugins=None, **listener):
-        self.port = free_port()
+    def __init__(self, plugins=None, port=None, **listener):
+        self.port = port or free_port()
         default = {"type": "tcp", "bind": f"{HOST}:{self.port}", **listener}
         plugins = plugins or {
             "amqtt.plugins.authentication.AnonymousAuthPlugin": {"allow_anonymous": True}
@@ -48,6 +49,28 @@ class RunningBroker:
                 self._run(self._broker.shutdown())
             self._loop.call_soon_threadsafe(self._loop.stop)
             self._thread.join(10)
+
+
+class RunningMosquitto:
+    """以另一個程序執行的 Mosquitto，只接受本機的連線。"""
+
+    def __init__(self, port=None):
+        self.port = port or free_port()
+        self._process = subprocess.Popen(
+            ["mosquitto", "-p", str(self.port)], stderr=subprocess.DEVNULL
+        )
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                socket.create_connection((HOST, self.port), 1).close()
+                break
+            except OSError:
+                assert time.monotonic() < deadline, "Mosquitto 沒有啟動"
+                time.sleep(0.05)
+
+    def stop(self):
+        self._process.terminate()
+        self._process.wait(10)
 
 
 class Sensor:
@@ -121,6 +144,9 @@ class Relay:
 
     def stall(self):
         self._stalled.set()
+
+    def resume(self):
+        self._stalled.clear()
 
     def close(self):
         self._stalled.clear()

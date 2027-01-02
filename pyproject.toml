@@ -35,6 +35,7 @@ serial = "labcontrol.io.serial_port:SerialDriver"
 tcp = "labcontrol.io.network:TcpDriver"
 udp = "labcontrol.io.network:UdpDriver"
 mqtt = "labcontrol.io.mqtt:MqttDriver"
+mqtt_board = "labcontrol.io.mqtt_board:MqttBoardDriver"
 
 [tool.setuptools.packages.find]
 where = ["src"]

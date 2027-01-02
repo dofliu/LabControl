@@ -11,3 +11,12 @@
 // 金鑰，16 到 64 個半形字元，電腦須填入相同的內容。以下列指令產生：
 //   python -c "from labcontrol.io.authentication import new_key; print(new_key())"
 #define LC_KEY ""
+
+// 選用：經由 MQTT 代理伺服器連接。位址留白時不使用；只能填 IPv4 位址，不能填主機名稱。
+// 主題是 1 到 64 個英文字母、數字或 _ . - ，以 / 分開各層；每塊控制板須使用不同的主題。
+// 帳號與密碼最多各 64 個位元組，代理伺服器不需要時留白；傳送時沒有加密。
+#define LC_MQTT_BROKER ""
+#define LC_MQTT_PORT 1883
+#define LC_MQTT_USER ""
+#define LC_MQTT_PASSWORD ""
+#define LC_MQTT_TOPIC "lab/board1"

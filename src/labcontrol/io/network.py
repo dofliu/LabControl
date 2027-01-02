@@ -18,7 +18,7 @@ from typing import ClassVar
 
 from labcontrol.core.errors import SpecError
 from labcontrol.io.authentication import Key
-from labcontrol.io.board import BoardDevice, Link, refuse_bad_channels
+from labcontrol.io.board import BoardDevice, ClosableTransport, Link, refuse_bad_channels
 from labcontrol.io.client import Client
 from labcontrol.io.device import ChannelSpec, DeviceError, DeviceLostError, DeviceTimeoutError
 from labcontrol.io.drivers import DeviceSetup, Driver, Secret, Target
@@ -203,7 +203,7 @@ class UdpTransport(SocketTransport):
 # 連線
 
 
-def _insist[T](client: Client, action: Callable[[], T], seconds: float, *, anew: bool = False) -> T:
+def insist[T](client: Client, action: Callable[[], T], seconds: float, *, anew: bool = False) -> T:
     """在 ``seconds`` 秒內重送沒有回應的要求。
 
     只用於連線期間不改變輸出的要求；之後的讀寫都不重送。``anew`` 表示 ``action`` 會重新建立連線，
@@ -224,7 +224,7 @@ def _insist[T](client: Client, action: Callable[[], T], seconds: float, *, anew:
         client.timeout = limit
 
 
-def _greet(transport: SocketTransport, timeout: float, key: Key, seconds: float) -> Link:
+def greet(transport: ClosableTransport, timeout: float, key: Key, seconds: float) -> Link:
     """證明身分並讀取通道，不改變輸出。"""
     client = Client(transport, timeout=timeout, key=key)
     deadline = time.monotonic() + seconds
@@ -232,9 +232,9 @@ def _greet(transport: SocketTransport, timeout: float, key: Key, seconds: float)
     def open_() -> Welcome:
         return client.open(max(deadline - time.monotonic(), 0.001))
 
-    welcome = _insist(client, open_, seconds, anew=True)
+    welcome = insist(client, open_, seconds, anew=True)
     channels = tuple(
-        _insist(client, lambda index=index: client.describe(index), CONNECT_TIMEOUT)
+        insist(client, lambda index=index: client.describe(index), CONNECT_TIMEOUT)
         for index in range(welcome.channels)
     )
     return Link(transport, client, welcome, channels)
@@ -253,7 +253,7 @@ def _connect(make: type[SocketTransport], address: str, timeout: float, key: Key
         try:
             transport = make(place, timeout, share)
             try:
-                return _greet(transport, timeout, key, max(until - time.monotonic(), 0.05))
+                return greet(transport, timeout, key, max(until - time.monotonic(), 0.05))
             except BaseException:
                 transport.close()
                 raise
@@ -308,7 +308,7 @@ class NetworkDevice(BoardDevice):
 
     def _set_up(self, link: Link, action: Callable[[], None]) -> None:
         try:
-            _insist(link.client, action, CONNECT_TIMEOUT)
+            insist(link.client, action, CONNECT_TIMEOUT)
         except TimeoutError as error:  # 已經重送過，等待的時間不是 self.timeout
             raise _explained(self.address, parse_address(self.address)[1], error) from error
 

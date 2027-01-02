@@ -9,7 +9,7 @@ static ArduinoBoard board;
 static UsbLink usb;
 static labcontrol::Firmware firmware(board, LC_INFO);
 #if defined(LC_WIRELESS)
-static Wireless wireless(firmware);
+static Wireless wireless(firmware, board);
 #endif
 
 void setup() {

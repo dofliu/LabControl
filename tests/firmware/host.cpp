@@ -7,6 +7,7 @@
 #include "../../firmware/labcontrol/config.h"
 #include "../../firmware/labcontrol/lan_server.h"
 #include "../../firmware/labcontrol/lc_sha256.h"
+#include "../../firmware/labcontrol/mqtt_link.h"
 
 using namespace labcontrol;
 
@@ -88,6 +89,8 @@ struct Instance {
 #if LC_IDENTITY
   char key[80];
   LanServer server{firmware};
+  MqttLink mqtt{firmware, host};
+  char broker[4][80];
 #endif
 };
 
@@ -164,6 +167,29 @@ bool lc_secure(Instance *instance, const char *key) {
 }
 bool lc_serve(Instance *instance, uint16_t port) {
   return instance->server.poll(port);
+}
+bool lc_mqtt_begin(Instance *instance, const char *host, uint16_t port, const char *user,
+                   const char *password, const char *topic) {
+  static uint8_t boards = 0;  // 亂數不同時，連到代理伺服器的代號才不同
+  instance->host.nonces = boards += 50;
+  const char *texts[] = {host, user, password, topic};
+  for (uint8_t i = 0; i < 4; i++) {
+    instance->broker[i][79] = 0;
+    strncpy(instance->broker[i], texts[i], 79);
+  }
+  return instance->mqtt.begin(
+      {instance->broker[0], port, instance->broker[1], instance->broker[2], instance->broker[3]});
+}
+uint8_t lc_mqtt_poll(Instance *instance, uint32_t milliseconds) {
+  instance->mqtt.poll(milliseconds);
+  return instance->mqtt.state();
+}
+// 中斷連線而不讀取還沒有處理的資料。
+void lc_mqtt_close(Instance *instance) {
+  instance->mqtt.close();
+}
+uint8_t lc_mqtt_refused(Instance *instance) {
+  return instance->mqtt.refused();
 }
 void lc_hmac(const uint8_t *key, uint8_t size, const uint8_t *data, size_t length, uint8_t *out) {
   Hmac hmac(key, size);
