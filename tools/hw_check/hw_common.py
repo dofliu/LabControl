@@ -21,12 +21,13 @@ from labcontrol import __version__
 from labcontrol.core.errors import LabControlError
 from labcontrol.engine.execution import Execution, RunStatus
 from labcontrol.io.device import ChannelKind, ChannelSpec, Device, Direction, Fallback, Reading
-from labcontrol.io.drivers import load_drivers
+from labcontrol.io.drivers import DeviceSetup, Driver, gather_secrets, load_drivers
 from labcontrol.io.node import SIMULATED_LABEL
 from labcontrol.io.protocol import NODE
 from labcontrol.io.protocol import VERSION as PROTOCOL_VERSION
 
 SERIAL, TCP, UDP = "labcontrol.serial", "labcontrol.tcp", "labcontrol.udp"
+MQTT = "labcontrol.mqtt_board"
 RESULTS = Path(__file__).resolve().parents[2] / "docs" / "hw_tests" / "results"
 FORMAT_VERSION = 1
 
@@ -95,21 +96,80 @@ def open_board(port: str | None) -> Device:
     return driver.identify(port)
 
 
-def open_network_board(address: str, *, udp: bool) -> Device:
-    """經由網路讀取控制板的通道，還沒有連線。
+def add_network_options(parser: argparse.ArgumentParser, *, mqtt: bool) -> None:
+    """和 ``--address`` 一起使用的引數；``mqtt`` 是 False 時只提供 TCP 與 UDP。"""
+    parser.add_argument("--udp", action="store_true", help="和 --address 一起使用，改用 UDP")
+    if not mqtt:
+        parser.set_defaults(mqtt=None, user=None)
+        return
+    parser.add_argument(
+        "--mqtt",
+        metavar="主題",
+        help="改用 MQTT：控制板的主題，例如 lab/board1；--address 填代理伺服器的位址",
+    )
+    parser.add_argument(
+        "--user", metavar="帳號", help="和 --mqtt 一起使用，代理伺服器的帳號；密碼另外詢問"
+    )
 
-    金鑰由環境變數取得，沒有時詢問並且不顯示；不提供引數，因為指令會留在紀錄中。
+
+def network_problem(args: argparse.Namespace) -> str | None:
+    """``add_network_options`` 的引數有什麼問題。"""
+    if args.udp and args.address is None:
+        return "--udp 須和 --address 一起使用"
+    if args.mqtt is not None and args.address is None:
+        return "--mqtt 須和 --address 一起使用，位址是代理伺服器"
+    if args.mqtt is not None and args.udp:
+        return "--mqtt 與 --udp 只能選擇一個"
+    if args.user is not None and args.mqtt is None:
+        return "--user 須和 --mqtt 一起使用"
+    return None
+
+
+def driver_of(args: argparse.Namespace) -> str:
+    """引數選擇的驅動。"""
+    if args.address is None:
+        return SERIAL
+    return UDP if args.udp else TCP if args.mqtt is None else MQTT
+
+
+class NetworkBoard:
+    """引數指定的網路控制板或遠端節點。
+
+    金鑰與密碼由環境變數取得，沒有時詢問並且不顯示；不提供引數，因為指令會留在紀錄中。
     """
-    driver = load_drivers().get(UDP if udp else TCP)
-    (secret,) = driver.secrets
-    given = {}
-    if not os.environ.get(secret.variable(driver.type_id)):
-        given[secret.name] = getpass.getpass("控制板的金鑰（不顯示）：")
-    print(f"正在讀取「{address}」的通道…", flush=True)
-    device = driver.identify(address, secrets=given)
-    if device.welcome.board.startswith(SIMULATED_LABEL):
-        raise Stopped("節點使用的是模擬裝置，結果不能當成實機驗證；只要練習時改用 --simulate")
-    return device
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self._driver: Driver = load_drivers().get(driver_of(args))
+        self._address = args.address
+        self._settings = {s.spec.name: s.spec.default for s in self._driver.settings}
+        if args.mqtt is not None:
+            self._settings |= {"topic": args.mqtt, "username": args.user or ""}
+        self._driver.check_address(self._address)
+        self._driver.check_settings(self._settings)
+        given = {"key": self._ask("key", "控制板的金鑰（不顯示）：")}
+        if args.user:
+            given["password"] = self._ask("password", "代理伺服器的密碼（不顯示，沒有時留白）：")
+        self._secrets = {name: text for name, text in given.items() if text}
+
+    def _ask(self, name: str, question: str) -> str:
+        (secret,) = (each for each in self._driver.secrets if each.name == name)
+        known = os.environ.get(secret.variable(self._driver.type_id))
+        return "" if known else getpass.getpass(question)
+
+    def identify(self, **secrets: str) -> Device:
+        """讀取通道，還沒有連線；``secrets`` 取代原本的金鑰或密碼。"""
+        found = gather_secrets(self._driver, self._secrets | secrets)
+        return self._driver.create(
+            DeviceSetup(self._address, self._address, 1.0, self._settings, secrets=found)
+        )
+
+    def open(self) -> Device:
+        """讀取通道，並拒絕使用模擬裝置的節點。"""
+        print(f"正在讀取「{self._address}」的通道…", flush=True)
+        device = self.identify()
+        if device.welcome.board.startswith(SIMULATED_LABEL):
+            raise Stopped("節點使用的是模擬裝置，結果不能當成實機驗證；只要練習時改用 --simulate")
+        return device
 
 
 def is_node(device: Device) -> bool:
@@ -216,16 +276,20 @@ def attempt(action: Callable[[], None]) -> str | None:
     return text
 
 
-def versions() -> dict[str, Any]:
+def installed(package: str) -> str | None:
     try:
-        pyserial = version("pyserial")
+        return version(package)
     except PackageNotFoundError:
-        pyserial = None
+        return None
+
+
+def versions() -> dict[str, Any]:
     return {
         "labcontrol": __version__,
         "protocol": PROTOCOL_VERSION,
         "python": platform.python_version(),
-        "pyserial": pyserial,
+        "pyserial": installed("pyserial"),
+        "paho-mqtt": installed("paho-mqtt"),
         "system": f"{platform.system()} {platform.release()}",
     }
 
@@ -235,7 +299,7 @@ PORT = re.compile(r"/dev/[^\s「」（）]*|(?<![A-Za-z0-9])COM\d+")
 
 
 def without_place(value: Any, device: Device) -> Any:
-    """移除文字中的連接埠或網路位址；錯誤訊息的裝置名稱含有它，但結果檔會公開。"""
+    """移除文字中的連接埠、網路位址與 MQTT 的主題；錯誤訊息含有它們，但結果檔會公開。"""
     if isinstance(value, Mapping):
         return {key: without_place(item, device) for key, item in value.items()}
     if isinstance(value, list | tuple):
@@ -243,8 +307,15 @@ def without_place(value: Any, device: Device) -> Any:
     if not isinstance(value, str):
         return value
     place = device.name.removeprefix(f"{device.welcome.board}（").removesuffix("）")
-    # 找不到主機等錯誤只寫出主機，不含號碼。
-    return PORT.sub("…", value.replace(place, "…").replace(place.rsplit(":", 1)[0], "…"))
+    address, _, topic = place.partition(" 的 ")
+    if topic:  # 主題可能只有一個字，因此只改錯誤訊息中有引號的
+        value = re.sub(rf"「{re.escape(topic)}(/[^」]*)?」", "「…」", value)
+    # 找不到主機等錯誤只寫出主機，不含號碼。主機可能是 mqtt 等短的名稱，不可改到其他文字的一部分。
+    for text in (place, address, address.rsplit(":", 1)[0]):
+        value = re.sub(
+            rf"(?<![\w.-]){re.escape(text)}(?![A-Za-z0-9_-])", "…", value, flags=re.ASCII
+        )
+    return PORT.sub("…", value)
 
 
 def save(path: Path, result: Mapping[str, Any]) -> None:

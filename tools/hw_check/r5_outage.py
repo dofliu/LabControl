@@ -1,7 +1,8 @@
-"""R5 與 R6 的第二部分：中斷網路，確認輸出自行回到安全值，恢復後能重新連線。
+"""R5 與 R6 的第二部分：中斷網路或停止 MQTT 代理伺服器，確認輸出自行回到安全值，恢復後能重新連線。
 
     python tools/hw_check/r5_outage.py --simulate                       # 先練習，不輸出到任何硬體
     python tools/hw_check/r5_outage.py --address 192.168.1.50 --udp     # 實機
+    python tools/hw_check/r5_outage.py --address 192.168.1.20 --mqtt lab/board1 --stop-broker
 
 使用 R1 的電路，須先經由網路通過 R1。接線與判讀見 ``docs/hw_tests/R5.md``。
 
@@ -18,31 +19,33 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from hw_common import (
     COMMAND_TIMEOUT,
     RESULTS,
-    SERIAL,
-    TCP,
-    UDP,
     Ask,
     Gate,
+    NetworkBoard,
     Report,
     Stopped,
+    add_network_options,
     ask_details,
     ask_resistors,
     attempt,
+    driver_of,
     finish,
     is_node,
-    open_network_board,
+    network_problem,
     run_program,
 )
 from r1_loopback import Loop, SimulatedLoop, channels_of, resistor_problem, wiring_text
 
 from labcontrol.core.errors import LabControlError
 from labcontrol.io.authentication import new_key
+from labcontrol.io.board import ClosableTransport
 from labcontrol.io.client import Client, IdentityError
 from labcontrol.io.device import (
     ChannelSpec,
@@ -51,8 +54,7 @@ from labcontrol.io.device import (
     DeviceTimeoutError,
     Reading,
 )
-from labcontrol.io.drivers import load_drivers
-from labcontrol.io.network import parse_address
+from labcontrol.io.network import NetworkDevice, parse_address
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs, UnsafeStateError
 
 PATIENCE = 180.0
@@ -94,7 +96,13 @@ class Cut(Gate):
 
     def read_again(self, channel: ChannelSpec) -> float:
         """由中斷前的連線讀取。裝置已標示為中斷時仍要嘗試，因此直接使用驅動。"""
-        return self._device._read((channel,)).values[channel.name]
+        try:
+            return self._device._read((channel,)).values[channel.name]
+        except (DeviceLostError, ConnectionError):
+            if isinstance(self._device, (Practice, NetworkDevice)):
+                raise
+            resume(self._device)
+            return self._device._read((channel,)).values[channel.name]
 
 
 class Practice(SimulatedLoop):
@@ -116,14 +124,42 @@ class Practice(SimulatedLoop):
         return Reading(super()._read(channels).values, time.monotonic() - self._boot)
 
 
+def resume(device: Device) -> None:
+    """MQTT：只重新連到代理伺服器，繼續使用和控制板的同一個連線代碼與序號。
+
+    和代理伺服器的連線中斷後不能恢復，但控制板仍認得先前的連線，因此不必重新證明身分；重新證明會使
+    輸出回到安全值。
+    """
+    link = device._link
+    link.transport.close()
+    transport = new_transport(device)
+    link.client._transport = transport
+    device._link = replace(link, transport=transport)
+
+
+def new_transport(device: Device) -> ClosableTransport:
+    """另一個到控制板的傳輸，還沒有送出任何要求。"""
+    if isinstance(device, NetworkDevice):
+        host, port = parse_address(device.address)
+        family, _, _, _, place = socket.getaddrinfo(host, port, type=device.transport.kind)[0]
+        return device.transport((family, place), device.timeout, device.timeout)
+    from labcontrol.io.mqtt_board import MqttTransport  # 只有 MQTT 需要 paho-mqtt
+
+    transport = MqttTransport(device._setup)
+    try:
+        transport.start()
+    except BaseException:
+        transport.close()
+        raise
+    return transport
+
+
 def reachable(device: Device) -> bool:
     """控制板是否有回應。只詢問名稱，不證明身分，因此不影響中斷前的連線。"""
     if isinstance(device, Practice):
         return not device.offline
-    host, port = parse_address(device.address)
     try:
-        family, _, _, _, place = socket.getaddrinfo(host, port, type=device.transport.kind)[0]
-        transport = device.transport((family, place), device.timeout, device.timeout)
+        transport = new_transport(device)
         try:
             return Client(transport, timeout=device.timeout).open() == device.welcome
         finally:
@@ -260,9 +296,9 @@ def check_return(outage: Outage, loop: Loop, waited: float) -> bool:
     board, computer = reading.time - outage.clock, time.monotonic() - outage.last
     continuous = abs(board - computer) <= 1 + 0.02 * computer
     return loop.report.add(
-        "網路恢復後重新連線，控制板沒有重新開機",
+        "恢復後重新連線，控制板沒有重新開機",
         continuous,
-        f"開啟網路後約 {waited:.0f} 秒可以連線；中斷前後相隔 {computer:.1f} 秒，"
+        f"恢復後約 {waited:.0f} 秒可以連線；中斷前後相隔 {computer:.1f} 秒，"
         + (f"控制板經過 {board:.1f} 秒" if continuous else "控制板的時間不連續，應該重新開機過"),
         waited=waited,
         outage=outage.ended - outage.last,
@@ -307,6 +343,11 @@ def check_wrong_key(loop: Loop, refuse: Callable[[], None]) -> bool:
     )
 
 
+class BrokerStop(Outage):
+    event = "代理伺服器停止"
+    alive = "控制板仍有回應：代理伺服器沒有停止，或由作業系統自動重新啟動。停止它的服務後重做"
+
+
 # --- 步驟 ---
 
 
@@ -321,8 +362,10 @@ class Steps:
         ask: Ask,
         refuse: Callable[[], None],
         patience: float,
+        stop_broker: bool = False,
     ) -> None:
         self.report = Report()
+        self._kind = BrokerStop if stop_broker else Outage
         self._device, self._high = device, high
         self._output, self._input = channels
         self._ask, self._refuse, self._patience = ask, refuse, patience
@@ -351,11 +394,11 @@ class Steps:
         with loop.outputs as outputs:
             if not loop.level("連線後是低電位", 0.0):
                 return None
-            self._consent(f"接下來 {self._output.pin} 會保持高電位，直到網路中斷。")
+            self._consent(f"接下來 {self._output.pin} 會保持高電位，直到{self._kind.event}。")
             outputs.enable()
             if not loop.level("高電位的分壓", self._high, keep=True):
                 return None
-            outage = Outage(loop, self._device)
+            outage = self._kind(loop, self._device)
             try:
                 found = self._interrupt(outage)
             finally:
@@ -369,7 +412,9 @@ class Steps:
 
     def _interrupt(self, outage: Outage) -> float | None:
         pin = self._output.pin
-        if is_node(self._device):
+        if self._kind is BrokerStop:
+            print("\n現在停止代理伺服器的程式或服務。不可中斷網路，也", end="")
+        elif is_node(self._device):
             print("\n現在中斷這台電腦的網路，例如關閉 Wi-Fi 或拔除網路線。不可結束節點，", end="")
         else:
             print("\n現在關閉行動熱點或無線基地台。", end="")
@@ -379,11 +424,12 @@ class Steps:
             print("（練習：1 秒後由程式中斷）", flush=True)
             threading.Timer(1, setattr, (practice, "offline", True)).start()
         outage.hold(self._patience)
-        print("\n網路已中斷，先不要開啟。")
+        print(f"\n{outage.event}，先不要恢復。")
         seen = ask_level(self._ask, pin)
         waited = 0.0
         if seen != "HIGH":
-            self._ask("恢復網路，然後立即按 Enter：")
+            action = "重新啟動代理伺服器" if self._kind is BrokerStop else "恢復網路"
+            self._ask(f"{action}，然後立即按 Enter：")
             if practice is not None:
                 practice.offline = False
             waited = outage.restored(self._patience)
@@ -411,7 +457,12 @@ def _parser() -> argparse.ArgumentParser:
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--address", help="控制板或遠端節點的位址，例如 192.168.1.50；金鑰另外詢問")
     where.add_argument("--simulate", action="store_true", help="使用模擬裝置，不輸出到任何硬體")
-    parser.add_argument("--udp", action="store_true", help="和 --address 一起使用，改用 UDP")
+    add_network_options(parser, mqtt=True)
+    parser.add_argument(
+        "--stop-broker",
+        action="store_true",
+        help="和 --mqtt 一起使用：停止代理伺服器，而不是中斷網路",
+    )
     parser.add_argument("--out", dest="output_channel", metavar="通道", help="數位輸出的通道")
     parser.add_argument("--in", dest="input_channel", metavar="通道", help="類比輸入的通道")
     parser.add_argument("--r1", help="輸出端的電阻，例如 4.7k；省略時詢問")
@@ -424,14 +475,14 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _test(args: argparse.Namespace, ask: Ask) -> int:
-    type_id = UDP if args.udp else TCP
+    board = None if args.simulate else NetworkBoard(args)
 
     def refuse() -> None:
-        if args.simulate:
+        if board is None:
             raise IdentityError("裝置不接受這個金鑰", fix="這是練習，不必處理")
-        load_drivers().get(type_id).identify(args.address, secrets={"key": new_key()})
+        board.identify(key=new_key())
 
-    device = Practice() if args.simulate else open_network_board(args.address, udp=args.udp)
+    device = Practice() if board is None else board.open()
     print(f"\n裝置：{device.name}（{device.verification_label()}）")
     output, read = channels_of(device, args)
     r1, r2 = ask_resistors(
@@ -450,7 +501,8 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
     ask("接好後按 Enter 連線，按 Ctrl+C 取消：")
 
     started = datetime.now().astimezone()
-    steps = Steps(device, (output, read), ratio * read.maximum, ask, refuse, args.patience)
+    high = ratio * read.maximum
+    steps = Steps(device, (output, read), high, ask, refuse, args.patience, args.stop_broker)
     problem = attempt(steps.run)
     return finish(
         "R5",
@@ -462,7 +514,8 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
         started=started,
         path=args.output,
         folder=RESULTS,
-        driver=SERIAL if args.simulate else type_id,
+        driver=driver_of(args),
+        interrupted="broker" if args.stop_broker else "network",
         wiring={
             "output": output.name,
             "output_pin": output.pin,
@@ -476,8 +529,10 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
 
 
 def _problem(args: argparse.Namespace) -> str | None:
-    if args.udp and args.address is None:
-        return "--udp 須和 --address 一起使用"
+    if (problem := network_problem(args)) is not None:
+        return problem
+    if args.stop_broker and args.mqtt is None:
+        return "--stop-broker 須和 --mqtt 一起使用"
     if 1 <= args.patience <= 3600:
         return None
     return "--patience 須在 1 到 3600 之間"
