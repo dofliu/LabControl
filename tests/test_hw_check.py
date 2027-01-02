@@ -1,4 +1,4 @@
-"""實機測試程式 R1、R2 與 R3：以模擬裝置、虛擬序列埠和 simavr 中的 Uno 韌體走完。沒有使用任何實際的控制板。"""
+"""實機測試程式 R1 到 R4：以模擬裝置、虛擬序列埠和 simavr 中的 Uno 韌體走完。沒有使用任何實際的控制板。"""
 
 import importlib
 import itertools
@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from test_controller_code import PID_BASE, closed_loop, random_controller
 from test_controller_code import simulate as simulate_controller
-from test_firmware import burn, uno, uno_library  # noqa: F401
+from test_firmware import burn, libraries, uno, uno_library  # noqa: F401
 from test_lockstep import PythonPI
 
 from labcontrol.apps.controller_code import generate_controller
@@ -326,10 +326,11 @@ def test_commands_are_sent_again_after_the_watchdog_test(r1, tmp_path, monkeypat
 
 
 def test_resistors(r1):
-    assert [r1.ohms(x) for x in ("4700", "4.7k", " 10 K ")] == [4700, 4700, 10000]
+    ohms = sys.modules["hw_common"].ohms
+    assert [ohms(x) for x in ("4700", "4.7k", " 10 K ")] == [4700, 4700, 10000]
     for text in ("", "0", "-1", "1M", "nan", "k", "1e3"):
         with pytest.raises(ValueError):
-            r1.ohms(text)
+            ohms(text)
     for pair in ((1000, 1000), (500, 500), (3000, 1000), (1000, 3000), (20000, 20000)):
         assert r1.resistor_problem(*pair) is None
     for pair in ((499, 500), (3100, 1000), (1000, 3100), (20100, 20100)):
@@ -1239,3 +1240,355 @@ def test_r3_analysis_corrects_the_model(r3):
     assert after.rmse.unit == "deg" and after.rmse.values < 0.5 * before.rmse.values
     # 偏移不正確時，誤差主要來自等待脈波的時間，看不出參數是否正確。
     assert max(found.rmse.values for found in tried) > 2 * after.rmse.values
+
+
+# --- R4 計數通道 ---
+
+R4_NAMES = [
+    "輸出關閉時送出命令，計數不變",
+    "兩條線都有作用，A 領先 B 時增加",
+    "正反轉，每次改變後讀取",
+    "連續改變多次才讀取",
+    "正轉並換算角度，週期 50 毫秒",
+    "反轉並換算角度，週期 20 毫秒",
+]
+R4_FAST = ["--ra", "1k", "--rb", "4.7k", "--seconds", "0.3"]
+
+
+@pytest.fixture
+def r4(monkeypatch, tmp_path):
+    return loaded("r4_counter", monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def loop(r4, monkeypatch):
+    """記下建立的模擬裝置；``start`` 是開始時的計數。"""
+    made = []
+
+    class Watched(r4.SimulatedLoop):
+        start = 0
+
+        def __init__(self):
+            super().__init__()
+            self.total = self.start
+            made.append(self)
+
+    monkeypatch.setattr(r4, "SimulatedLoop", Watched)
+    return made
+
+
+def turning(r4, tmp_path, ask=None):
+    path = tmp_path / "result.json"
+    arguments = ["--simulate", "--output", str(path), *R4_FAST]
+    code = r4.main(arguments, ask or answers("", "ON"))
+    return code, json.loads(path.read_text(encoding="utf-8"))
+
+
+def positions_of(counts):
+    """不使用程式中的方法，由 16 位元的計數還原連續的位置。"""
+    return np.unwrap(np.array(counts, dtype=float), period=2**16)
+
+
+@pytest.mark.parametrize("start", [0, 32700, -32760])
+def test_r4_completes(r4, tmp_path, loop, capsys, start):
+    """包含計數在測試中溢位。"""
+    r4.SimulatedLoop.start = start
+    ask = answers("", "on")
+    code, result = turning(r4, tmp_path, ask)
+    assert failed(result) == [] and code == 0 and ask.left == []
+    assert result["test"] == "R4" and result["simulated"] and result["complete"]
+    assert [check["name"] for check in result["checks"]] == R4_NAMES
+    data = [check["data"] for check in result["checks"]]
+    moved = np.diff(positions_of(data[2]["counts"]))
+    assert moved.tolist() == data[2]["steps"] and {*data[2]["steps"]} == {1, -1}
+    assert min(np.cumsum(moved)) < 0 < max(np.cumsum(moved))
+    assert all(expected == seen for expected, seen in data[3]["samples"])
+    for values, direction, period in ((data[4], 1, 0.05), (data[5], -1, 0.02)):
+        assert np.diff(positions_of(values["counts"])).tolist() == (
+            [0] + [direction] * (len(values["counts"]) - 2)
+        )
+        turns = np.diff(values["angles"]) / (2 * np.pi)  # 每轉 40 個計數
+        assert turns[1:] == pytest.approx(direction / 40)
+        assert values["speeds"][2:] == pytest.approx(
+            [2 * np.pi * direction / 40 / period] * (len(turns) - 1)
+        )
+    if start:
+        assert any(
+            abs(b - a) > 60000
+            for d in data[2:]
+            if "counts" in d
+            for a, b in itertools.pairwise(d["counts"])
+        )
+    assert loop[0].output("DO0") is False and loop[0].output("DO1") is False
+    assert "不能當成實機驗證" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer", ["", "off", EOFError(), KeyboardInterrupt()])
+def test_r4_drives_nothing_without_consent(r4, tmp_path, loop, answer):
+    code, result = turning(r4, tmp_path, answers("", answer))
+    assert code == 1 and not result["complete"] and result["problem"]
+    assert [check["name"] for check in result["checks"]] == R4_NAMES[:1]
+    assert loop[0].output("DO0") is False and loop[0].output("DO1") is False
+
+
+# 腳位的電位與應該指出的內容；斷線的一端由上拉電阻維持高電位，或短路到 GND。
+WIRING = {
+    "對調": (lambda a, b: (b, a), ["A、B 對調", "DO0 應接到 CNTA"]),
+    "A 斷線": (lambda a, b: (True, b), ["檢查 DO0 經電阻到 CNTA"]),
+    "B 斷線": (lambda a, b: (a, True), ["檢查 DO1 經電阻到 CNTB"]),
+    "A 接地": (lambda a, b: (False, b), ["檢查 DO0 經電阻到 CNTA"]),
+    "B 接地": (lambda a, b: (a, False), ["檢查 DO1 經電阻到 CNTB"]),
+    "對調且 B 斷線": (lambda a, b: (True, a), ["檢查 DO1 經電阻到 CNTB"]),
+    "都斷線": (lambda a, b: (True, True), ["計數沒有變化", "DO0", "DO1"]),
+    "碰在一起": (lambda a, b: (a and b, a and b), ["計數沒有變化", "碰在一起"]),
+}
+
+
+@pytest.mark.parametrize("case", WIRING)
+def test_r4_points_out_wrong_wiring(r4, tmp_path, loop, monkeypatch, case):
+    levels, words = WIRING[case]
+    monkeypatch.setattr(r4.SimulatedLoop, "levels", lambda self, a, b: levels(a, b))
+    code, result = turning(r4, tmp_path)
+    assert code == 1 and failed(result) == [R4_NAMES[1]]
+    assert result["checks"][-1]["name"] == R4_NAMES[1]  # 之後的項目沒有執行
+    assert not result["complete"] and not result["passed"]
+    assert all(word in result["checks"][-1]["detail"] for word in words)
+    assert loop[0].output("DO0") is False and loop[0].output("DO1") is False
+
+
+def disturbed(r4, monkeypatch, when, extra):
+    """第 ``when`` 次寫入時另外多計 ``extra`` 個；負值在正轉時就是遺失。"""
+    original, writes = r4.SimulatedLoop._write, itertools.count(1)
+
+    def write(self, values):
+        original(self, values)
+        if next(writes) == when:
+            self.total += extra
+
+    monkeypatch.setattr(r4.SimulatedLoop, "_write", write)
+
+
+@pytest.mark.parametrize("extra", [-1, 1, 2, 100])
+def test_r4_loose_wire(r4, tmp_path, loop, monkeypatch, extra):
+    """只有一次不符，不可當成對調或斷線。"""
+    disturbed(r4, monkeypatch, 10, extra)
+    _, result = turning(r4, tmp_path)
+    assert failed(result) == [R4_NAMES[1]]
+    assert "20 次中有 1 次不是增加 1" in result["checks"][-1]["detail"]
+
+
+def test_r4_single_wrong_count(r4, tmp_path, loop, monkeypatch):
+    """之後的項目仍繼續，而且只有發生的那一項不通過。"""
+    seen = []
+    for name in ("check_turning", "check_bursts"):
+        original = getattr(r4, name)
+
+        def once(loop, original=original):
+            device, change = loop.outputs._device, loop.outputs._device._write
+            count = itertools.count(1)
+
+            def write(values):
+                change(values)
+                device.total += next(count) == 30
+
+            device._write = write
+            try:
+                return original(loop)
+            finally:
+                device._write = change
+
+        with monkeypatch.context() as patch:
+            patch.setattr(r4, name, once)
+            folder = tmp_path / name
+            folder.mkdir()
+            _, result = turning(r4, folder)
+        assert result["complete"] and not result["passed"]
+        seen.append((failed(result), [c["detail"] for c in result["checks"] if not c["passed"]]))
+    (names, (detail,)), (others, (lost,)) = seen
+    assert names == [R4_NAMES[2]] and others == [R4_NAMES[3]]
+    assert "340 次中有 1 次不符" in detail and "第 30 次，移動 2，預期 1" in detail
+    assert "10 次中有 1 次不符，相差共 1 個計數" in lost
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_r4_wrong_count_in_the_engine(r4, tmp_path, loop, monkeypatch, direction):
+    original = r4.check_period
+
+    def wrong(loop, period, way, seconds):
+        device = loop.outputs._device
+        start = device._clock()
+        if way == direction:
+            device.set_input("CNT0", lambda _: device.total + (device._clock() > start + 0.15))
+        try:
+            return original(loop, period, way, seconds)
+        finally:
+            device.set_input("CNT0", lambda _: device.total)
+
+    monkeypatch.setattr(r4, "check_period", wrong)
+    _, result = turning(r4, tmp_path)
+    assert failed(result) == [R4_NAMES[4 if direction > 0 else 5]] and result["complete"]
+
+
+@pytest.mark.parametrize(
+    ("change", "wrong"),
+    [({"pulses": 11}, "中有 19 次"), ({"span": 2}, "中有 1 次"), ({"zero": 0.1}, "中有 21 次")],
+)
+def test_r4_wrong_conversion_with_the_right_count(r4, tmp_path, loop, monkeypatch, change, wrong):
+    """計數正確，只有角度或角速度不正確；``span`` 只影響開始轉動時的角速度。"""
+    original = r4._model
+
+    def changed(*arguments):
+        model = original(*arguments)
+        (node,) = [node for node in model.nodes if node.name == "換算"]
+        model.set_params(node.id, change)
+        return model
+
+    def only_periods(loop, confirm, seconds):  # 由計數 0 開始，角度的偏差才能手算
+        confirm()
+        for period, direction in zip(r4.PERIODS, (1, -1), strict=True):
+            r4.check_period(loop, period, direction, 1.0 if direction > 0 else 0.4)
+
+    monkeypatch.setattr(r4, "_model", changed)
+    monkeypatch.setattr(r4, "run", only_periods)
+    _, result = turning(r4, tmp_path)
+    assert failed(result) == R4_NAMES[4:]
+    assert wrong in result["checks"][0]["detail"]
+
+
+def test_r4_count_that_moves_by_itself_stops(r4, tmp_path, loop, monkeypatch):
+    """沒有接好又沒有上拉電阻的腳位會受到干擾。"""
+
+    def read(self, channels):
+        self.total += 1
+        return super(r4.SimulatedLoop, self)._read(channels)
+
+    monkeypatch.setattr(r4.SimulatedLoop, "_read", read)
+    _, result = turning(r4, tmp_path, answers(""))  # 不詢問是否啟用
+    assert failed(result) == [R4_NAMES[0]] and not result["complete"]
+
+
+def test_r4_command_accepted_while_disabled_fails(r4, tmp_path, loop, monkeypatch):
+    monkeypatch.setattr(r4.SafeOutputs, "write", lambda self, values: values)
+    _, result = turning(r4, tmp_path, answers(""))
+    assert failed(result) == [R4_NAMES[0]] and "沒有被擋下" in result["checks"][0]["detail"]
+
+
+@pytest.mark.parametrize("name", ["check_turning", "check_bursts"])
+def test_r4_interruption_leaves_the_safe_value(r4, tmp_path, loop, monkeypatch, name):
+    def interrupted(running):
+        running.move(2)
+        assert loop[0].output("DO0") and loop[0].output("DO1")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(r4, name, interrupted)
+    code, result = turning(r4, tmp_path)
+    assert code == 1 and result["problem"] == "使用者中斷" and not result["complete"]
+    assert loop[0].output("DO0") is False and loop[0].output("DO1") is False
+
+
+def test_r4_disconnection_is_recorded(r4, tmp_path, loop, monkeypatch):
+    def unplugged(running):
+        loop[0].unplug()
+        running.read()
+
+    monkeypatch.setattr(r4, "check_turning", unplugged)
+    code, result = turning(r4, tmp_path)
+    assert code == 1 and not result["complete"] and "輸出不明" in result["problem"]
+
+
+def test_r4_resistors(r4):
+    for pair in ((330, 330), (1000, 4700), (5000, 5000)):
+        assert r4.resistor_problem(*pair) is None
+    for pair in ((329, 1000), (1000, 329), (5001, 1000), (1000, 10000)):
+        assert "330 Ω 到 5 kΩ" in r4.resistor_problem(*pair)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--ra", "10k", "--rb", "1k"], "改正 --ra 與 --rb"),
+        (["--a", "AO0"], "沒有數位輸出「AO0」"),
+        (["--counter", "AI0"], "沒有計數輸入「AI0」"),
+        (["--a", "DO1"], "同一支腳位不能重複使用"),
+        (["--seconds", "0"], "--seconds 須大於 0"),
+    ],
+)
+def test_r4_unusable_arguments(r4, loop, capsys, arguments, message):
+    try:
+        code = r4.main(["--simulate", *R4_FAST, *arguments], answers())
+    except SystemExit as error:
+        code = error.code
+    captured = capsys.readouterr()
+    assert code == 2 and message in captured.out + captured.err
+    assert all(device.output("DO0") is None for device in loop)
+
+
+def test_r4_port_is_never_chosen_automatically(r4, capsys):
+    pytest.importorskip("serial")
+    assert r4.main([], answers()) == 2
+    assert "--port" in capsys.readouterr().err
+
+
+def test_r4_old_firmware_is_explained(r4, plugged, capsys):
+    """模擬的韌體預設沒有計數通道，和 0.4.0 之前的韌體相同。"""
+    assert r4.main(["--port", plugged.port, *R4_FAST], answers()) == 2
+    assert "0.4.0 以上" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["Arduino Uno", "ESP32"])
+def test_r4_default_channels_exist_on_the_board(r4, libraries, name):  # noqa: F811
+    from test_firmware import FakeClock, HostFirmware
+
+    channels = HostFirmware(libraries[name], FakeClock()).channels
+    device = r4.SimulatedDevice(channels=channels)
+    args = r4._parser().parse_args([])
+    pins = [pin for channel in r4._channels(device, args) for pin in channel.pins]
+    expected = {"Arduino Uno": [4, 5, 2, 3], "ESP32": [21, 22, 18, 19]}[name]
+    assert [int(pin.strip("PD")) for pin in pins] == expected
+
+
+def jumpers(change=lambda a, b: (a, b)):
+    """D4 接到 D2、D5 接到 D3；沒有驅動時由上拉電阻維持高電位。"""
+    last = []
+
+    def circuit(uno):  # noqa: F811
+        levels = change(*(uno.pin(pin) != 0 for pin in (4, 5)))
+        if last != [levels]:
+            last[:] = [levels]
+            position = [(False, False), (True, False), (True, True), (False, True)].index(levels)
+            uno.encoder([0], [position])  # 時刻已經過去，因此立即改變
+
+    return circuit
+
+
+def uno_turning(r4, uno, circuit):  # noqa: F811
+    import test_serial  # noqa: F401  沒有 pyserial 或虛擬序列埠時略過
+
+    board = UnoBoard(uno, circuit)
+    try:
+        code = r4.main(["--port", board.port, *R4_FAST], answers("simavr", "", "", "ON"))
+    finally:
+        board.unplug()
+    name, result = saved(r4)
+    assert name.startswith("R4-Arduino-Uno-") and not result["simulated"]
+    assert uno.pin(4) == 0 and uno.pin(5) == 0 and uno.pin(2) is None and uno.pin(3) is None
+    return code, result
+
+
+def test_r4_with_the_uno_firmware(r4, uno):  # noqa: F811
+    code, result = uno_turning(r4, uno, jumpers())
+    assert failed(result) == [] and code == 0 and result["passed"]
+    assert result["wiring"]["counter_pins"] == ["D2", "D3"]
+    assert (result["wiring"]["a_pin"], result["wiring"]["b_pin"]) == ("D4", "D5")
+
+
+@pytest.mark.parametrize("case", ["對調", "A 斷線", "B 斷線", "都斷線"])
+def test_r4_wrong_wiring_with_the_uno_firmware(r4, uno, case):  # noqa: F811
+    levels, words = WIRING[case]
+    code, result = uno_turning(r4, uno, jumpers(levels))
+    assert code == 1 and failed(result) == [R4_NAMES[1]]
+    names = {"DO0": "D4", "DO1": "D5", "CNTA": "D2", "CNTB": "D3"}
+    for word in words:
+        for old, new in names.items():
+            word = word.replace(old, new)
+        assert word in result["checks"][-1]["detail"]

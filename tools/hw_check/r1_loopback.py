@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import math
 import random
-import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -30,7 +29,9 @@ from hw_common import (
     Report,
     Stopped,
     ask_details,
+    ask_resistors,
     attempt,
+    find_channel,
     finish,
     milliseconds,
     open_board,
@@ -333,14 +334,6 @@ def run(loop: Loop, confirm: Callable[[], None], seconds: float) -> None:
 # --- 提問與存檔 ---
 
 
-def ohms(text: str) -> float:
-    """電阻值，例如 4700、4.7k。"""
-    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kK]?)\s*", text)
-    if match is None or float(match[1]) == 0:
-        raise ValueError
-    return float(match[1]) * (1000 if match[2] else 1)
-
-
 def resistor_problem(r1: float, r2: float) -> str | None:
     if r1 + r2 < 1000:
         return "兩個電阻相加至少要 1 kΩ，避免腳位的電流太大"
@@ -351,44 +344,14 @@ def resistor_problem(r1: float, r2: float) -> str | None:
     return None
 
 
-def _resistors(args: argparse.Namespace, ask: Ask) -> tuple[float, float]:
-    given = [args.r1, args.r2]
-    while True:
-        values = []
-        for name, text in zip(("R1（輸出端）", "R2（接地端）"), given, strict=True):
-            if text is None:
-                text = ask(f"{name}的電阻值，例如 4700 或 4.7k：")
-            try:
-                values.append(ohms(text))
-            except ValueError:
-                print(f"「{text}」不是電阻值")
-                break
-        else:
-            problem = resistor_problem(*values)
-            if problem is None:
-                return values[0], values[1]
-            print(problem)
-        if None not in (args.r1, args.r2):
-            raise Stopped("改正 --r1 與 --r2 後重新執行")
-        given = [None, None]
-
-
-def _find(device: Device, name: str, kind: ChannelKind, direction: Direction) -> ChannelSpec:
-    for channel in device.channels:
-        if channel.name == name and (channel.kind, channel.direction) == (kind, direction):
-            return channel
-    names = "、".join(c.name for c in device.channels if (c.kind, c.direction) == (kind, direction))
-    raise Stopped(f"沒有{kind.label}{direction.label}「{name}」；可以使用：{names or '（沒有）'}")
-
-
 def _channels(device: Device, args: argparse.Namespace) -> tuple[ChannelSpec, ChannelSpec]:
     names = {channel.name for channel in device.channels}
     output, read = next((pair for pair in PINS if names.issuperset(pair)), ("", ""))
     if not (args.output_channel or output) or not (args.input_channel or read):
         raise Stopped("不認得這塊板子，以 --out 與 --in 指定數位輸出與類比輸入的通道")
     return (
-        _find(device, args.output_channel or output, ChannelKind.DIGITAL, Direction.OUTPUT),
-        _find(device, args.input_channel or read, ChannelKind.ANALOG, Direction.INPUT),
+        find_channel(device, args.output_channel or output, ChannelKind.DIGITAL, Direction.OUTPUT),
+        find_channel(device, args.input_channel or read, ChannelKind.ANALOG, Direction.INPUT),
     )
 
 
@@ -424,7 +387,11 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
     label = device.verification_label()
     print(f"\n裝置：{device.name}（{label}）")
     output, read = _channels(device, args)
-    r1, r2 = _resistors(args, ask)
+    r1, r2 = ask_resistors(
+        {"R1（輸出端）": ("--r1", args.r1), "R2（接地端）": ("--r2", args.r2)},
+        resistor_problem,
+        ask,
+    )
     ratio = r2 / (r1 + r2)
     details = ("", "")
     if isinstance(device, SimulatedLoop):

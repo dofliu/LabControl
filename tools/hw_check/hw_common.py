@@ -18,7 +18,7 @@ from typing import Any
 from labcontrol import __version__
 from labcontrol.core.errors import LabControlError
 from labcontrol.engine.execution import Execution, RunStatus
-from labcontrol.io.device import ChannelSpec, Device, Fallback, Reading
+from labcontrol.io.device import ChannelKind, ChannelSpec, Device, Direction, Fallback, Reading
 from labcontrol.io.drivers import load_drivers
 from labcontrol.io.protocol import VERSION as PROTOCOL_VERSION
 
@@ -94,6 +94,56 @@ def ask_details(ask: Ask) -> tuple[str, str]:
     """控制板的型號與測試人員。"""
     model = ask("控制板的型號，例如 Arduino Uno R3 相容板：").strip()
     return model, ask("測試人員，會寫入結果檔；可以留白：").strip()
+
+
+def ohms(text: str) -> float:
+    """電阻值，例如 4700、4.7k。"""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kK]?)\s*", text)
+    if match is None or float(match[1]) == 0:
+        raise ValueError
+    return float(match[1]) * (1000 if match[2] else 1)
+
+
+def ask_resistors(
+    given: Mapping[str, tuple[str, str | None]],
+    problem: Callable[[float, float], str | None],
+    ask: Ask,
+) -> tuple[float, float]:
+    """兩個電阻的值；``given`` 是名稱，以及對應的引數與它的內容，沒有內容時詢問。
+
+    ``problem`` 傳回不能使用的原因。全部由引數指定時不再詢問，直接結束。
+    """
+    texts = [text for _, text in given.values()]
+    fixed = None not in texts
+    while True:
+        values = []
+        for name, text in zip(given, texts, strict=True):
+            if text is None:
+                text = ask(f"{name}的電阻值，例如 4700 或 4.7k：")
+            try:
+                values.append(ohms(text))
+            except ValueError:
+                print(f"「{text}」不是電阻值")
+                break
+        else:
+            first, second = values
+            reason = problem(first, second)
+            if reason is None:
+                return first, second
+            print(reason)
+        if fixed:
+            options = " 與 ".join(option for option, _ in given.values())
+            raise Stopped(f"改正 {options} 後重新執行")
+        texts = [None, None]
+
+
+def find_channel(device: Device, name: str, kind: ChannelKind, direction: Direction) -> ChannelSpec:
+    """裝置的通道；沒有時列出同一種類可以使用的通道。"""
+    for channel in device.channels:
+        if channel.name == name and (channel.kind, channel.direction) == (kind, direction):
+            return channel
+    names = "、".join(c.name for c in device.channels if (c.kind, c.direction) == (kind, direction))
+    raise Stopped(f"沒有{kind.label}{direction.label}「{name}」；可以使用：{names or '（沒有）'}")
 
 
 def run_to_end(execution: Execution) -> RunStatus:
