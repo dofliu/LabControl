@@ -108,7 +108,7 @@ def test_non_gui_layers_do_not_load_qt_at_runtime():
         "    try:\n"
         "        importlib.import_module(name)\n"
         "    except MissingDependencyError:\n"
-        "        assert name in ('labcontrol.io.serial_port',), name\n"
+        "        assert name in ('labcontrol.io.serial_port', 'labcontrol.io.mqtt'), name\n"
         "loaded = {'PySide6', 'pyqtgraph', 'labcontrol.gui'} & set(sys.modules)\n"
         "assert not loaded, loaded\n"
     )

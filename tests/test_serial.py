@@ -432,7 +432,8 @@ def test_ports_are_listed_without_opening(monkeypatch, capsys):
     ]
     monkeypatch.setattr(serial_port, "comports", lambda: ports)
     assert cli.main(["devices"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if not line.startswith("MQTT")] == [  # 它需要另一個選用套件
         "序列埠控制板（尚未實機驗證）：3 個",
         "  COM3：USB-SERIAL CH340",
         "  COM5",

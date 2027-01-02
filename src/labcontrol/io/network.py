@@ -39,9 +39,12 @@ Address = tuple[socket.AddressFamily, tuple]
 # 位址
 
 
-def parse_address(text: str) -> tuple[str, int]:
-    """把 ``主機``、``主機:號碼`` 或 ``[IPv6]:號碼`` 分成主機與連接埠號碼。"""
-    example = "填入 IP 位址或主機名稱，例如 192.168.1.50；號碼不同時寫成 192.168.1.50:28500"
+def parse_address(text: str, default: int = DEFAULT_PORT) -> tuple[str, int]:
+    """把 ``主機``、``主機:號碼`` 或 ``[IPv6]:號碼`` 分成主機與連接埠號碼。
+
+    ``default`` 是沒有填寫號碼時使用的號碼。
+    """
+    example = f"填入 IP 位址或主機名稱，例如 192.168.1.50；號碼不同時寫成 192.168.1.50:{default}"
 
     def wrong(reason: str, fix: str = example) -> DeviceError:
         return DeviceError(f"位址「{text}」{reason}", fix=fix)
@@ -57,14 +60,14 @@ def parse_address(text: str) -> tuple[str, int]:
     elif found.count(":") > 1:
         host, number = found, None
         if _ip(host) is None:
-            raise wrong("不合規定", "IPv6 位址加上號碼時使用方括號，例如 [fd00::1]:28500")
+            raise wrong("不合規定", f"IPv6 位址加上號碼時使用方括號，例如 [fd00::1]:{default}")
     else:
         host, colon, rest = found.partition(":")
         number = rest if colon else None
-    port = DEFAULT_PORT
+    port = default
     if number is not None:
         if not re.fullmatch(r"[0-9]{1,5}", number) or not 1 <= int(number) <= 65535:
-            raise wrong("的連接埠號碼不合規定", "使用 1 到 65535 的整數，例如 192.168.1.50:28500")
+            raise wrong("的連接埠號碼不合規定", f"使用 1 到 65535 的整數，例如 192.168.1.50:{default}")
         port = int(number)
     ip = _ip(host)
     if ip is None:
@@ -85,7 +88,7 @@ def _ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
         return None
 
 
-def _resolve(host: str, port: int, kind: socket.SocketKind, timeout: float) -> list[Address]:
+def resolve(host: str, port: int, kind: socket.SocketKind, timeout: float) -> list[Address]:
     """查詢主機的全部位址。作業系統的查詢沒有時限，因此在另一個執行緒進行，太久就不再等待。"""
     answer: list[Address] = []
     failure: list[Exception] = []
@@ -241,7 +244,7 @@ def _connect(make: type[SocketTransport], address: str, timeout: float, key: Key
     """依序嘗試主機的每個位址，例如 ``localhost`` 可能有 IPv6 與 IPv4 兩個。"""
     host, port = parse_address(address)
     deadline = time.monotonic() + CONNECT_TIMEOUT
-    places = _resolve(host, port, make.kind, CONNECT_TIMEOUT)
+    places = resolve(host, port, make.kind, CONNECT_TIMEOUT)
     problem: OSError | None = None
     for index, place in enumerate(places):
         # 沒有回應的位址不可用完其他位址的時間。

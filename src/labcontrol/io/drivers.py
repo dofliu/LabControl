@@ -139,6 +139,12 @@ class Driver(ABC):
     def check_address(self, address: str) -> None:
         """位置的寫法不正確時丟出 ``DeviceError``；不通訊。"""
 
+    def check_channel(self, channel: ListedChannel) -> None:
+        """使用者列出的通道不能使用時丟出 ``DeviceError``；不通訊。
+
+        ``channel`` 的設定已經各自檢查並補上預設值，這裡檢查它們的內容與互相的關係。
+        """
+
     def _identify(self, address: str, timeout: float) -> Device:
         """讀取裝置的通道後關閉，傳回還沒有連線的裝置；不可改變輸出。"""
         raise NotImplementedError

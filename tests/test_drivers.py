@@ -80,13 +80,16 @@ def test_command_line_lists_targets_and_disabled_drivers(monkeypatch, capsys):
 
 # 每種情形都在新的程序執行，因為已載入的模組不會再次載入。
 @pytest.mark.parametrize(
-    "prepare",
+    ("prepare", "plugin", "package", "name"),
     [
-        "sys.modules['serial'] = None",  # 和沒有安裝相同
-        "sys.modules['serial'] = types.ModuleType('serial')",  # 名稱相同但內容無關的套件
+        # 和沒有安裝相同
+        ("sys.modules['serial'] = None", "serial", "pyserial", "序列埠"),
+        ("sys.modules['paho'] = None", "mqtt", '"paho-mqtt>=2.1,<3"', "MQTT"),
+        # 名稱相同但內容無關的套件
+        ("sys.modules['serial'] = types.ModuleType('serial')", "serial", "pyserial", "序列埠"),
     ],
 )
-def test_software_works_without_pyserial(prepare):
+def test_software_works_without_optional_packages(prepare, plugin, package, name):
     code = f"import sys, types\n{prepare}\nfrom labcontrol import cli\n"
     for command, status in (("info", 0), ("devices", 1)):
         result = subprocess.run(
@@ -95,9 +98,9 @@ def test_software_works_without_pyserial(prepare):
             encoding="utf-8",
         )
         assert result.returncode == status, result.stderr
-        assert "[停用] 外掛「labcontrol：serial」已停用" in result.stdout
-        assert "pip install pyserial" in result.stdout
-        assert "[驅動] 序列埠" not in result.stdout  # 其他驅動不受影響
+        assert f"[停用] 外掛「labcontrol：{plugin}」已停用" in result.stdout
+        assert f"pip install {package}" in result.stdout
+        assert f"[驅動] {name}" not in result.stdout  # 其他驅動不受影響
 
 
 def test_plugin_without_a_watchdog_can_only_read():

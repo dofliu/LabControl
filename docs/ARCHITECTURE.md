@@ -13,7 +13,7 @@
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、感測器的共同特性、編碼器、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、電路、馬達、流體、氣壓、熱、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
-| `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/responder.py`、`io/simulated_firmware.py`）已實作；序列埠與網路驅動（`io/drivers.py`、`io/board.py`、`io/serial_port.py`、`io/network.py`）與遠端節點（`io/node.py`）已實作 |
+| `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/responder.py`、`io/simulated_firmware.py`）已實作；序列埠與網路驅動（`io/drivers.py`、`io/board.py`、`io/serial_port.py`、`io/network.py`）、MQTT 輸入（`io/mqtt.py`）與遠端節點（`io/node.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
 - 只有 `gui` 可以使用 PySide6 與 pyqtgraph，因此模擬引擎能在沒有桌面環境的樹莓派上執行。
@@ -1337,6 +1337,21 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - **驅動的說明**：`Driver.place`、`example` 與 `searchable` 決定介面上欄位的名稱、例子，以及是否顯示「重新列出」；`check_address` 讓「裝置管理」在存檔前指出位址的錯誤。
 - **同一塊控制板**：以 TCP 與 UDP、或以名稱與 IP 位址各選一次時，介面無法得知是同一塊；後連線的會取代先前的，先前的回報連線中斷，輸出回到安全值。
 
+### MQTT 輸入（已實作，尚未實機驗證）
+
+`io/mqtt.py` 使用 paho-mqtt。`_Source` 由訊息取得一個通道的值，`_Session` 是一次連線，`MqttDevice` 檢查新舊。用法見[使用說明](USER_GUIDE.md#由-mqtt-讀取感測器)。
+
+- **讀值是最近一次收到的訊息**：`_read` 不等待，因此不影響即時執行的週期。`_open` 等到每個選用的通道都有新的訊息，避免執行到一半才發現沒有資料。
+- **保留的訊息一律不使用**，即使記載的時間是新的：規則簡單，代價是連線時須等待下一個訊息。已經訂閱之後才送出的訊息，代理伺服器不標示為保留，因此感測器每次都要求保留時仍可使用。
+- **新舊**：以收到後經過的時間判斷；電腦休眠時單調時鐘可能停止，因此也比較日期時間，取較長的。有來源時間時另外和電腦的時鐘比較，兩個方向都檢查，並填入 `Reading.time`（多個通道時是最早的）。
+- **格式錯誤不略過**：最新的訊息不能使用時回報錯誤，不改用前一個，否則感測器故障時會一直使用舊的值。
+- **QoS 0**：重送的訊息可能是舊的，因此不需要更高的等級。
+- **不自動重新連線**：關閉套件的這項功能，每次連線使用新的物件與代號，先前的連線遲到的訊息不會混入。
+- **中斷**：每 5 秒詢問代理伺服器，網路停住時約 10 秒內發現；資料的期限較短時先由它發現。
+- **不提供輸出**：代理伺服器的確認不代表有裝置收到，因此沒有 `watchdog`，設定也拒絕輸出通道。輸出屬於 M7-8b。
+- **加密**：使用 Python 的預設設定，一定檢查憑證與名稱，沒有略過檢查的選項。
+- **位址相同的設定**：通道由使用者列出時，兩個設定可以使用相同的位址，「連接裝置」不視為選了同一個裝置兩次。需要裝置設定的驅動（`needs_config`）不直接列在「連接裝置」。
+
 ### 遠端節點（已實作，尚未實機驗證）
 
 `io/node.py` 讓另一台電腦使用這台電腦的裝置。`Node` 是通訊協定的裝置端，`NodeServer` 負責 TCP 或 UDP；命令是 `labcontrol node`，用法見[使用說明](USER_GUIDE.md#遠端節點)，和控制板不同的地方見 [PROTOCOL 第 11 節](PROTOCOL.md#11-遠端節點)。
@@ -1452,6 +1467,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 驅動對設定的說明在 `io/drivers.py`，使用者填寫的內容與檔案在 `io/deviceconfig.py`。
 
 - **兩種驅動**：通道由裝置查得時（序列埠），只實作 `_identify`，不必修改。通道須由使用者列出或需要其他設定時，以 `settings`、`channel_settings` 與 `secrets` 說明，並實作 `_create`；`channel_settings` 是 None 代表通道由裝置查得。說明了卻沒有實作 `_create` 的驅動在註冊時拒絕，避免設定沒有作用。
+- **檢查通道的內容**：`Driver.check_channel` 檢查單一項目看不出的問題，例如主題含有萬用字元，由 `find_problems` 呼叫，因此填寫時就能指出。
 - **沿用 `ParamSpec`**：型別、單位、範圍與選項的檢查和模組的參數相同，驅動收到的是 SI 的數值。`Setting.required` 表示沒有合理的預設值，必須填寫，例如暫存器的位址。
 - **分兩段檢查**：`parse_config` 檢查結構、通道的規格與校正，不需要安裝驅動；`find_problems` 依驅動檢查並列出全部的問題，每個問題都有通道與項目，供介面標示。兩者都不通訊。通道由裝置查得時，校正是否適用要到 `create_device` 才知道。
 - **通道必須相同**：使用者列出通道時，驅動產生的裝置若有任何通道不同就拒絕，否則限制可能用在錯誤的範圍。
@@ -1494,7 +1510,7 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 | ±10 V 的通道傳回 10.02 V | 當成錯誤資料，輸出啟用時會停用輸出 | M7-10a 決定滿刻度外的處理方式 |
 | 驅動的等待超過 `timeout` | 基底類別不攔截 | 由驅動負責，見下方規則 |
 | MQTT 的 QoS 1 | 沒有任何訂閱者時仍然成功 | 不可視為裝置已收到（M7-8b） |
-| MQTT 的保留訊息 | 訂閱後立即收到先前的值（測試時是 5 秒前） | M7-8a 檢查新舊 |
+| MQTT 的保留訊息 | 訂閱後立即收到先前的值（測試時是 5 秒前） | M7-8a 已改為一律不使用 |
 | Modbus（pymodbus 3.17.0） | 斷線與沒有回應的例外都不是 `OSError`；沒有的位址以錯誤的回應物件傳回，不丟出例外 | 由驅動轉換 |
 | OPC UA（asyncua 3.0.1） | 沒有回應是 `TimeoutError`，斷線是 `ConnectionError`，可以直接使用；寫入唯讀節點是它自己的例外 | 由驅動轉換後者 |
 | NI-DAQmx（nidaqmx 1.7.0）沒有原廠驅動 | 可以載入套件，列出裝置時丟出 `DaqNotFoundError` | 說明原因，只停用這個驅動 |
@@ -1527,13 +1543,13 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 | pytest-qt | 4.5.0 | 2025-07-01 | ≥3.9 | MIT | 介面測試 | `test` 選用 |
 | pyserial | 3.5 | 2020-11-23 | 未標示 | BSD-3-Clause | 序列埠 | `serial` 選用；2026-12-26 重新評估，見下方 |
 | av（PyAV） | 19.1.0 | 2026-12-12 | ≥3.12 | BSD-3-Clause；發布的檔案另含 GPL 的程式庫，見下方 | 讀取影片 | `video` 選用；2026-12-27 查得 |
-| paho-mqtt | 2.2.0 | 2026-11-04 | ≥3.9 | EPL-2.0 或 BSD-3-Clause | MQTT | 未導入；2027-01-01 重新查得，以下相同 |
+| paho-mqtt | 2.2.0 | 2026-11-04 | ≥3.9 | EPL-2.0 或 BSD-3-Clause | MQTT | `mqtt` 選用，2027-01-02 導入；以下各項於 2027-01-01 重新查得 |
 | pymodbus | 3.17.0 | 2026-12-23 | ≥3.11 | BSD-3-Clause | Modbus | 未導入 |
 | asyncua | 3.0.1 | 2026-12-23 | ≥3.11 | LGPL-3.0 以上 | OPC UA | 未導入 |
 | PyVISA | 1.16.2 | 2026-02-27 | ≥3.10 | MIT | 儀器 | 未導入 |
 | PyVISA-py | 0.8.1 | 2025-09-04 | ≥3.10 | MIT | 不需原廠程式庫的 VISA 後端 | 未導入 |
 | nidaqmx | 1.7.0 | 2026-10-26 | ≥3.9、<4.0 | MIT（另需 NI 原廠驅動） | NI 擷取卡 | 未導入 |
-| amqtt | 0.12.2 | 2026-11-13 | ≥3.10 | MIT | 測試用的 MQTT 代理伺服器 | 未導入，只用於測試 |
+| amqtt | 0.12.2 | 2026-11-13 | ≥3.10 | MIT | 測試用的 MQTT 代理伺服器 | `test` 選用，2027-01-02 導入 |
 | PyVISA-sim | 0.7.1 | 2025-09-04 | ≥3.10 | MIT | 測試用的儀器 | 未導入，只用於測試 |
 
 選型理由：

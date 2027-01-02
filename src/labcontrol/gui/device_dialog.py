@@ -293,6 +293,8 @@ class Sources(QWidget):
         for saved in library.devices if library is not None else ():
             self.kind.addItem(visible(library.title(saved)), f"{_SAVED}{saved.path}")
         for driver in drivers:
+            if driver.needs_config:  # 只有位址還不夠，由「裝置管理」建立設定後才列在上面
+                continue
             label = driver.device.verification_label()
             self.kind.addItem(visible(f"{driver.name}（{label}）"), driver.type_id)
         self._disabled = {}
@@ -381,10 +383,21 @@ class Sources(QWidget):
 
     @property
     def place(self) -> tuple[str, str]:
-        """實際使用的裝置，用來發現同一個選了兩次；裝置設定和直接選擇連接埠視為相同。"""
-        if self.saved is None or self.practising:
+        """實際使用的裝置，用來發現同一個選了兩次；裝置設定和直接選擇連接埠視為相同。
+
+        通道由使用者列出時，同一個位址可以有多個設定，例如不同的主題，因此只比較設定。
+        """
+        if self.saved is None or self._shared:
             return self.key
         return self.saved.config.driver, self.saved.config.address
+
+    @property
+    def _shared(self) -> bool:
+        """選擇的裝置設定是否可以和其他設定使用相同的位址。"""
+        try:
+            return driver_of(self.saved.config, self._drivers).channel_settings is not None
+        except LabControlError:  # 沒有安裝驅動
+            return False
 
     @property
     def device(self) -> Device | None:

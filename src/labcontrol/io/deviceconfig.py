@@ -118,7 +118,14 @@ def find_problems(config: DeviceConfig, driver: Driver) -> tuple[ConfigIssue, ..
         issues.append(ConfigIssue("沒有列出通道", "至少加入一個通道"))
     for channel in config.channels:
         name = channel.spec.name
-        issues += _check_values(channel.settings, driver.channel_settings, driver, name)[1]
+        values, found = _check_values(channel.settings, driver.channel_settings, driver, name)
+        issues += found
+        if found:
+            continue
+        try:
+            driver.check_channel(ListedChannel(channel.spec, values))
+        except LabControlError as error:
+            issues.append(ConfigIssue(error.reason, error.fix, name))
     specs = {channel.spec.name: channel.spec for channel in config.channels}
     for name, calibration in config.calibrations.items():
         if name not in specs:
