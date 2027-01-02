@@ -22,7 +22,7 @@ from hw_common import RESULTS, Ask, Report, Stopped, ask_details, attempt, finis
 from labcontrol.io.acquisition import Acquisition
 from labcontrol.io.device import ChannelKind, Device, DeviceError, Direction, SampleLossError
 from labcontrol.io.deviceconfig import DeviceConfig, create_device
-from labcontrol.io.drivers import load_drivers
+from labcontrol.io.drivers import Driver, load_drivers
 
 DRIVER = "labcontrol.nidaqmx"
 READS = 50
@@ -144,15 +144,34 @@ class Steps:
         self.report.add("太久沒有取回時發現遺失", passed, reason, pause=pause, rate=rate)
 
 
-def _test(args: argparse.Namespace, ask: Ask) -> int:
+def ni_driver() -> Driver:
+    """NI 的驅動；不能使用時說明原因。"""
     drivers = load_drivers()
     for problem in drivers.problems:
         if "nidaqmx" in str(problem):
             raise Stopped(str(problem))
-    driver = drivers.get(DRIVER)
-    if args.device is None:
+    return drivers.get(DRIVER)
+
+
+def require_device(driver: Driver, address: str | None) -> None:
+    """沒有指定裝置時列出目前的裝置。"""
+    if address is None:
         found = "".join(f"\n  {t.address}  {t.description}" for t in driver.targets())
         raise Stopped(f"以 --device 指定裝置。目前的裝置：{found or '沒有'}")
+
+
+def tested(device: Device, product: str, driver: Driver) -> SimpleNamespace:
+    """``finish`` 需要的裝置資料；括號中的裝置名稱不寫入實機的結果檔，型號則保留。"""
+    return SimpleNamespace(
+        simulated=device.imitation,
+        name=f"{product}（{device.address}）",
+        welcome=SimpleNamespace(board=product, firmware=f"（NI-DAQmx {driver.version}）"),
+    )
+
+
+def _test(args: argparse.Namespace, ask: Ask) -> int:
+    driver = ni_driver()
+    require_device(driver, args.device)
     from labcontrol.io.ni_daq import BUFFER_SECONDS  # 沒有套件時先說明原因
 
     config = DeviceConfig("NI", DRIVER, args.device, settings={"wiring": args.wiring})
@@ -168,11 +187,7 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
         steps.report,
         expected=steps.expected,
         problem=problem,
-        device=SimpleNamespace(
-            simulated=device.imitation,
-            name=product,
-            welcome=SimpleNamespace(board=product, firmware=f"（NI-DAQmx {driver.version}）"),
-        ),
+        device=tested(device, product, driver),
         details=details,
         started=started,
         path=args.output,

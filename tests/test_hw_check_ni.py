@@ -62,6 +62,8 @@ def test_hardware_result_is_saved(check, ni):
     name, result = saved(check)
     assert name.startswith("NI-USB-6009-") and not result["simulated"]
     assert result["driver"] == "labcontrol.nidaqmx" and result["tester"] == "甲"
+    # 型號不可和裝置的名稱一起移除。
+    assert result["board_model"] == "USB-6009" and result["board"].startswith("USB-6009，")
 
 
 def test_device_without_a_clock(check, ni, tmp_path):
