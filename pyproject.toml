@@ -22,6 +22,8 @@ gui = ["PySide6>=6.8,<7", "pyqtgraph>=0.13.7,<0.15"]
 serial = ["pyserial>=3.5,<4"]
 # 沒有安裝時只停用 MQTT 驅動。
 mqtt = ["paho-mqtt>=2.1,<3"]
+# 沒有安裝時只停用 NI 擷取裝置的驅動；另外需要 NI 的原廠驅動。
+ni = ["nidaqmx>=1.7,<2"]
 # 沒有安裝時不能讀取影片。發布的檔案含有 GPL 的程式庫，打包散布前見 docs/ARCHITECTURE.md 第 9 節。
 video = ["av>=15.0"]
 # python-control 目前只用於獨立比對，amqtt 是測試用的代理伺服器，都不是執行時相依。
@@ -36,6 +38,7 @@ tcp = "labcontrol.io.network:TcpDriver"
 udp = "labcontrol.io.network:UdpDriver"
 mqtt = "labcontrol.io.mqtt:MqttDriver"
 mqtt_board = "labcontrol.io.mqtt_board:MqttBoardDriver"
+nidaqmx = "labcontrol.io.ni_daq:NiDriver"
 
 [tool.setuptools.packages.find]
 where = ["src"]

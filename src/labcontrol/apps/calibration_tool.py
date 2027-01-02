@@ -62,7 +62,7 @@ def measure(
         statistics.fmean(values),
         statistics.stdev(values),
         len(values),
-        any(value in (channel.minimum, channel.maximum) for value in values),
+        any(not channel.minimum < value < channel.maximum for value in values),
     )
 
 

@@ -566,8 +566,8 @@ class CalibratedDevice(Device):
                 "是輸出，但同一個物理量對應到不只一個命令",
                 "只使用物理量持續增加或持續減少的一段校正點",
             )
-        low = max(channel.minimum, calibration.raw_range[0])
-        high = min(channel.maximum, calibration.raw_range[1])
+        low = max(channel.minimum - channel.overrange, calibration.raw_range[0])
+        high = min(channel.maximum + channel.overrange, calibration.raw_range[1])
         if not low < high:
             raise refuse(
                 f"的範圍 {_span(channel.minimum, channel.maximum, channel.unit)} 和校正的"
@@ -583,6 +583,7 @@ class CalibratedDevice(Device):
             minimum=minimum,
             maximum=maximum,
             unit=calibration.unit,
+            overrange=0.0,  # 已包含在上下限中
         )
         return _Scale(calibration, spec, low, high)
 

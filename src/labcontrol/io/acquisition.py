@@ -103,6 +103,16 @@ class Samples:
             stopped = "提早停止" if self.before is not None else "還沒有觸發就停止"
             why = stopped if self.problem is None else self.problem.reason
             found.append(f"只有 {len(self)} 筆，要求 {self.requested_count} 筆：{why}")
+        for channel in self.channels:
+            if not channel.overrange:
+                continue
+            values = self.values[channel.name]
+            beyond = np.count_nonzero((values < channel.minimum) | (values > channel.maximum))
+            if beyond:
+                found.append(
+                    f"{channel.name} 有 {beyond} 筆超出標稱的範圍 {channel.minimum:g} 到"
+                    f" {channel.maximum:g} {channel.unit}，可能已經飽和而不是實際的值"
+                )
         return tuple(found)
 
 

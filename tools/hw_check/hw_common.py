@@ -290,6 +290,7 @@ def versions() -> dict[str, Any]:
         "python": platform.python_version(),
         "pyserial": installed("pyserial"),
         "paho-mqtt": installed("paho-mqtt"),
+        "nidaqmx": installed("nidaqmx"),
         "system": f"{platform.system()} {platform.release()}",
     }
 

@@ -108,8 +108,14 @@ def _show_devices() -> int:
     from labcontrol.io.drivers import load_drivers
 
     registry = load_drivers()
+    failed = False
     for driver in registry:
-        targets = driver.targets() if driver.searchable else ()
+        try:
+            targets = driver.targets() if driver.searchable else ()
+        except LabControlError as error:  # 一個驅動有問題時，其他驅動仍然要列出
+            print(visible(f"[錯誤] {driver.name}：{error}"))
+            failed = True
+            continue
         found = f"{len(targets)} 個" if driver.searchable else f"無法列出，須自行輸入{driver.place}"
         print(visible(f"{driver.name}（{driver.device.verification_label()}）：{found}"))
         for target in targets:
@@ -117,7 +123,7 @@ def _show_devices() -> int:
             print(visible(f"  {target.address}{detail}"))
     for problem in registry.problems:
         print(visible(f"[停用] {problem}"))
-    return 1 if registry.problems else 0
+    return 1 if registry.problems or failed else 0
 
 
 def _run_gui(model: str | None) -> int:

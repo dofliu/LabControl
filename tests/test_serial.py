@@ -21,7 +21,7 @@ from labcontrol.apps.hardware import Choice, check, needs, suggested_timeout
 from labcontrol.blocks.library import load_library
 from labcontrol.core.model import Model
 from labcontrol.engine.compiler import compile_model
-from labcontrol.io import serial_port
+from labcontrol.io import drivers, serial_port
 from labcontrol.io.board import WATCHDOG_MARGIN
 from labcontrol.io.calibration import Calibration, Method
 from labcontrol.io.client import ProtocolVersionError
@@ -39,6 +39,7 @@ from labcontrol.io.device import (
 )
 from labcontrol.io.deviceconfig import DeviceConfig, create_device, load_config, save_config
 from labcontrol.io.drivers import load_drivers
+from labcontrol.io.network import TcpDriver, UdpDriver
 from labcontrol.io.protocol import Welcome
 from labcontrol.io.safety import OutputLimit, OutputState, SafeOutputs, UnsafeStateError
 from labcontrol.io.serial_port import SerialDriver, SerialTransport
@@ -431,9 +432,12 @@ def test_ports_are_listed_without_opening(monkeypatch, capsys):
         SimpleNamespace(device="COM5", description=None),
     ]
     monkeypatch.setattr(serial_port, "comports", lambda: ports)
+    registry = drivers.DriverRegistry()  # 其他驅動是否可用由這台電腦決定，例如 NI 的原廠驅動
+    for driver in (serial_port.SerialDriver, TcpDriver, UdpDriver):
+        registry.register(driver)
+    monkeypatch.setattr(drivers, "load_drivers", lambda: registry)
     assert cli.main(["devices"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert [line for line in lines if "MQTT" not in line] == [  # 需要另一個選用套件
+    assert capsys.readouterr().out.splitlines() == [
         "序列埠控制板（尚未實機驗證）：3 個",
         "  COM3：USB-SERIAL CH340",
         "  COM5",

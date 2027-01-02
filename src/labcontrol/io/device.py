@@ -125,6 +125,9 @@ class ChannelSpec:
     計數只能輸入，值是累計的整數；範圍是計數器的上下限，超過一端時由另一端繼續。
     同一支腳位可以有多種用途時，各列成一個通道並填相同的 ``pin``，一次只能選用其中一個；
     省略 ``pin`` 時，腳位就是通道名稱；使用多支腳位時以加號分開，例如編碼器的 ``D2+D3``。
+
+    ``overrange`` 只用於類比輸入：滿刻度附近的雜訊與誤差會使正確的讀值略為超出範圍，超出不多於
+    這個值時照原樣採用，不截斷；更多時視為錯誤的資料。省略時不允許超出。
     """
 
     name: str
@@ -134,6 +137,7 @@ class ChannelSpec:
     maximum: float | None = None
     unit: str | None = None
     pin: str = ""
+    overrange: float = 0.0
 
     def __post_init__(self) -> None:
         def require(condition: bool, reason: str, fix: str) -> None:
@@ -170,6 +174,18 @@ class ChannelSpec:
                 "不能設定範圍或單位",
                 "移除 minimum、maximum 與 unit；數位的值是布林，PWM 固定為 0 到 1",
             )
+        require(
+            is_number(self.overrange) and math.isfinite(self.overrange) and self.overrange >= 0,
+            "可以超出的範圍不合規定",
+            "在 overrange 填入 0 以上的數值",
+        )
+        require(
+            not self.overrange
+            or self.kind is ChannelKind.ANALOG
+            and self.direction is Direction.INPUT,
+            "不能超出範圍",
+            "移除 overrange；只有類比輸入可以使用",
+        )
         if self.kind is ChannelKind.PWM:
             require(self.direction is Direction.OUTPUT, "是 PWM，不能當作輸入", "改為輸出")
             object.__setattr__(self, "minimum", 0.0)
@@ -240,7 +256,7 @@ class ChannelSpec:
                     f"使用 {self.minimum} 到 {self.maximum}",
                 )
             return None
-        if not self.minimum <= value <= self.maximum:
+        if not self.minimum - self.overrange <= value <= self.maximum + self.overrange:
             unit = "" if self.unit == "1" else f" {self.unit}"
             return (
                 f"的值 {float(value):g}{unit} 超出範圍",
@@ -928,7 +944,8 @@ def _unusable(channel: ChannelSpec, array: np.ndarray) -> np.ndarray:
     """哪些值不能用於此通道；和 ``ChannelSpec.problem`` 的規則相同。"""
     if channel.kind is ChannelKind.DIGITAL:
         return np.zeros(len(array), dtype=bool)
-    wrong = ~((array >= channel.minimum) & (array <= channel.maximum))  # NaN 也是 True
+    low, high = channel.minimum - channel.overrange, channel.maximum + channel.overrange
+    wrong = ~((array >= low) & (array <= high))  # NaN 也是 True
     if channel.kind is ChannelKind.COUNTER:
         wrong |= array != np.floor(array)
     return wrong
