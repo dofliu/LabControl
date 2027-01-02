@@ -27,6 +27,13 @@ constexpr uint8_t topicLength(const char *text, uint8_t size = 0, bool empty = t
                                       : 0;
 }
 
+// 類比輸入的索引；沒有這個編號時傳回 count。
+constexpr uint8_t analogIndex(const Channel *channels, uint8_t count, int number, uint8_t i = 0) {
+  return i == count || (channels[i].type == ANALOG_IN && channels[i].number == number)
+             ? i
+             : analogIndex(channels, count, number, i + 1);
+}
+
 struct Broker {
   const char *host;  // IPv4 位址，例如 192.168.1.20
   uint16_t port;
@@ -44,6 +51,12 @@ class MqttLink {
 
   // 內容須持續存在。位址、主題或帳號不合規定時傳回 false，之後 poll 不做任何事。
   bool begin(const Broker &broker);
+
+  // 每隔 period 毫秒把一個類比輸入送到「主題/sensor」，不需要電腦要求。沒有呼叫時不送出。
+  void report(uint8_t index, uint32_t period) {
+    sensor_ = index;
+    period_ = period;
+  }
 
   // 處理已經收到的資料，並在中斷後重新連線；now 是毫秒，須在主迴圈中持續呼叫。
   void poll(uint32_t now);
@@ -80,6 +93,7 @@ class MqttLink {
   void packet();
   void request();
   void publish(const uint8_t *data, uint8_t size);
+  void publishSensor();
 
   void start(uint8_t type) {
     type_ = type;
@@ -103,6 +117,12 @@ class MqttLink {
   uint32_t heard_ = 0;
   uint32_t sent_ = 0;
   uint32_t asked_ = 0;
+
+  uint8_t sensor_ = 0;
+  uint32_t period_ = 0;  // 0：不送出
+  uint32_t reported_ = 0;
+  uint32_t count_ = 0;    // 送出過幾個，也是訊息的編號
+  bool waiting_ = false;  // 代理伺服器還沒有確認上一個
 
   Stage stage_ = HEADER;
   uint8_t header_ = 0;

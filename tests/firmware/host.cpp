@@ -180,6 +180,12 @@ bool lc_mqtt_begin(Instance *instance, const char *host, uint16_t port, const ch
   return instance->mqtt.begin(
       {instance->broker[0], port, instance->broker[1], instance->broker[2], instance->broker[3]});
 }
+void lc_mqtt_report(Instance *instance, int gpio, uint32_t period) {
+  instance->mqtt.report(analogIndex(LC_CHANNELS, LC_CHANNEL_COUNT, gpio), period);
+}
+bool lc_sample(Instance *instance, uint8_t index, float *value) {
+  return instance->firmware.sample(index, *value);
+}
 uint8_t lc_mqtt_poll(Instance *instance, uint32_t milliseconds) {
   instance->mqtt.poll(milliseconds);
   return instance->mqtt.state();

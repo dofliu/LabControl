@@ -475,14 +475,30 @@ uint8_t Firmware::read(const uint8_t *data, uint8_t size) {
       putInteger(info_.counterBits == 16 ? uint32_t(int32_t(int16_t(count))) : count);
       continue;
     }
-    float value = board_.read(channel);
-    const float maximum = channel.type == ANALOG_IN ? info_.analogMaximum : 1;
-    if (value < 0) value = 0;
-    if (value > maximum) value = maximum;
-    putFloat(value);
+    putFloat(measure(channel));
   }
   return ACCEPTED;
 }
+
+// 類比或數位輸入的值，限制在通道的範圍。
+float Firmware::measure(const Channel &channel) {
+  const float value = board_.read(channel);
+  const float maximum = channel.type == ANALOG_IN ? info_.analogMaximum : 1;
+  return value < 0 ? 0 : value > maximum ? maximum : value;
+}
+
+#if LC_IDENTITY
+bool Firmware::sample(uint8_t index, float &value) {
+  if (index >= info_.count || info_.channels[index].type != ANALOG_IN) return false;
+  const Channel &channel = info_.channels[index];
+  for (uint8_t i = 0; i < info_.count; i++)
+    if (i != index && (selected_[i] || drive_[i] != IDLE) && info_.channels[i].overlaps(channel))
+      return false;
+  if (!selected_[index]) board_.prepareInput(channel);
+  value = measure(channel);
+  return true;
+}
+#endif
 
 uint8_t Firmware::write(const uint8_t *data, uint8_t size) {
   if (!size || !wellFormed(data, size)) return BAD_PAYLOAD;

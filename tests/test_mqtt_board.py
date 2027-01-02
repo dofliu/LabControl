@@ -4,6 +4,8 @@
 """
 
 import ctypes
+import itertools
+import json
 import random
 import shutil
 import socket
@@ -19,14 +21,17 @@ from mqtt_broker import HOST, PASSWORD, USER, Relay, RunningBroker, RunningMosqu
 from network_board import TEXT
 from paho.mqtt.client import Client as Paho
 from paho.mqtt.enums import CallbackAPIVersion
-from test_firmware import HostFirmware, libraries  # noqa: F401
+from test_firmware import VERSION, HostFirmware, libraries  # noqa: F401
 
 from labcontrol.io import mqtt_board
 from labcontrol.io.client import IdentityError
 from labcontrol.io.device import (
+    ChannelKind,
+    ChannelSpec,
     DeviceError,
     DeviceLostError,
     DeviceTimeoutError,
+    Direction,
     Fallback,
 )
 from labcontrol.io.deviceconfig import (
@@ -37,7 +42,8 @@ from labcontrol.io.deviceconfig import (
     find_problems,
     parse_config,
 )
-from labcontrol.io.drivers import SecretError
+from labcontrol.io.drivers import ListedChannel, SecretError
+from labcontrol.io.mqtt import MqttDriver
 from labcontrol.io.mqtt_board import MqttBoardDriver
 from labcontrol.io.protocol import (
     Decoder,
@@ -77,10 +83,14 @@ def broker():
     made.stop()
 
 
-def firmware_of(library, port, topic=TOPIC, user="", password="", clock=time.monotonic):
+def firmware_of(
+    library, port, topic=TOPIC, user="", password="", clock=time.monotonic, sensor=None
+):
     firmware = HostFirmware(library, clock, salt=random.getrandbits(32))
     assert firmware.secure(TEXT)
     assert begin(firmware, HOST, port, user, password, topic)
+    if sensor is not None:  # GPIO 編號與毫秒
+        firmware._library.lc_mqtt_report(firmware._self, *sensor)
     return firmware
 
 
@@ -847,6 +857,128 @@ def test_random_bytes_never_reach_the_outputs(counterpart, seed):
 
 
 # --- 設定 ---
+
+
+# --- 定期送出的讀值 ---
+
+
+def sensor_messages(broker, seconds, action=lambda: None):
+    """這段期間送到 ``主題/sensor`` 的訊息。"""
+    snoop = Snoop(broker.port, topic=f"{TOPIC}/sensor")
+    action()
+    time.sleep(seconds)
+    snoop.close()
+    return [json.loads(data) for _, data in snoop.seen]
+
+
+@pytest.fixture
+def quiet_broker():
+    """各自的代理伺服器，因此沒有其他測試保留的訊息。"""
+    made = RunningBroker()
+    yield made
+    made.stop()
+
+
+def test_nothing_is_sent_without_being_asked(plug, quiet_broker):
+    plug(quiet_broker.port, pace=10).ready()
+    assert sensor_messages(quiet_broker, 0.5) == []
+
+
+def test_sensor_messages_match_the_driver(plug, each_broker):
+    """韌體送出的內容由「MQTT（只能讀取）」讀取，和送入腳位的電壓相同。"""
+    board = plug(each_broker.port, pace=50, sensor=(34, 1000))  # 每 20 ms
+    spec = ChannelSpec("V", ChannelKind.ANALOG, Direction.INPUT, 0.0, 3.3, "V")
+    channel = ListedChannel(spec, {"topic": f"{TOPIC}/sensor", "field": "volts"})
+    found = DeviceConfig(
+        "感測器", "labcontrol.mqtt", f"{HOST}:{each_broker.port}", 1.0, {"max_age": 1.0}, (channel,)
+    )
+    rng = random.Random(5)
+    values = [0.0, 0.0004, 0.0006, 0.999, 0.9996, 1.0, 3.3]
+    values += [rng.uniform(0, 3.3) for _ in range(20)]
+    with create_device(found, MqttDriver(), environ={}) as device:
+        board.firmware.inputs["AI34"] = values[0]
+        device.connect("V")
+        for value in values:
+            board.firmware.inputs["AI34"] = value
+            until(lambda value=value: abs(device.read().values["V"] - value) <= 0.000501)
+    first, *rest = sensor_messages(each_broker, 0.3)  # 第一個是保留的訊息
+    assert len(rest) >= 5 and first["board"] == "ESP32" and first["firmware"] == VERSION
+    for before, after in itertools.pairwise(rest):
+        assert after["count"] == before["count"] + 1
+        assert 0.015 <= after["uptime"] - before["uptime"] <= 0.2
+
+
+def test_sensor_does_not_disturb_the_computer(plug, quiet_broker):
+    """同一塊控制板一邊送出讀值，一邊由電腦控制；看門狗的時間不因此延長。"""
+    board = plug(quiet_broker.port, pace=50, sensor=(34, 1000)).ready()
+    device = identify(quiet_broker.port)
+    with device:
+        start(device, "AI34", limit=0.5)
+        board.firmware.inputs["AI34"] = 1.25
+        for number in range(30):
+            wanted = {"DO13": bool(number % 2), "AO25": 1 + number / 64}
+            device.write(wanted)
+            assert board.outputs == wanted
+            assert device.read("AI34").values["AI34"] == 1.25
+        began = time.monotonic()
+        device.write({"DO13": True, "AO25": 2.0})
+        until(lambda: board.outputs == SAFE)
+        assert 0.45 <= time.monotonic() - began <= 0.8
+        assert len(sensor_messages(quiet_broker, 0.2)) >= 3
+
+
+@pytest.mark.parametrize(
+    "other, free",
+    [("DI34", False), ("CNT2", False), ("AI34", True), ("AI35", True), ("DI35", True)],
+)
+def test_sensor_never_takes_a_pin_in_use(plug, quiet_broker, other, free):
+    """CNT2 使用 34 與 35。腳位有其他用途時不送出，改回之後繼續。"""
+    plug(quiet_broker.port, pace=50, sensor=(34, 1000)).ready()
+    device = identify(quiet_broker.port)
+    if other not in {channel.name for channel in device.channels}:
+        pytest.fail(f"沒有通道 {other}")
+    with device:
+        device.connect(other)
+        time.sleep(0.1)
+        found = sensor_messages(quiet_broker, 0.3)
+        assert (len(found) > 3) is free and len(found) >= 1  # 至少有保留的訊息
+    with identify(quiet_broker.port) as device:
+        device.connect("AI32")
+        assert len(sensor_messages(quiet_broker, 0.3)) > 3
+
+
+def test_only_listed_analog_inputs_can_be_sent(libraries):  # noqa: F811
+    firmware = HostFirmware(libraries["ESP32"], time.monotonic)
+    value = ctypes.c_float()
+    for index, channel in enumerate(firmware.channels):
+        found = firmware._library.lc_sample(firmware._self, index, ctypes.byref(value))
+        assert bool(found & 1) is channel.name.startswith("AI"), channel.name
+    assert not firmware._library.lc_sample(firmware._self, 200, ctypes.byref(value)) & 1
+    assert firmware.violations == 0
+
+
+def test_only_one_unconfirmed_sensor_message(counterpart):
+    """代理伺服器沒有確認時不累積，因此網路恢復後不會接連收到舊的讀值。"""
+    board = counterpart()
+    board.firmware._library.lc_mqtt_report(board.firmware._self, 34, 1000)
+    board.ready()
+    head = text(f"{TOPIC}/sensor") + b"\0\x01"  # 編號 1
+
+    def sent(seconds):
+        for _ in range(seconds):
+            board.step(1000)
+        bodies = [body for kind, body in board.packets() if kind == 0x33]  # QoS 1，要求保留
+        assert all(body.startswith(head) for body in bodies)
+        return [json.loads(body[len(head) :])["count"] for body in bodies]
+
+    assert sent(4) == [1]
+    board.give(b"\x40\x02\0\x01")
+    assert sent(4) == [2]
+    board.line.close()  # 中斷時忘記還沒有確認的訊息
+    assert board.settle() == IDLE
+    board.now += 5000
+    board.ready()
+    assert sent(4) == [3]
 
 
 def test_topic_rules_are_the_same(libraries):  # noqa: F811

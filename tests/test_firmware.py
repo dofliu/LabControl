@@ -79,7 +79,7 @@ CORE = [
     ROOT / "tests/firmware/host.cpp",
     *(SKETCH / name for name in ("firmware.cpp", "lc_sha256.cpp", "lan_server.cpp", "mqtt_link.cpp")),
 ]
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 VECTORS = json.loads((ROOT / "tests/data/protocol/v1.json").read_text(encoding="utf-8"))
 UNO, ESP32 = "-DARDUINO_AVR_UNO", "-DCONFIG_IDF_TARGET_ESP32"
 BOARDS = {  # 板子、是否加入控制器程式、計數的位元數

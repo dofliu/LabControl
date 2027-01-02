@@ -133,7 +133,7 @@ def test_r1(r1, site, kind, capsys):  # noqa: F811
     code, result = here.run(r1, answers("測試用", "", "", "ON"), *FAST)
     assert failed(result) == [] and code == 0
     assert [check["name"] for check in result["checks"]] == NAMES
-    assert result["driver"] == "labcontrol.mqtt_board" and result["board"] == "ESP32，韌體 0.6.0"
+    assert result["driver"] == "labcontrol.mqtt_board" and result["board"] == "ESP32，韌體 0.7.0"
     assert result["versions"]["paho-mqtt"] and private(result)
     assert here.board.outputs == {"DO27": False}
     assert TEXT not in "".join(capsys.readouterr())

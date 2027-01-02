@@ -20,3 +20,7 @@
 #define LC_MQTT_USER ""
 #define LC_MQTT_PASSWORD ""
 #define LC_MQTT_TOPIC "lab/board1"
+
+// 選用：每秒把一個類比輸入送到「主題/sensor」，用來測試電腦的「MQTT（只能讀取）」。
+// 填入 GPIO 編號，例如 34；-1 是不送出。能讀取這個主題的人都看得到，沒有金鑰保護。
+#define LC_MQTT_SENSOR -1

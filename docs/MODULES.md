@@ -201,8 +201,8 @@
 | 模擬裝置 | 完成，可由圖形介面或 Python 操作 | `test_device.py`、`test_device_gui.py` | 不適用，沒有硬體 | M7a-1、M7a-8b |
 | 序列埠控制板（`labcontrol.serial`） | 電腦端完成，可由圖形介面或 Python 操作 | `test_serial.py`、`test_drivers.py`、`test_board_gui.py`：虛擬序列埠與模擬的韌體，包含逾時、拔除、重新開機與看門狗 | **尚未實機驗證** | M7a-6、M7a-8c |
 | 網路控制板 TCP、UDP（`labcontrol.tcp`、`labcontrol.udp`） | 完成，可連接 ESP32 的韌體 0.5.0 以上；沒有經過無線網路，**尚未實機驗證** | `test_network.py`、`test_network_gui.py`：本機的連線與模擬的韌體，包含遺失、重複、亂序、合併與分段、拒絕連線、中斷、沒有回應與看門狗 | **尚未實機驗證** | M7-7b |
-| [MQTT 輸入](USER_GUIDE.md#由-mqtt-讀取感測器)（`labcontrol.mqtt`，`io/mqtt.py`） | 完成，只能讀取；需要選用套件 paho-mqtt；沒有使用過任何感測器 | `test_mqtt.py`、`test_mqtt_gui.py`：本機的代理伺服器（amqtt 與 Mosquitto），包含保留的舊訊息、太舊、格式錯誤、沒有資料、中斷、網路停住、帳號、權限與加密 | **尚未實機驗證** | M7-8a |
-| [網路控制板 MQTT](USER_GUIDE.md#經由-mqtt-連接控制板)（`labcontrol.mqtt_board`，`io/mqtt_board.py`） | 完成，可讀取與輸出，連接 ESP32 的韌體 0.6.0；需要選用套件 paho-mqtt；沒有經過無線網路 | `test_mqtt_board.py`、`test_mqtt_board_gui.py`：本機的代理伺服器（amqtt 與 Mosquitto）和在電腦上執行的韌體，包含沒有裝置收到、重複、亂序、保留與過期的命令、代理伺服器停止與恢復、金鑰、帳號與權限；`test_hw_check_mqtt.py`：以實機測試程式 R1 與 R5 走完 | **尚未實機驗證** | M7-8b |
+| [MQTT 輸入](USER_GUIDE.md#由-mqtt-讀取感測器)（`labcontrol.mqtt`，`io/mqtt.py`） | 完成，只能讀取；需要選用套件 paho-mqtt；沒有使用過任何感測器 | `test_mqtt.py`、`test_mqtt_gui.py`：本機的代理伺服器（amqtt 與 Mosquitto），包含保留的舊訊息、太舊、格式錯誤、沒有資料、中斷、網路停住、帳號、權限與加密；`test_hw_check_mqtt_input.py`：和在電腦上執行的韌體 | **尚未實機驗證** | M7-8a、M7-8d |
+| [網路控制板 MQTT](USER_GUIDE.md#經由-mqtt-連接控制板)（`labcontrol.mqtt_board`，`io/mqtt_board.py`） | 完成，可讀取與輸出，連接 ESP32 的韌體 0.6.0 以上；需要選用套件 paho-mqtt；沒有經過無線網路 | `test_mqtt_board.py`、`test_mqtt_board_gui.py`：本機的代理伺服器（amqtt 與 Mosquitto）和在電腦上執行的韌體，包含沒有裝置收到、重複、亂序、保留與過期的命令、代理伺服器停止與恢復、金鑰、帳號與權限；`test_hw_check_mqtt.py`：以實機測試程式 R1 與 R5 走完 | **尚未實機驗證** | M7-8b |
 | [遠端節點](USER_GUIDE.md#遠端節點)（`labcontrol node`，`io/node.py`） | 完成，把另一台電腦的裝置經由 TCP 或 UDP 提供出來，由上列的網路驅動連接；沒有經過實際的網路，也沒有在樹莓派執行過 | `test_node.py`、`test_network_gui.py`：兩個程序經由本機連線讀取、輸出、緊急停止、網路中斷與結束；經由虛擬序列埠連接模擬的韌體並強制結束節點；裝置逾時、拔除與驅動的缺陷 | **尚未實機驗證** | M7-7d |
 | 控制板韌體：Arduino Uno、Nano | 完成並編譯成功 | `test_firmware.py`：核心和參考實作比對；Uno 的執行檔以 simavr 執行；Nano 只編譯過 | **尚未實機驗證** | M7a-7 |
 | 控制板韌體：ESP32 | 完成並編譯成功 | `test_firmware.py`：核心和參考實作比對；操作腳位的程式只編譯過，沒有執行過 | **尚未實機驗證** | M7a-7 |
@@ -219,6 +219,6 @@
 
 把子系統轉成控制板的 C++ 程式（M7a-10a，`test_controller_code.py`），可以轉換的模組見[使用說明](USER_GUIDE.md#產生控制器程式)，包含離散狀態空間、狀態回授與狀態估計（M5-11b），以及編碼器換算（M7-6c）。韌體可以依電腦的要求計算控制器（M7a-10b，`test_firmware.py`），執行模型時可以由控制板以鎖步的方式計算（`apps/lockstep.py`，M7a-10c，`test_lockstep.py`），也可以配合實際時間執行並量測週期、抖動與逾時（M7a-10d）。圖形介面由選單「模擬」的「由控制板計算控制器…」使用（M7a-10e，`test_lockstep_gui.py`）。以上都尚未實機驗證。
 
-實機測試由使用者依[程序](hw_tests/README.md)執行（R1 是 M7a-9，R2 是 M7a-10f，R3 是 R3-8，R4 是 M7-6d，R5 是 M7-7c 與 M7-7c-2，R6 是 M7-7e，`test_hw_check.py` 與 `test_hw_check_node.py`），目前還沒有任何實機結果。
+實機測試由使用者依[程序](hw_tests/README.md)執行（R1 是 M7a-9，R2 是 M7a-10f，R3 是 R3-8，R4 是 M7-6d，R5 是 M7-7c 與 M7-7c-2，R6 是 M7-7e，R7 是 M7-8d，`test_hw_check*.py`），目前還沒有任何實機結果。
 
 每個驅動都列出模擬裝置測試情形，並標示「尚未實機驗證」，或實機驗證的日期、設備型號與測試人員。

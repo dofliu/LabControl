@@ -15,6 +15,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 
+#include "config.h"
 #include "lan_server.h"
 #include "mqtt_link.h"
 
@@ -43,6 +44,13 @@ static_assert(
 #ifndef LC_MQTT_TOPIC
 #define LC_MQTT_TOPIC ""
 #endif
+// 0.7.0 以前的 wireless_secrets.h 沒有這一項。
+#ifndef LC_MQTT_SENSOR
+#define LC_MQTT_SENSOR -1
+#endif
+static_assert(LC_MQTT_SENSOR < 0 || labcontrol::analogIndex(LC_CHANNELS, LC_CHANNEL_COUNT,
+                                                            LC_MQTT_SENSOR) < LC_CHANNEL_COUNT,
+              "wireless_secrets.h 的 LC_MQTT_SENSOR 須是 config.h 列出的類比輸入，例如 34");
 static_assert(sizeof LC_MQTT_BROKER == 1 || labcontrol::topicLength(LC_MQTT_TOPIC),
               "wireless_secrets.h 的 LC_MQTT_TOPIC 不合規定；規則見範本");
 
@@ -56,6 +64,9 @@ class Wireless {
     if (sizeof LC_MQTT_BROKER > 1 &&
         !mqtt_.begin({LC_MQTT_BROKER, LC_MQTT_PORT, LC_MQTT_USER, LC_MQTT_PASSWORD, LC_MQTT_TOPIC}))
       Serial.print("\nLabControl：代理伺服器的設定不合規定，不使用 MQTT；位址須是 IPv4\n");
+    if (LC_MQTT_SENSOR >= 0)
+      mqtt_.report(labcontrol::analogIndex(LC_CHANNELS, LC_CHANNEL_COUNT, LC_MQTT_SENSOR),
+                   SENSOR_PERIOD);
     WiFi.persistent(false);  // 不另外存一份密碼
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);  // 省電模式會使每個回應多等待數十毫秒以上
@@ -90,6 +101,8 @@ class Wireless {
 
  private:
   static const uint32_t RETRY = 15000;  // 毫秒；函式庫自己也會重試，但不是每一種原因都會
+
+  static const uint32_t SENSOR_PERIOD = 1000;  // 毫秒
 
   void pollBroker(uint32_t now) {
     mqtt_.poll(now);

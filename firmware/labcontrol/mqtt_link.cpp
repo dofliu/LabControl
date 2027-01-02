@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #if defined(ARDUINO_ARCH_ESP32)
@@ -24,16 +25,19 @@ enum Packet : uint8_t {
   CONNECT = 0x10,
   CONNACK = 0x20,
   PUBLISH = 0x30,
+  PUBACK = 0x40,
   SUBSCRIBE = 0x82,
   SUBACK = 0x90,
   PINGREQ = 0xC0,
 };
 const uint8_t RETAINED = 0x01;
 const uint8_t QOS = 0x06;
+const uint8_t CONFIRMED = 0x02;  // QoS 1
 const uint8_t FAILURE = 0x80;
 
 const char REQUEST[] = "/request/";
 const char REPLY[] = "/reply/";
+const char SENSOR[] = "/sensor";
 
 bool alphanumeric(char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
@@ -72,6 +76,10 @@ void MqttLink::poll(uint32_t now) {
     start(PINGREQ);
     finish();
   }
+  if (state_ == READY && period_ && now - reported_ >= period_) {
+    reported_ = now;
+    publishSensor();
+  }
 }
 
 void MqttLink::connect() {
@@ -90,6 +98,7 @@ void MqttLink::connect() {
        errno != EINPROGRESS))
     return close();
   state_ = CONNECTING;
+  waiting_ = false;
   stage_ = HEADER;
   heard_ = sent_ = asked_ = now_;
 }
@@ -183,6 +192,8 @@ void MqttLink::packet() {
       return close();
     }
     state_ = READY;
+  } else if (type == PUBACK) {
+    waiting_ = false;
   }
 }
 
@@ -214,6 +225,31 @@ void MqttLink::publish(const uint8_t *data, uint8_t size) {
   for (const char *c = REPLY; *c; c++) put(uint8_t(*c));
   for (uint8_t i = 0; i < nameSize_; i++) put(uint8_t(name_[i]));
   while (size--) put(*data++);
+  finish();
+}
+
+// 一次只有一個還沒有確認的訊息，因此網路恢復時不會接連送達累積的舊資料。要求代理伺服器保留，
+// 和許多感測器相同；接收的一端須自行判斷新舊。
+void MqttLink::publishSensor() {
+  float value;
+  if (waiting_ || !firmware_.sample(sensor_, value)) return;
+  const uint64_t uptime = board_.microseconds() / 1000;
+  const unsigned long millivolts = value * 1000 + 0.5f;
+  const Info &info = firmware_.info();
+  char text[160];
+  count_++;
+  snprintf(text, sizeof text,
+           "{\"board\":\"%s\",\"firmware\":\"%s\",\"count\":%lu,\"uptime\":%lu.%03u,"
+           "\"volts\":%lu.%03lu}",
+           info.board, info.firmware, (unsigned long)count_, (unsigned long)(uptime / 1000),
+           unsigned(uptime % 1000), millivolts / 1000, millivolts % 1000);
+  start(PUBLISH | CONFIRMED | RETAINED);
+  putLength(topicSize_ + sizeof SENSOR - 1);
+  for (uint8_t i = 0; i < topicSize_; i++) put(uint8_t(broker_.topic[i]));
+  for (const char *c = SENSOR; *c; c++) put(uint8_t(*c));
+  putLength(1);  // 編號；同時只有一個還沒有確認，因此可以相同
+  for (const char *c = text; *c; c++) put(uint8_t(*c));
+  waiting_ = true;
   finish();
 }
 

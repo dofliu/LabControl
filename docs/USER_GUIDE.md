@@ -419,7 +419,7 @@ MQTT 須先有裝置設定，因此不會直接列在「連接裝置…」的驅
 
 類比與計數接受數字，以及寫成文字的數字；數位接受 `true`、`false`、`ON`、`OFF`、`1`、`0`，不分大小寫。同一個主題可以有多個通道，各填不同的欄位。
 
-沒有感測器時，可以用 Mosquitto 的工具每秒送出一筆來測試：
+實機的測試程序見 [R7](hw_tests/R7.md)，由 ESP32 [定期送出讀值](FIRMWARE.md#定期送出讀值)。沒有感測器時，可以用 Mosquitto 的工具每秒送出一筆來測試：
 
 ```bash
 while true; do mosquitto_pub -h 127.0.0.1 -t lab/tank/temperature -m 25.3; sleep 1; done

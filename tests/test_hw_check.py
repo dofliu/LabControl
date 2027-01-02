@@ -442,7 +442,7 @@ def test_over_the_network(r1, kind, libraries, monkeypatch, capsys):  # noqa: F8
         served.stop()
     _, result = saved(r1)
     assert failed(result) == [] and code == 0
-    assert result["driver"] == f"labcontrol.{kind}" and result["board"] == "ESP32，韌體 0.6.0"
+    assert result["driver"] == f"labcontrol.{kind}" and result["board"] == "ESP32，韌體 0.7.0"
     assert firmware.outputs == {"DO27": False} and firmware.violations == 0
     shown = json.dumps(result, ensure_ascii=False) + "".join(capsys.readouterr())
     assert TEXT not in shown and "127.0.0.1" not in json.dumps(result)

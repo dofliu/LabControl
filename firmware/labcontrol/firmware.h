@@ -153,10 +153,13 @@ class Firmware {
 #if LC_IDENTITY
   // 設定金鑰，內容須持續存在。不合規定時傳回 false，此時不回應須證明身分的來源。
   bool secure(const char *key);
+  // 讀取一個類比輸入，不需要連線，也不改變通道的設定。腳位正在作其他用途時傳回 false。
+  bool sample(uint8_t index, float &value);
 #endif
   void receive(Link &link, uint8_t byte);
   void poll();  // 檢查看門狗，須在主迴圈中持續呼叫
   bool tripped() const { return tripped_; }
+  const Info &info() const { return info_; }
 
  private:
   enum Drive : uint8_t { IDLE, PARKED, DRIVEN };  // PARKED：先前的設定留下，停在安全值
@@ -188,6 +191,7 @@ class Firmware {
   bool recognized(bool sealed, uint32_t session);
   bool usable(uint8_t index, bool output) const;
   bool valid(const Channel &channel, float value) const;
+  float measure(const Channel &channel);
   void park();
   void reply(Link &link, uint8_t type, uint32_t session, uint32_t sequence, bool tagged = false);
 
