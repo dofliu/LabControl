@@ -26,8 +26,9 @@ mqtt = ["paho-mqtt>=2.1,<3"]
 ni = ["nidaqmx>=1.7,<2"]
 # 沒有安裝時不能讀取影片。發布的檔案含有 GPL 的程式庫，打包散布前見 docs/ARCHITECTURE.md 第 9 節。
 video = ["av>=15.0"]
-# python-control 目前只用於獨立比對，amqtt 是測試用的代理伺服器，都不是執行時相依。
-test = ["pytest>=8", "pytest-qt>=4.4", "control>=0.10.1", "amqtt>=0.12,<0.13"]
+# python-control 目前只用於獨立比對，amqtt 與 pymodbus 是測試用的伺服器，都不是執行時相依。
+# pymodbus 的介面常在次要版本改變，因此限制到次要版本。
+test = ["pytest>=8", "pytest-qt>=4.4", "control>=0.10.1", "amqtt>=0.12,<0.13", "pymodbus>=3.17,<3.18"]
 
 [project.scripts]
 labcontrol = "labcontrol.cli:main"
@@ -39,6 +40,7 @@ udp = "labcontrol.io.network:UdpDriver"
 mqtt = "labcontrol.io.mqtt:MqttDriver"
 mqtt_board = "labcontrol.io.mqtt_board:MqttBoardDriver"
 nidaqmx = "labcontrol.io.ni_daq:NiDriver"
+modbus_tcp = "labcontrol.io.modbus:ModbusTcpDriver"
 
 [tool.setuptools.packages.find]
 where = ["src"]

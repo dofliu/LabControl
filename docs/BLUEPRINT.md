@@ -1,6 +1,6 @@
 # LabControl 功能開發藍圖
 
-版本 1.8｜2027-01-02｜國立勤益科技大學 智慧自動化工程系 劉瑞弘老師研究室
+版本 1.9｜2027-01-03｜國立勤益科技大學 智慧自動化工程系 劉瑞弘老師研究室
 
 本檔決定「要做什麼、做到什麼程度、先後順序」。`ROADMAP.md` 是由本檔展開的逐次工作清單。
 開發時若發現本檔需要調整，在 `docs/DEVLOG.md` 寫明理由，再修改本檔並更新版本。
@@ -271,7 +271,7 @@ NI 模組在確認型號前，一律當作只有類比輸入。
 | 數值 | NumPy、SciPy | 必要套件 |
 | 控制 | python-control | 可作為運算工具或獨立比對，兩者不可同時依賴它 |
 | 單位 | pint | 只用在編輯與檢查，計算迴圈使用 SI 數值 |
-| 通訊 | pyserial、pymodbus、paho-mqtt、asyncua、PyVISA、nidaqmx | 全部為選用套件 |
+| 通訊 | pyserial、paho-mqtt、asyncua、PyVISA、nidaqmx | 全部為選用套件；Modbus 自行實作，pymodbus 只用於測試時獨立比對 |
 | 韌體 | Arduino／PlatformIO 相容的 C++ | 由範本產生，附通訊協定版本檢查 |
 | 測試 | pytest、pytest-qt | 圖形介面以 offscreen 執行 |
 | 打包 | PyInstaller 或同類工具 | M10 評估後決定 |

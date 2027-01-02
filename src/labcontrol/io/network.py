@@ -168,8 +168,8 @@ class TcpTransport(SocketTransport):
         # 否則作業系統會把很短的要求留著，等待前一個要求的確認。
         self._socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
-    def send(self, data: bytes) -> None:
-        self._wait_at_most(self._timeout)
+    def send(self, data: bytes, timeout: float | None = None) -> None:
+        self._wait_at_most(self._timeout if timeout is None else timeout)
         try:
             self._socket.sendall(data)  # 逾時而只送出一部分時，檢查碼不符，控制板會捨棄
         except TimeoutError as error:
@@ -240,27 +240,44 @@ def greet(transport: ClosableTransport, timeout: float, key: Key, seconds: float
     return Link(transport, client, welcome, channels)
 
 
-def _connect(make: type[SocketTransport], address: str, timeout: float, key: Key) -> Link:
-    """依序嘗試主機的每個位址，例如 ``localhost`` 可能有 IPv6 與 IPv4 兩個。"""
-    host, port = parse_address(address)
+def try_each[T](
+    host: str, port: int, kind: socket.SocketKind, attempt: Callable[[Address, float], T]
+) -> T:
+    """依序嘗試主機的每個位址，例如 ``localhost`` 可能有 IPv6 與 IPv4 兩個。
+
+    ``attempt`` 的第二個引數是最長可以使用的秒數，合計不超過 ``CONNECT_TIMEOUT``。都失敗時丟出其中
+    最有用的 ``OSError``。
+    """
     deadline = time.monotonic() + CONNECT_TIMEOUT
-    places = resolve(host, port, make.kind, CONNECT_TIMEOUT)
+    places = resolve(host, port, kind, CONNECT_TIMEOUT)
     problem: OSError | None = None
     for index, place in enumerate(places):
         # 沒有回應的位址不可用完其他位址的時間。
         share = max((deadline - time.monotonic()) / (len(places) - index), 0.05)
-        until = time.monotonic() + share
         try:
-            transport = make(place, timeout, share)
-            try:
-                return greet(transport, timeout, key, max(until - time.monotonic(), 0.05))
-            except BaseException:
-                transport.close()
-                raise
+            return attempt(place, share)
         except OSError as error:
             if problem is None or isinstance(problem, ConnectionRefusedError):
                 problem = error  # 「沒有回應」比另一個位址的「拒絕連線」有用
-    raise _explained(address, port, problem) from problem
+    raise problem
+
+
+def _connect(make: type[SocketTransport], address: str, timeout: float, key: Key) -> Link:
+    host, port = parse_address(address)
+
+    def attempt(place: Address, share: float) -> Link:
+        until = time.monotonic() + share
+        transport = make(place, timeout, share)
+        try:
+            return greet(transport, timeout, key, max(until - time.monotonic(), 0.05))
+        except BaseException:
+            transport.close()
+            raise
+
+    try:
+        return try_each(host, port, make.kind, attempt)
+    except OSError as error:
+        raise _explained(address, port, error) from error
 
 
 def _explained(address: str, port: int, error: OSError) -> DeviceError:

@@ -137,7 +137,7 @@ class ChannelDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("新增通道" if channel is None else "修改通道")
-        self.resize(560, 480)
+        self.resize(600, 680 if driver.channel_settings else 480)
         self.channel = channel
         self._driver, self._taken = driver, taken
         self.name = QLineEdit()
@@ -186,10 +186,14 @@ class ChannelDialog(QDialog):
         buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        content = QWidget()
+        inner = QVBoxLayout(content)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.addLayout(rows)
+        inner.addWidget(self.form)
+        inner.addStretch(1)
         layout = QVBoxLayout(self)
-        layout.addLayout(rows)
-        layout.addWidget(self.form)
-        layout.addStretch(1)
+        layout.addWidget(_scrolled(content), 1)  # 設定較多的驅動，說明換行後會超過視窗的高度
         layout.addWidget(self.message)
         layout.addWidget(buttons)
         for box in (self.name, self.unit, self.low, self.high, self.pin):

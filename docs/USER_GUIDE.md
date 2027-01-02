@@ -365,6 +365,7 @@ with device.connect("AI0"):
 | 網路控制板（TCP） | `labcontrol.tcp` | IP 位址或主機名稱，例如 `192.168.1.50` | 不填，由控制板查得 |
 | 網路控制板（UDP） | `labcontrol.udp` | 同上 | 不填，由控制板查得 |
 | MQTT（只能讀取） | `labcontrol.mqtt` | 代理伺服器的 IP 位址或主機名稱 | 由使用者列出，見[由 MQTT 讀取感測器](#由-mqtt-讀取感測器) |
+| Modbus TCP（只能讀取） | `labcontrol.modbus_tcp` | IP 位址或主機名稱，例如 `192.168.1.30` | 由使用者列出；`settings` 有 `unit_id`（站號）與 `largest`（一次最多讀取），見[由 Modbus 讀取](#由-modbus-讀取) |
 | NI 擷取裝置 | `labcontrol.nidaqmx` | NI MAX 的裝置名稱，例如 `Dev1` | 不填，由裝置查得；`settings` 有 `wiring` 與 `largest`，見 [NI 擷取裝置](#ni-擷取裝置) |
 
 - **序列埠控制板**：`create_device` 會開啟連接埠讀取通道，控制板可能因此重新開機。檔案只記錄通道名稱，無法分辨相同型號的板子；校正屬於接在上面的感測器，換板子或感測器後須確認校正仍然適用。
@@ -471,6 +472,79 @@ while true; do mosquitto_pub -h 127.0.0.1 -t lab/tank/temperature -m 25.3; sleep
 | 已連上代理伺服器，但控制板沒有回應 | 檢查控制板的電源與主題，並在序列埠監控確認它已連上代理伺服器；代理伺服器不允許讀寫這個主題時也會如此 |
 | 不接受這個金鑰 | 確認兩端的金鑰相同，包含大小寫 |
 | 代理伺服器的其他訊息 | 見[由 MQTT 讀取感測器](#由-mqtt-讀取感測器) |
+
+### 由 Modbus 讀取
+
+> 只和同一台電腦的伺服器（pymodbus）測試過，沒有使用任何 PLC、變頻器或 I/O 模組，**尚未實機驗證**。這個驅動目前只能讀取。
+
+以 Modbus TCP 讀取 PLC、變頻器、電表與工業 I/O 模組。不需要另外安裝套件。裝置不會說明每個位址的意義，因此須依它的手冊填寫。
+
+1. 在裝置的設定開啟 Modbus TCP，並記下 IP 位址、站號與需要的暫存器。
+2. 在「裝置管理」按「新增…」，驅動選擇「Modbus TCP（只能讀取）」，位址填 `192.168.1.30`。號碼不是 502 時加在後面：`192.168.1.30:5020`。
+3. 填寫站號。直接以網路連接的裝置通常是 1 或 255；經由閘道時是後方裝置的站號。
+4. 按通道的「新增…」，填寫下表的欄位後儲存。
+5. 在「連接裝置…」選擇這個裝置設定，按「讀取通道」與「連線」。「讀取通道」只檢查設定；按「連線」時會讀取一次，位址或站號錯誤在這時就會指出。
+
+| 通道的欄位 | 填寫方式 |
+|---|---|
+| 單位與範圍 | 模型使用的 SI 單位，以及換算後可能出現的全部範圍。超出範圍的資料會被當成錯誤 |
+| 資料的種類 | 保持暫存器、輸入暫存器、線圈或離散輸入 |
+| 位址 | **由 0 開始**。手冊寫 `40001` 時是保持暫存器 0，`40101` 是 100，`30011` 是輸入暫存器 10。有些手冊直接寫由 0 開始的位址，讀到相鄰的內容時請差 1 再試 |
+| 資料型別 | 16、32 或 64 位元的整數，或浮點數；32 位元使用 2 個相連的暫存器，位址填第一個 |
+| 順序 | 一個數值使用多個暫存器時的排列。規格沒有規定，各家不同；數值大得不合理時先試 CDAB |
+| 第幾個位元 | 數位輸入來自暫存器中的一個位元時填寫，0 是最低的位元 |
+| 倍率、偏移 | 通道的值 ＝ 讀到的數字 × 倍率 ＋ 偏移，例如以 253 代表 25.3 時倍率是 0.1 |
+| 裝置的單位 | 和通道不同時填寫，例如通道是 K、裝置是 `degC`，在倍率與偏移之後換算 |
+
+數位輸入可以使用線圈、離散輸入，或一個暫存器中的位元；類比與計數使用暫存器，計數只能是整數。
+
+同樣的設定也可以用 Python 建立：
+
+```python
+from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
+from labcontrol.io.deviceconfig import DeviceConfig, create_device
+from labcontrol.io.drivers import ListedChannel, load_drivers
+
+temperature = ListedChannel(
+    ChannelSpec("T1", ChannelKind.ANALOG, Direction.INPUT, 250.0, 400.0, "K"),
+    {"address": 100, "scale": 0.1, "unit": "degC"},
+)
+config = DeviceConfig(
+    "水槽的溫度", "labcontrol.modbus_tcp", "127.0.0.1:5020", channels=(temperature,)
+)
+device = create_device(config, load_drivers().get(config.driver))
+with device.connect("T1"):
+    print(round(device.read().values["T1"], 2))  # 298.45
+```
+
+沒有裝置時，可以在另一個視窗執行下列程式練習，它在保持暫存器 100 提供 253；須先執行 `pip install "pymodbus>=3.17,<3.18"`：
+
+```python
+import asyncio
+from pymodbus.server import StartAsyncTcpServer
+from pymodbus.simulator import DataType, SimData, SimDevice
+
+device = SimDevice(1, SimData(100, values=[253], datatype=DataType.REGISTERS))
+asyncio.run(StartAsyncTcpServer(device, address=("127.0.0.1", 5020)))
+```
+
+- **不相連的位址分成多個要求**，依序讀取，合計不超過逾時時間。需要的位址最好相連，讀取較快；不同要求的數值不是同一時刻。沒有列出的位址不會讀取。
+- **一個數值不會分成兩次讀取**。但裝置的程式是否同時更新這些暫存器，須由裝置確認。
+- **不會沿用前一個值**：沒有回應、裝置拒絕、格式錯誤或連線中斷時，指出原因並停止執行，不會自動重新連線。
+- **無法發現裝置停止更新**：PLC 停止或感測器斷線時，暫存器可能仍是原來的值。重要的訊號請另外讀取裝置的狀態，或由裝置的程式提供會持續變化的計數。
+- **只用於受信任的網路**：Modbus TCP 沒有密碼也沒有加密。不要把裝置開放到網際網路。
+- 不支援輸出、Modbus RTU、經由 TCP 傳送的 RTU，以及加密的 Modbus。
+
+| 訊息 | 處理方式 |
+|---|---|
+| 拒絕連線 | 裝置沒有開啟 Modbus TCP、號碼不同，或只接受特定的電腦 |
+| 對方中斷了連線 | 許多裝置只接受少數的連線，先關閉其他使用它的程式 |
+| 沒有回應 | 檢查站號；要求較多時加長逾時時間 |
+| 沒有這個位址，或不能一次讀取這個範圍（例外碼 2） | 檢查位址是否由 0 開始，以及資料的種類。位址都正確時，減少「一次最多讀取」，有些裝置不能跨越區塊讀取 |
+| 不支援這個功能（例外碼 1） | 改用另一種資料，例如把保持暫存器改為輸入暫存器 |
+| 閘道後方的裝置沒有回應（例外碼 11） | 檢查站號、接線與通訊速率 |
+| 由內容（0x41C8 0x0000）換算後超出範圍 | 括號中是裝置傳回的內容，用來和手冊比對型別與順序 |
+| 不是 Modbus TCP 的格式 | 號碼屬於其他服務，或裝置使用經由 TCP 傳送的 RTU |
 
 ### 遠端節點
 
