@@ -145,6 +145,7 @@ def direct_writes(source: str, package: str) -> list[int]:
 def test_only_the_safety_layer_writes_to_devices():
     # 其他檔案改為呼叫 SafeOutputs.write 時，逐一確認對象後列在這裡。
     # board.py 是控制板的驅動，由 Device.write 呼叫；serial_port.py 寫入的是傳輸層。
+    # node.py 呼叫的是 SafeOutputs.write。
     # calibration.py 也是裝置，同樣由 Device.write 呼叫，換算後交給原本的裝置。
     # deviceconfig.py 寫入的是設定檔，不是裝置。
     reviewed = {
@@ -152,6 +153,7 @@ def test_only_the_safety_layer_writes_to_devices():
         Path("io/safety.py"),
         Path("io/safetygroup.py"),
         Path("io/board.py"),
+        Path("io/node.py"),
         Path("io/serial_port.py"),
         Path("io/calibration.py"),
         Path("engine/realtime.py"),

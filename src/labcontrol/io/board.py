@@ -24,7 +24,7 @@ from labcontrol.io.device import (
     Reading,
     Watchdog,
 )
-from labcontrol.io.protocol import ControllerInfo, Welcome
+from labcontrol.io.protocol import NODE, ControllerInfo, Welcome
 
 WATCHDOG_MARGIN = 0.25
 """看門狗比電腦端的命令時限多幾秒，讓電腦先處理。"""
@@ -69,6 +69,8 @@ class BoardDevice(Device):
     ) -> None:
         super().__init__(f"{welcome.board}（{address}）", channels, timeout=timeout)
         self.welcome = welcome
+        if welcome.firmware.startswith(NODE):
+            self.watchdog = Watchdog("遠端節點", MAX_COMMAND_TIMEOUT, WATCHDOG_MARGIN)
         self._indices = {channel.name: index for index, channel in enumerate(self.channels)}
         self._counters = {
             self._indices[c.name]: c.minimum for c in self.channels if c.kind is ChannelKind.COUNTER

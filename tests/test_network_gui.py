@@ -11,6 +11,7 @@ from test_device_manager import write
 from test_device_secrets_gui import agree, read, select, show
 from test_lockstep import pi_loop
 from test_main_window import WAIT, errors, save  # noqa: F401
+from test_node import Running
 
 from labcontrol.apps.board import BoardChoice
 from labcontrol.apps.devicelibrary import DeviceLibrary
@@ -21,6 +22,7 @@ from labcontrol.gui.device_editor import DeviceEditor
 from labcontrol.io.device import Device
 from labcontrol.io.drivers import Driver, DriverRegistry, Target
 from labcontrol.io.network import TcpDriver, UdpDriver
+from labcontrol.io.simulated import SimulatedDevice
 
 NAMES = {"tcp": "網路控制板（TCP）", "udp": "網路控制板（UDP）"}
 
@@ -113,6 +115,45 @@ def test_whole_flow_with_the_mouse(window, qtbot, board, drivers, tmp_path, monk
     qtbot.waitUntil(lambda: board.firmware.outputs["AO0"] == 2.0, timeout=WAIT)
     click(qtbot, bar.stop_button)
     qtbot.waitUntil(lambda: board.firmware.outputs["AO0"] == 0.5, timeout=WAIT)
+
+
+def test_remote_node_with_the_mouse(window, qtbot, drivers, tmp_path, monkeypatch):  # noqa: F811
+    """以相同的驅動連接遠端節點：標示由節點保護，輸出與緊急停止送到節點的裝置。"""
+    monkeypatch.setenv("LABCONTROL_DEVICES", str(tmp_path / "devices"))
+    monkeypatch.setattr(device_dialog, "load_drivers", lambda: drivers)
+    assert window.open_file(save(tmp_path / "a.lcmodel", loop, stop_time="1000"))
+    local = SimulatedDevice("實驗台")
+    local.set_input("AI0", 1.5)
+    running = Running(local, outputs=["AO0"])
+    failures = []
+
+    def act(dialog):
+        try:
+            select(dialog, NAMES["tcp"])
+            write(qtbot, dialog.sources.address.lineEdit(), running.address)
+            write(qtbot, dialog.sources.secrets["key"], TEXT)
+            read(qtbot, dialog)
+            enter(dialog, AO0=LIMITS["AO0"])
+            assert "由遠端節點送出安全值" in dialog.watchdog.text()
+            click(qtbot, dialog.connect_button)
+        except BaseException as error:
+            failures.append(error)
+            dialog.reject()
+
+    try:
+        set_up(qtbot, window, act)
+        if failures:
+            raise failures[0]
+        bar = window.device_bar
+        qtbot.waitUntil(lambda: bar.connected and bar.connection.status.busy == "", timeout=WAIT)
+        assert local.output("AO0") == 0.5
+        window.run_action.trigger()
+        agree(qtbot, window)
+        qtbot.waitUntil(lambda: local.output("AO0") == 2.0, timeout=WAIT)
+        click(qtbot, bar.stop_button)
+        qtbot.waitUntil(lambda: local.output("AO0") == 0.5, timeout=WAIT)
+    finally:
+        running.end()
 
 
 def test_device_manager_checks_the_address(qtbot, drivers):

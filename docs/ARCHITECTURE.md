@@ -13,7 +13,7 @@
 | `engine` | 編譯、排程、求解器、即時執行 | 編譯、排程、定步長與變步長求解、離散與多取樣率、零交越、記錄、執行緒與倍速控制、執行中調整參數與讀取資料、軟即時執行、線性化與平衡點（`engine/linearization.py`、`engine/slopes.py`）已實作 |
 | `blocks` | 模組庫 | 內建模組清單與模組庫載入、訊號源、數學、邏輯路由、連續動態、離散動態、非線性、輸出、控制器、訊號處理、致動、感測器的共同特性、編碼器、機械（質量、慣量、連接元件、傳動、滑塊曲柄、單擺與滑車）、電路、馬達、流體、氣壓、熱、自訂與硬體 I/O 模組已實作；連續與離散共用的線性系統計算在 `blocks/linear.py` |
 | `analysis` | 數值運算、控制設計、系統識別、訊號處理 | 工作區與工作區檔（`analysis/workspace.py`、`analysis/workspacefile.py`）、變數換成曲線（`analysis/curves.py`）、線性代數（`analysis/linear.py`）、曲線擬合（`analysis/fitting.py`、`analysis/expression_fitting.py`）、內插（`analysis/interpolation.py`）、常微分方程式（`analysis/ode.py`）、最佳化（`analysis/optimization.py`）、濾波器設計（`analysis/filters.py`、`analysis/sampling.py`）、頻譜分析（`analysis/spectrum.py`）、線性系統（`analysis/systems.py`）、系統的組合與最小實現（`analysis/interconnection.py`）、頻域分析（`analysis/frequency.py`）、時域分析（`analysis/timeresponse.py`）、根軌跡（`analysis/rootlocus.py`）、系統識別（`analysis/identification.py`）、讀取影片（`analysis/video.py`）、標記追蹤（`analysis/tracking.py`）、誤差比對（`analysis/comparison.py`）、速度與死區的估計（`analysis/positioning.py`）、文字檔的匯入（`analysis/textfile.py`、`analysis/importing.py`）、主控台的執行（`analysis/console.py`、`analysis/console_worker.py`）已實作；其餘未實作 |
-| `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/simulated_firmware.py`）已實作；序列埠與網路驅動（`io/drivers.py`、`io/board.py`、`io/serial_port.py`、`io/network.py`）已實作 |
+| `io` | 硬體抽象層、驅動外掛、模擬裝置、安全管理 | 硬體抽象層（`io/device.py`）、模擬裝置（`io/simulated.py`）、安全管理（`io/safety.py`）與通訊協定（`io/protocol.py`、`io/client.py`、`io/responder.py`、`io/simulated_firmware.py`）已實作；序列埠與網路驅動（`io/drivers.py`、`io/board.py`、`io/serial_port.py`、`io/network.py`）與遠端節點（`io/node.py`）已實作 |
 | `core` | 訊號、參數、單位、模型圖、檔案格式、錯誤 | 錯誤、模組介面、參數規格、訊號型別、單位換算、算式（`core/expression.py`）、模組註冊與外掛載入、模型圖、模型檔已實作 |
 
 - 只有 `gui` 可以使用 PySide6 與 pyqtgraph，因此模擬引擎能在沒有桌面環境的樹莓派上執行。
@@ -1336,6 +1336,17 @@ M6-0 決定。質量與慣量（M6-3a，摩擦在 M6-3c）、彈簧、阻尼與�
 - **位址**：在通訊之前檢查。`192.168.5` 這類寫法會被作業系統解讀成 `192.168.0.5`，因此拒絕；廣播與群播位址也拒絕。
 - **驅動的說明**：`Driver.place`、`example` 與 `searchable` 決定介面上欄位的名稱、例子，以及是否顯示「重新列出」；`check_address` 讓「裝置管理」在存檔前指出位址的錯誤。
 - **同一塊控制板**：以 TCP 與 UDP、或以名稱與 IP 位址各選一次時，介面無法得知是同一塊；後連線的會取代先前的，先前的回報連線中斷，輸出回到安全值。
+
+### 遠端節點（已實作，尚未實機驗證）
+
+`io/node.py` 讓另一台電腦使用這台電腦的裝置。`Node` 是通訊協定的裝置端，`NodeServer` 負責 TCP 或 UDP；命令是 `labcontrol node`，用法見[使用說明](USER_GUIDE.md#遠端節點)，和控制板不同的地方見 [PROTOCOL 第 11 節](PROTOCOL.md#11-遠端節點)。
+
+- **沿用控制板的協定**，而不是另外定義：身分驗證、序號、看門狗與電腦端的驅動都已經測試過，圖形介面也不必修改。代價是數值只有單精度，一次最多選用 25 個通道，且不能由節點執行模型。
+- **裝置端的規則只有一份**：連線代碼、序號與身分驗證移到 `io/responder.py`，由模擬的韌體與節點共用；C++ 的韌體仍和模擬的韌體逐一比對。
+- **輸出經由節點的 `SafeOutputs`**，因此時限由它的背景執行緒檢查，主迴圈等待裝置時仍有效；節點當掉時由裝置的看門狗處理。全部是安全值時節點的輸出保持關閉，收到其他的值才啟用，所以仍由操作者在介面上決定。
+- **上下限與變化率由電腦端負責**，節點只確認裝置的範圍，並以 `--output` 決定提供哪些輸出，預設沒有。
+- **裝置的錯誤**：逾時時不回應，電腦才會視為「不知道是否執行」；其他錯誤附上原因。輸出沒有確認回到安全值時，改選其他通道之前須先重新開啟裝置並確認，否則沒有選用的輸出會停在先前的值。
+- **相同的設定不重新開啟裝置**：電腦在連線期間每 0.25 到 1 秒重送，會重置的控制板要幾秒才能開啟，每次都重新開啟就永遠來不及回應。
 
 ### 控制板韌體（已實作，尚未實機驗證）
 

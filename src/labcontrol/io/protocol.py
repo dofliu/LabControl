@@ -79,6 +79,7 @@ class RejectCode(IntEnum):
     RESULT = 10
     CONFLICT = 11
     IDENTITY = 12
+    DEVICE = 13
 
     @property
     def label(self) -> str:
@@ -95,7 +96,12 @@ class RejectCode(IntEnum):
             10: "控制器的輸出不是有限的數值",
             11: "選用的通道共用硬體，不能同時使用",
             12: "沒有證明身分，或金鑰不同",
+            13: "遠端節點無法使用它的裝置",
         }[self.value]
+
+
+NODE = "node"
+"""遠端節點在 ``Welcome.firmware`` 填入的開頭，用來和控制板區別。"""
 
 
 class PayloadError(ValueError):

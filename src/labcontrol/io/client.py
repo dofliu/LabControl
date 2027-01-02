@@ -255,10 +255,18 @@ class Client:
 
     def _rejected(self, payload: bytes, request: int) -> DeviceError:
         try:
-            (value,) = payload
-            code = RejectCode(value)
-        except ValueError:
+            code = RejectCode(payload[0])
+            if len(payload) > 1 and code is not RejectCode.DEVICE:
+                raise ValueError
+        except (ValueError, IndexError):
             return self._bad_data("拒絕要求，但原因不明")
+        if code is RejectCode.DEVICE:
+            detail = payload[1:].decode(errors="replace")
+            detail = "".join(c for c in detail if c.isprintable())
+            return DeviceLostError(
+                f"遠端節點無法使用它的裝置{f'（{detail}）' if detail else ''}",
+                fix="查看節點的畫面，檢查接在那台電腦上的裝置與電源，再重新連線",
+            )
         if code is RejectCode.SESSION:
             return DeviceLostError(
                 "裝置不認得目前的連線，可能已經重新啟動，或由其他程式連線",

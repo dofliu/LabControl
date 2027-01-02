@@ -5,12 +5,15 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import getpass
 import hashlib
 import importlib
 import importlib.metadata
 import io
 import json
+import os
 import platform
+import signal
 import sys
 import warnings
 from collections.abc import Iterable, Sequence
@@ -369,6 +372,78 @@ def _connect_board(args: argparse.Namespace, lockstep: Lockstep) -> Device:
     return device.connect()
 
 
+# --- 遠端節點 ---
+
+NODE_KEY = "LABCONTROL_NODE_KEY"
+
+
+def _node_key() -> str:
+    """節點的金鑰；不可由參數提供，因為同一台電腦的其他使用者看得到執行中的命令。"""
+    key = os.environ.get(NODE_KEY, "")
+    if not key and sys.stdin is not None and sys.stdin.isatty():
+        key = getpass.getpass("節點的金鑰（不顯示）：")
+    if not key:
+        raise LabControlError(
+            "節點需要金鑰",
+            fix=f"設定環境變數 {NODE_KEY}，或在終端機執行後輸入；產生的方法見使用說明的「遠端節點」",
+        )
+    return key
+
+
+def _node(args: argparse.Namespace) -> int:
+    from labcontrol.io.authentication import Key
+    from labcontrol.io.deviceconfig import SUFFIX, create_device, load_config
+    from labcontrol.io.drivers import load_drivers
+    from labcontrol.io.node import Node, NodeServer
+
+    def show(text: str) -> None:
+        # 終端機可能已經關閉；顯示失敗不可妨礙送出安全值。
+        with contextlib.suppress(OSError, ValueError):
+            print(visible(text), flush=True)
+
+    key = Key(_node_key())
+    drivers = load_drivers(simulated=True)
+    if args.device.lower().endswith(SUFFIX):
+        config = load_config(args.device)
+        device = create_device(config, drivers.get(config.driver))
+    else:
+        device = drivers.get("labcontrol.serial").identify(args.device)
+
+    stopping = []
+
+    def stop(*_: object) -> None:
+        stopping.append(True)
+
+    # 關閉終端機或 SSH 中斷時（SIGHUP）也要先送出安全值。
+    names = ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK")
+    signals = [getattr(signal, name) for name in names if hasattr(signal, name)]
+    node = Node(device, key, outputs=args.output, log=show)
+    with NodeServer(node, host=args.listen, port=args.port, udp=args.udp) as server:
+        before = {number: signal.signal(number, stop) for number in signals}
+        try:
+            show(f"提供 {device.name}（{device.verification_label()}）")
+            for channel in node.channels:
+                show(f"  {channel.name}：{channel.label}")
+            if not args.output:
+                show("只能讀取；要提供輸出時，以 --output 逐一指定通道")
+            else:
+                show(f"看門狗：{device.describe_watchdog()}")
+                show("[注意] 這個程式不能取代實體急停；會動作的設備須另有可直接切斷動力的開關")
+            if server.local_only:
+                show("只接受這台電腦的連線；要讓其他電腦連接，以 --listen 指定這台電腦的 IP 位址")
+            else:
+                show("[注意] 內容沒有加密，只能用於受信任的網路")
+            show(f"等待連線：{server.address}（{'UDP' if args.udp else 'TCP'}），按 Ctrl+C 結束")
+            server.serve(lambda: bool(stopping))
+            show("正在結束…")
+            server.close()
+        finally:
+            for number, handler in before.items():
+                signal.signal(number, handler)
+    show("已結束，裝置已關閉")
+    return 0
+
+
 def _controller(args: argparse.Namespace) -> int:
     from labcontrol.apps.controller_code import (
         UNO_MEMORY,
@@ -472,6 +547,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="配合實際時間執行，並顯示週期、抖動與逾時；須加上 --controller",
     )
 
+    node = commands.add_parser("node", help="遠端節點：把這台電腦的裝置經由網路提供給另一台電腦")
+    node.add_argument(
+        "device", metavar="裝置", help="裝置設定檔（.lcdevice），或序列埠控制板的位置，例如 COM3"
+    )
+    node.add_argument(
+        "--output",
+        metavar="通道",
+        action="append",
+        default=[],
+        help="允許另一台電腦使用的輸出，可以重複；省略時只能讀取",
+    )
+    node.add_argument(
+        "--listen",
+        metavar="IP",
+        default="127.0.0.1",
+        help="接受連線的位址，預設只接受這台電腦；0.0.0.0 代表全部的網路介面",
+    )
+    node.add_argument("--port", metavar="號碼", type=int, default=28500, help="預設為 28500")
+    node.add_argument("--udp", action="store_true", help="使用 UDP，預設是 TCP")
+
     controller = commands.add_parser("controller", help="把模型中的子系統轉成控制板的 C++ 程式")
     controller.add_argument("model", metavar="模型檔")
     controller.add_argument("subsystem", metavar="子系統", help="名稱；在內層時寫成「外層 › 內層」")
@@ -504,6 +599,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _show_parts(args.text, args.folder, args.detail)
             case "check":
                 return _check(args)
+            case "node":
+                return _node(args)
             case "controller":
                 return _controller(args)
             case "run":

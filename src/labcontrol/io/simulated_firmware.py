@@ -7,35 +7,30 @@
 from __future__ import annotations
 
 import math
-import secrets
 import struct
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol
 
-from labcontrol.io.authentication import Key, Seal, new_nonce, same
+from labcontrol.io.authentication import Key
 from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
 from labcontrol.io.protocol import (
-    REPLY,
     VERSION,
     ControllerInfo,
     Decoder,
-    Frame,
     MessageType,
     PayloadError,
     RejectCode,
     Welcome,
-    encode,
     pack_channel,
     pack_reading,
     pack_results,
-    unpack_claim,
     unpack_items,
     unpack_setup,
     unpack_step,
-    unsealed,
 )
+from labcontrol.io.responder import Refused, Responder
 from labcontrol.io.simulated import GENERIC_CHANNELS
 
 MAX_READ = 30
@@ -54,13 +49,7 @@ class SimulatedController(Protocol):
     def step(self, inputs: Sequence[float]) -> Sequence[float]: ...
 
 
-class _Refused(Exception):
-    def __init__(self, code: RejectCode) -> None:
-        super().__init__(code.label)
-        self.code = code
-
-
-class SimulatedFirmware:
+class SimulatedFirmware(Responder):
     """一塊模擬的控制板。
 
     ``receive`` 收到位元組並傳回要送出的位元組；``poll`` 檢查看門狗，實際的韌體在主迴圈中
@@ -101,15 +90,7 @@ class SimulatedFirmware:
         self._decoder = Decoder(sealed=self._key is not None)
         self._local_decoder = Decoder()
         self._start = self._clock()
-        self._token = secrets.randbits(32) if salt is None else salt
-        # 來源是否須證明身分；以及電腦的亂數與配給的代碼
-        self._offers: dict[bool, tuple[int, int]] = {}
-        self._session = 0
-        self._sequence = 0
-        self._secured = False
-        self._seal: Seal | None = None  # 目前連線的識別碼；沒有時是不必證明身分的連線
-        self._offer_sequence = 0  # 以下用於還沒有證明身分的連線
-        self._challenge: bytes | None = None
+        self._restart(salt)
         self._selected: dict[int, float] = {}  # 選用的通道與安全值
         self._driven: dict[int, float] = {}
         self._parked: dict[int, float] = {}  # 先前的設定留下、停在安全值的輸出
@@ -141,90 +122,13 @@ class SimulatedFirmware:
         key = None if local else self._key
         return b"".join(self._handle(frame, key) for frame in decoder.feed(data))
 
-    def _handle(self, frame: Frame, key: Key | None) -> bytes:
-        """``key`` 是這個來源須使用的金鑰；不必證明身分時是 None。"""
-        seal: Seal | None = None
-        secured = key is not None
-
-        def reply(kind: int, payload: bytes, session: int = frame.session) -> bytes:
-            return encode(Frame(kind, session, frame.sequence, payload, self._version), seal)
-
-        if frame.type >= REPLY:
-            return b""  # 不回應「回應」，避免兩端互相觸發
-        if frame.version != self._version:
-            return reply(MessageType.REJECT, bytes([RejectCode.VERSION]))
-        if frame.type == MessageType.HELLO:
-            return reply(MessageType.HELLO | REPLY, self._welcome(), self._offered(frame.sequence, secured))
-        if key is not None and secured in self._offers:
-            if frame.session == self._offers[secured][1]:
-                return self._identify(key, frame, reply)
-        if not self._recognized(frame.session, secured):
-            return reply(MessageType.REJECT, bytes([RejectCode.SESSION]))
-        if self._seal is not None:
-            opened = unsealed(frame, self._seal)
-            if opened is None:  # 不是由證明過身分的電腦送出；不可更新序號，否則之後的命令會被略過
-                return b""
-            frame, seal = opened, self._seal
-        if frame.sequence <= self._sequence:
-            return b""  # 重複或較晚到達的舊要求
-        self._sequence = frame.sequence
-        try:
-            return reply(frame.type | REPLY, self._execute(frame.type, frame.payload))
-        except _Refused as refused:
-            return reply(MessageType.REJECT, bytes([refused.code]))
-        except PayloadError:
-            return reply(MessageType.REJECT, bytes([RejectCode.PAYLOAD]))
-
     # 連線
 
     def _welcome(self) -> bytes:
         return Welcome(len(self.channels), "模擬控制板", "simulated").pack()
 
-    def _offered(self, nonce: int, secured: bool) -> int:
-        """配給新的連線代碼；相同的亂數是重送，配給相同的代碼。"""
-        if secured not in self._offers or self._offers[secured][0] != nonce:
-            self._token = (self._token + 1) & 0xFFFFFFFF or 1
-            self._offers[secured] = (nonce, self._token)
-            if secured:
-                self._offer_sequence, self._challenge = 0, None
-        return self._offers[secured][1]
-
-    def _identify(self, key: Key, frame: Frame, reply: Callable[[int, bytes], bytes]) -> bytes:
-        """還沒有證明身分的連線。這裡的任何要求都不影響使用中的連線，直到證明成功。"""
-        if frame.sequence <= self._offer_sequence:
-            return b""
-        self._offer_sequence = frame.sequence
-        if frame.type == MessageType.CHALLENGE and not frame.payload:
-            self._challenge = new_nonce()
-            return reply(frame.type | REPLY, self._challenge)
-        # 每個亂數只能嘗試一次，因此先前的證明不能重送，也不能對同一個亂數反覆嘗試。
-        challenge, self._challenge = self._challenge, None
-        if frame.type != MessageType.PROVE or challenge is None:
-            return reply(MessageType.REJECT, bytes([RejectCode.IDENTITY]))
-        try:
-            nonce, proof = unpack_claim(frame.payload)
-        except PayloadError:
-            return reply(MessageType.REJECT, bytes([RejectCode.PAYLOAD]))
-        if not same(key.client_proof(frame.session, challenge, nonce), proof):
-            return reply(MessageType.REJECT, bytes([RejectCode.IDENTITY]))
-        self._recognized(frame.session, True)
-        self._sequence = frame.sequence
-        self._seal = key.seal(frame.session, challenge, nonce)
-        return reply(frame.type | REPLY, key.device_proof(frame.session, challenge, nonce))
-
-    def _recognized(self, session: int, secured: bool) -> bool:
-        """第一次使用新的代碼時才取代先前的連線，因此延遲的 HELLO 不會中斷使用中的連線。
-
-        由 USB 建立的連線不能由網路使用，反過來也一樣。
-        """
-        if secured in self._offers and session == self._offers[secured][1]:
-            self._session = session
-            self._secured = secured
-            self._sequence = 0
-            self._seal = None  # 證明身分之後才設定
-            del self._offers[secured]
-            self._next, self._results = None, b""  # 不可接續其他程式留下的狀態
-        return session == self._session and session != 0 and secured == self._secured
+    def _taken_over(self) -> None:
+        self._next, self._results = None, b""  # 不可接續其他程式留下的狀態
 
     # 要求
 
@@ -256,24 +160,24 @@ class SimulatedFirmware:
             return self._reset_controller(payload)
         if kind == MessageType.STEP:
             return self._step_controller(payload)
-        raise _Refused(RejectCode.TYPE)
+        raise Refused(RejectCode.TYPE)
 
     def _setup(self, payload: bytes) -> bytes:
         watchdog, selected = unpack_setup(payload)
         if watchdog == 0:
-            raise _Refused(RejectCode.VALUE)
+            raise Refused(RejectCode.VALUE)
         checked: list[ChannelSpec] = []
         for index, safe in selected.items():
             channel = self._channel(index)
             for other in checked:
                 if not set(other.pins).isdisjoint(channel.pins):
-                    raise _Refused(RejectCode.CHANNEL)
+                    raise Refused(RejectCode.CHANNEL)
                 if self._conflict(other, channel):
-                    raise _Refused(RejectCode.CONFLICT)
+                    raise Refused(RejectCode.CONFLICT)
             checked.append(channel)
             if channel.direction is Direction.INPUT:
                 if safe != 0:
-                    raise _Refused(RejectCode.VALUE)
+                    raise Refused(RejectCode.VALUE)
             else:
                 self._check_value(channel, safe)
         # 先前的輸出停在原本的安全值；新的腳位等到第一次寫入才驅動。
@@ -304,7 +208,7 @@ class SimulatedFirmware:
             # 只有把全部輸出都確認為安全值，才能恢復接受命令。
             safe = all(value == self._selected[index] for index, value in values.items())
             if not (safe and values.keys() >= self._driven.keys()):
-                raise _Refused(RejectCode.WATCHDOG)
+                raise Refused(RejectCode.WATCHDOG)
             self.tripped = False
         self._driven.update(values)
         self._written = self._clock()
@@ -321,7 +225,7 @@ class SimulatedFirmware:
             self._controller is None
             or int.from_bytes(payload, "little") != self._controller.info.id
         ):
-            raise _Refused(RejectCode.CONTROLLER)
+            raise Refused(RejectCode.CONTROLLER)
         self._controller.reset()
         self._next, self._results = 0, b""
         return b""
@@ -329,21 +233,21 @@ class SimulatedFirmware:
     def _step_controller(self, payload: bytes) -> bytes:
         number, inputs = unpack_step(payload, self._controller_info.inputs)
         if self._results is None:
-            raise _Refused(RejectCode.RESULT)
+            raise Refused(RejectCode.RESULT)
         if self._next is None:
-            raise _Refused(RejectCode.STEP)
+            raise Refused(RejectCode.STEP)
         if number == self._next - 1:
             return self._results  # 重送：傳回原來的結果，不再計算一次
         if number != self._next:
-            raise _Refused(RejectCode.STEP)
+            raise Refused(RejectCode.STEP)
         if not all(math.isfinite(value) for value in inputs):
-            raise _Refused(RejectCode.VALUE)
+            raise Refused(RejectCode.VALUE)
         assert self._controller is not None  # 重設時已確認
         outputs = [_single(value) for value in self._controller.step(inputs)]
         self._next += 1
         if not all(math.isfinite(value) for value in outputs):
             self._results = None  # 狀態可能已經不正確，須重設才能繼續
-            raise _Refused(RejectCode.RESULT)
+            raise Refused(RejectCode.RESULT)
         self._results = pack_results(outputs)
         return self._results
 
@@ -352,13 +256,13 @@ class SimulatedFirmware:
 
     def _channel(self, index: int) -> ChannelSpec:
         if index >= len(self.channels):
-            raise _Refused(RejectCode.CHANNEL)
+            raise Refused(RejectCode.CHANNEL)
         return self.channels[index]
 
     def _require(self, index: int, direction: Direction) -> ChannelSpec:
         channel = self._channel(index)
         if index not in self._selected or channel.direction is not direction:
-            raise _Refused(RejectCode.CHANNEL)
+            raise Refused(RejectCode.CHANNEL)
         return channel
 
     @staticmethod
@@ -369,7 +273,7 @@ class SimulatedFirmware:
             valid = _single(channel.minimum) <= value <= _single(channel.maximum)
             valid = valid or channel.stops(value)
         if not valid:
-            raise _Refused(RejectCode.VALUE)
+            raise Refused(RejectCode.VALUE)
 
     def _measure(self, index: int, now: float) -> float:
         channel = self.channels[index]

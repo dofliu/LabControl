@@ -28,7 +28,7 @@ from test_firmware import (
     reference_of,
 )
 
-from labcontrol.io import simulated_firmware
+from labcontrol.io import responder
 from labcontrol.io.authentication import Key, KeyFormatError, new_key
 from labcontrol.io.client import Client, IdentityError
 from labcontrol.io.device import (
@@ -128,7 +128,7 @@ def test_random_computers_match_the_reference(board, seed, monkeypatch):
     """USB、兩個網路連線與錯誤的金鑰同時使用：回應、輸出與看門狗都和參考實作相同。"""
     rng = random.Random(seed)
     source = nonces()
-    monkeypatch.setattr(simulated_firmware, "new_nonce", lambda: next(source))
+    monkeypatch.setattr(responder, "new_nonce", lambda: next(source))
     reference = reference_of(board)
     reference._key = Key(TEXT)
     reference.reset(7)
