@@ -258,6 +258,8 @@ class Sources(QWidget):
 
     ``simulated`` 是 None 時只選擇實機的位置，不讀取通道，由使用者的下一個動作連接。
     ``library`` 中的裝置設定也可以選擇；位址以設定為準，不能在這裡修改。
+
+    驅動需要的密碼在這裡輸入，只交給驅動，不放入 ``Selection``，也不存檔。
     """
 
     changed = Signal()  # ``device`` 或說明有改變
@@ -312,8 +314,12 @@ class Sources(QWidget):
         place.addWidget(self.list_button)
         place.addWidget(self.read_button)
         self.read_button.setVisible(simulated is not None)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        self.secrets: dict[str, QLineEdit] = {}  # 驅動需要的密碼
+        self._secret_area: QWidget | None = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        layout = QHBoxLayout()
+        outer.addLayout(layout)
         self.title = QLabel("裝置")
         layout.addWidget(self.title)
         layout.addWidget(self.kind)
@@ -328,6 +334,7 @@ class Sources(QWidget):
         same = self.saved is None or self.saved.digest == setup.digest
         self.restored = index >= 0 and same
         self._use_saved()
+        self._show_secrets()
         if self.restored and setup.device is not None:
             self._device, self._read_from = setup.device, (setup.driver, setup.address)
         self._timer = QTimer(self)
@@ -398,8 +405,46 @@ class Sources(QWidget):
         self.address.clear()
         self.address.setEditText("")
         self._use_saved()
+        self._show_secrets()
         self._list()
         self._update()
+
+    def _show_secrets(self) -> None:
+        """依選擇的驅動換成空白的欄位，因此密碼不會交給別的驅動。"""
+        if self._secret_area is not None:
+            self.layout().removeWidget(self._secret_area)
+            self._secret_area.hide()
+            self._secret_area.deleteLater()
+        self._secret_area, self.secrets = None, {}
+        driver = self.driver
+        if self.saved is not None and self._unusable is None:
+            driver = driver_of(self.saved.config, self._drivers)
+        if driver is None or not driver.secrets:
+            return
+        self._secret_area = QWidget()
+        rows = QFormLayout(self._secret_area)
+        rows.setContentsMargins(0, 0, 0, 0)
+        for secret in driver.secrets:
+            box = self.secrets[secret.name] = QLineEdit()
+            box.setEchoMode(QLineEdit.EchoMode.Password)
+            box.setAccessibleName(visible(secret.label))
+            box.setPlaceholderText(f"留白時使用環境變數 {secret.variable(driver.type_id)}")
+            box.setToolTip("只用於這次連線，不會存檔")
+            box.textEdited.connect(self._secret_edited)
+            note = "" if secret.required else "（可不填）"
+            rows.addRow(plain_label(f"{visible(secret.label)}{note}"), box)
+        self.layout().addWidget(self._secret_area)
+        self._secret_area.show()  # 視窗已經顯示時，不會立即出現
+
+    def _secret_edited(self) -> None:
+        """先前以別的密碼讀取的裝置不再使用。"""
+        self._device = self._read_from = self._failure = None
+        self._update()
+
+    @property
+    def given_secrets(self) -> dict[str, str]:
+        """使用者輸入的密碼；留白的由環境變數取得。"""
+        return {name: box.text() for name, box in self.secrets.items() if box.text()}
 
     def _use_saved(self) -> None:
         """檢查選擇的裝置設定；模擬裝置不通訊，因此直接產生。"""
@@ -415,9 +460,10 @@ class Sources(QWidget):
         if self.practising:
             self._device, self._read_from = self._create(saved.config), self.key
 
-    def _create(self, config: DeviceConfig) -> Device:
+    def _create(self, config: DeviceConfig, secrets: Mapping[str, str] | None = None) -> Device:
         """不套用校正，由對話框處理，因此可以修改。"""
-        return create_device(replace(config, calibrations={}), driver_of(config, self._drivers))
+        driver = driver_of(config, self._drivers)
+        return create_device(replace(config, calibrations={}), driver, secrets)
 
     def spare(self) -> Device:
         """用來讀取校正點的裝置。模擬的裝置會被改變讀值，因此另外產生一個。"""
@@ -448,9 +494,12 @@ class Sources(QWidget):
     def _read(self) -> None:
         driver, saved, (_, address) = self.driver, self.saved, self.key
         self._read_from = self.key
+        secrets = self.given_secrets
 
         def read() -> Device:
-            return driver.identify(address) if saved is None else self._create(saved.config)
+            if saved is None:
+                return driver.identify(address, secrets=secrets)
+            return self._create(saved.config, secrets)
 
         # 關閉對話框時還在進行的讀取也要等，否則連接埠仍被佔用。
         Sources._latest = self._reading = Lookup(read, self._latest)
@@ -481,6 +530,8 @@ class Sources(QWidget):
         self._place_label.setText("連接埠" if saved is None else "位址")
         self.kind.setEnabled(not reading)
         self.address.setEnabled(not reading and saved is None)
+        if self._secret_area is not None:
+            self._secret_area.setEnabled(not reading)
         self.list_button.setVisible(saved is None)
         self.list_button.setEnabled(not reading and self._listing is None)
         self.read_button.setEnabled(

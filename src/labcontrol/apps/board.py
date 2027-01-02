@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from labcontrol.apps.checking import prepare
 from labcontrol.apps.background import Lookup
+from labcontrol.apps.checking import prepare
 from labcontrol.apps.lockstep import Lockstep
 from labcontrol.core.hierarchy import Subsystem
 from labcontrol.core.model import Model
@@ -61,15 +62,17 @@ class BoardLink:
     ``info`` 是連接時控制板上的控制器程式，None 表示沒有。連線中斷後不自動重新連接。
     """
 
-    def __init__(self, driver: Driver, address: str) -> None:
+    def __init__(
+        self, driver: Driver, address: str, secrets: Mapping[str, str] | None = None
+    ) -> None:
         self.address = address
         self.verification = driver.device.verification_label()
         self.info: ControllerInfo | None = None
-        self._opening: Lookup[Device] = Lookup(lambda: self._open(driver))
+        self._opening: Lookup[Device] = Lookup(lambda: self._open(driver, secrets))
         self._closing: Lookup[None] | None = None
 
-    def _open(self, driver: Driver) -> Device:
-        device = driver.identify(self.address).connect()
+    def _open(self, driver: Driver, secrets: Mapping[str, str] | None) -> Device:
+        device = driver.identify(self.address, secrets=secrets).connect()
         try:
             self.info = device.controller()
         except BaseException:

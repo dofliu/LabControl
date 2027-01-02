@@ -14,6 +14,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol
 
+from labcontrol.io.authentication import Key, Seal, new_nonce, same
 from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
 from labcontrol.io.protocol import (
     REPLY,
@@ -29,9 +30,11 @@ from labcontrol.io.protocol import (
     pack_channel,
     pack_reading,
     pack_results,
+    unpack_claim,
     unpack_items,
     unpack_setup,
     unpack_step,
+    unsealed,
 )
 from labcontrol.io.simulated import GENERIC_CHANNELS
 
@@ -64,6 +67,8 @@ class SimulatedFirmware:
     持續執行。``inputs`` 以通道名稱設定輸入的實際值，或以開機後秒數為引數的函數；計數填入累計的
     整數，超過範圍時由另一端繼續。``outputs``
     是目前的輸出，還沒有驅動的腳位不在其中。
+
+    有 ``key`` 時，新的連線證明身分之後才會取代先前的連線，在此之前的其他要求都拒絕。
     """
 
     def __init__(
@@ -75,6 +80,7 @@ class SimulatedFirmware:
         version: int = VERSION,
         controller: SimulatedController | None = None,
         conflict: Callable[[ChannelSpec, ChannelSpec], bool] = lambda a, b: False,
+        key: Key | None = None,
     ) -> None:
         self.channels = tuple(channels)
         self.inputs: dict[str, Source] = {}
@@ -82,6 +88,7 @@ class SimulatedFirmware:
         self._version = version
         self._controller = controller
         self._conflict = conflict  # 兩個不同腳位的通道是否共用硬體，因此不能同時使用
+        self._key = key
         self.reset(salt)
 
     def reset(self, salt: int | None = None) -> None:
@@ -89,12 +96,15 @@ class SimulatedFirmware:
 
         ``salt`` 是連線代碼的起點。每次開機都必須不同，否則重新開機前的封包可能被當成有效。
         """
-        self._decoder = Decoder()
+        self._decoder = Decoder(sealed=self._key is not None)
         self._start = self._clock()
         self._token = secrets.randbits(32) if salt is None else salt
         self._offer: tuple[int, int] | None = None  # 電腦的亂數與配給的代碼
         self._session = 0
         self._sequence = 0
+        self._seal: Seal | None = None  # 目前連線的識別碼
+        self._offer_sequence = 0  # 以下用於還沒有證明身分的連線
+        self._challenge: bytes | None = None
         self._selected: dict[int, float] = {}  # 選用的通道與安全值
         self._driven: dict[int, float] = {}
         self._parked: dict[int, float] = {}  # 先前的設定留下、停在安全值的輸出
@@ -122,23 +132,31 @@ class SimulatedFirmware:
 
     def receive(self, data: bytes) -> bytes:
         self.poll()  # 先檢查：過期之後才到的寫入不可算數
-        replies = (self._handle(frame) for frame in self._decoder.feed(data))
-        return b"".join(encode(reply) for reply in replies if reply is not None)
+        return b"".join(self._handle(frame) for frame in self._decoder.feed(data))
 
-    def _handle(self, frame: Frame) -> Frame | None:
-        def reply(kind: int, payload: bytes, session: int = frame.session) -> Frame:
-            return Frame(kind, session, frame.sequence, payload, self._version)
+    def _handle(self, frame: Frame) -> bytes:
+        seal: Seal | None = None
+
+        def reply(kind: int, payload: bytes, session: int = frame.session) -> bytes:
+            return encode(Frame(kind, session, frame.sequence, payload, self._version), seal)
 
         if frame.type >= REPLY:
-            return None  # 不回應「回應」，避免兩端互相觸發
+            return b""  # 不回應「回應」，避免兩端互相觸發
         if frame.version != self._version:
             return reply(MessageType.REJECT, bytes([RejectCode.VERSION]))
         if frame.type == MessageType.HELLO:
             return reply(MessageType.HELLO | REPLY, self._welcome(), self._offered(frame.sequence))
+        if self._key is not None and self._offer is not None and frame.session == self._offer[1]:
+            return self._identify(self._key, frame, reply)
         if not self._recognized(frame.session):
             return reply(MessageType.REJECT, bytes([RejectCode.SESSION]))
+        if self._seal is not None:
+            opened = unsealed(frame, self._seal)
+            if opened is None:  # 不是由證明過身分的電腦送出；不可更新序號，否則之後的命令會被略過
+                return b""
+            frame, seal = opened, self._seal
         if frame.sequence <= self._sequence:
-            return None  # 重複或較晚到達的舊要求
+            return b""  # 重複或較晚到達的舊要求
         self._sequence = frame.sequence
         try:
             return reply(frame.type | REPLY, self._execute(frame.type, frame.payload))
@@ -157,7 +175,31 @@ class SimulatedFirmware:
         if self._offer is None or self._offer[0] != nonce:
             self._token = (self._token + 1) & 0xFFFFFFFF or 1
             self._offer = (nonce, self._token)
+            self._offer_sequence, self._challenge = 0, None
         return self._offer[1]
+
+    def _identify(self, key: Key, frame: Frame, reply: Callable[[int, bytes], bytes]) -> bytes:
+        """還沒有證明身分的連線。這裡的任何要求都不影響使用中的連線，直到證明成功。"""
+        if frame.sequence <= self._offer_sequence:
+            return b""
+        self._offer_sequence = frame.sequence
+        if frame.type == MessageType.CHALLENGE and not frame.payload:
+            self._challenge = new_nonce()
+            return reply(frame.type | REPLY, self._challenge)
+        # 每個亂數只能嘗試一次，因此先前的證明不能重送，也不能對同一個亂數反覆嘗試。
+        challenge, self._challenge = self._challenge, None
+        if frame.type != MessageType.PROVE or challenge is None:
+            return reply(MessageType.REJECT, bytes([RejectCode.IDENTITY]))
+        try:
+            nonce, proof = unpack_claim(frame.payload)
+        except PayloadError:
+            return reply(MessageType.REJECT, bytes([RejectCode.PAYLOAD]))
+        if not same(key.client_proof(frame.session, challenge, nonce), proof):
+            return reply(MessageType.REJECT, bytes([RejectCode.IDENTITY]))
+        self._recognized(frame.session)
+        self._sequence = frame.sequence
+        self._seal = key.seal(frame.session, challenge, nonce)
+        return reply(frame.type | REPLY, key.device_proof(frame.session, challenge, nonce))
 
     def _recognized(self, session: int) -> bool:
         """第一次使用新的代碼時才取代先前的連線，因此延遲的 HELLO 不會中斷使用中的連線。"""

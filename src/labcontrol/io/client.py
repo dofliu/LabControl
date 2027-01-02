@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Protocol, TypeVar
 
+from labcontrol.io.authentication import Key, Seal, new_nonce, same
 from labcontrol.io.device import (
     ChannelSpec,
     DeviceDataError,
@@ -34,15 +35,20 @@ from labcontrol.io.protocol import (
     pack_items,
     pack_setup,
     pack_step,
+    unpack_challenge,
     unpack_channel,
+    unpack_proof,
     unpack_reading,
     unpack_results,
+    unsealed,
 )
 
 HELLO_INTERVAL = 0.25
 """連線時每隔幾秒重送一次；有些控制板在開啟序列埠時會重置，開機期間收不到資料。"""
 
 LAST_SEQUENCE = 0xFFFFFFFF
+
+_LOST = bytes([RejectCode.SESSION])
 
 T = TypeVar("T")
 
@@ -61,11 +67,18 @@ class ProtocolVersionError(DeviceError):
     """控制板的韌體和這個版本的 LabControl 使用不同的協定。"""
 
 
+class IdentityError(DeviceError):
+    """沒有證明身分：沒有金鑰、金鑰不同，或裝置沒有使用身分驗證。"""
+
+
 class Client:
     """``timeout`` 是每個要求最長等待的秒數，逾時丟出 ``TimeoutError``。
 
     逾時的要求不會自動重送：無法得知裝置是否已經執行，由呼叫的一方決定。之後才到的回應
     因為序號不同而捨棄。
+
+    有 ``key`` 時，``open`` 須和裝置互相證明知道金鑰，之後的每個封包都附上識別碼；裝置沒有使用
+    身分驗證時拒絕連線。網路的驅動必須提供 ``key``。
     """
 
     def __init__(
@@ -75,12 +88,15 @@ class Client:
         timeout: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
         nonce: Callable[[], int] = lambda: secrets.randbits(32),
+        key: Key | None = None,
     ) -> None:
         self.timeout = timeout
         self._transport = transport
         self._clock = clock
         self._nonce = nonce
-        self._decoder = Decoder()
+        self._key = key
+        self._seal: Seal | None = None  # 證明身分之後才有
+        self._decoder = Decoder(sealed=key is not None)
         self._session = 0  # 裝置不會使用 0，因此代表沒有連線
         self._sequence = 0
 
@@ -93,6 +109,7 @@ class Client:
         """建立連線。不會改變裝置的輸出，也不會影響裝置端的看門狗。"""
         self._session = 0
         self._sequence = 0
+        self._seal = None
         deadline = self._clock() + (self.timeout if timeout is None else timeout)
         hello = Frame(MessageType.HELLO, 0, self._nonce())
         while True:
@@ -107,7 +124,26 @@ class Client:
         if reply.session == 0:
             raise self._bad_data("連線代碼是 0")
         self._session = reply.session
+        if self._key is not None:
+            try:
+                self._seal = self._prove(self._key)
+            except BaseException:
+                self._session = 0  # 沒有證明身分，不可使用這個連線
+                raise
         return welcome
+
+    def _prove(self, key: Key) -> Seal:
+        """互相證明知道金鑰。裝置也要證明，否則無法相信它回報已經回到安全值。"""
+        challenge = self._unpacked(unpack_challenge, self._request(MessageType.CHALLENGE, b""))
+        nonce = new_nonce()
+        claim = nonce + key.client_proof(self._session, challenge, nonce)
+        proof = self._unpacked(unpack_proof, self._request(MessageType.PROVE, claim))
+        if not same(key.device_proof(self._session, challenge, nonce), proof):
+            raise IdentityError(
+                "裝置無法證明它知道金鑰，可能不是原本的裝置",
+                fix="確認位址正確，且沒有其他裝置使用相同的位址",
+            )
+        return key.seal(self._session, challenge, nonce)
 
     def describe(self, index: int) -> ChannelSpec:
         """第 ``index`` 個通道的規格。"""
@@ -182,7 +218,7 @@ class Client:
         self._sequence += 1
         request = Frame(kind, self._session, self._sequence, payload)
         deadline = self._clock() + self.timeout
-        self._transport.send(encode(request))
+        self._transport.send(encode(request, self._seal))
         reply = self._wait(request, deadline)
         if reply is None:
             raise TimeoutError
@@ -204,13 +240,20 @@ class Client:
                 greeting = request.type == MessageType.HELLO
                 if not greeting and frame.session != request.session:
                     continue
+                if self._seal is not None:
+                    # 裝置重新開機後已經沒有識別碼；採用這個回應只會使連線中斷，不會使輸出改變。
+                    lost = frame.type == MessageType.REJECT and frame.payload == _LOST
+                    opened = frame if lost else unsealed(frame, self._seal)
+                    if opened is None:
+                        continue
+                    frame = opened
                 if frame.type == request.type | REPLY:
                     return frame
                 if frame.type == MessageType.REJECT:
-                    raise self._rejected(frame.payload)
+                    raise self._rejected(frame.payload, request.type)
         return None
 
-    def _rejected(self, payload: bytes) -> DeviceError:
+    def _rejected(self, payload: bytes, request: int) -> DeviceError:
         try:
             (value,) = payload
             code = RejectCode(value)
@@ -220,6 +263,18 @@ class Client:
             return DeviceLostError(
                 "裝置不認得目前的連線，可能已經重新啟動，或由其他程式連線",
                 fix="檢查電源，並關閉其他使用這個裝置的程式，再重新連線",
+            )
+        if code is RejectCode.IDENTITY:
+            if self._key is None:
+                return IdentityError(
+                    "裝置要求身分驗證，但沒有提供金鑰", fix="在連線時提供裝置中設定的金鑰"
+                )
+            return IdentityError(
+                "裝置不接受這個金鑰", fix="確認和裝置中設定的金鑰相同，包含大小寫，再重新連線"
+            )
+        if code is RejectCode.TYPE and request == MessageType.CHALLENGE:
+            return IdentityError(
+                "裝置沒有使用身分驗證，任何人都能控制它", fix="在裝置中設定金鑰後再連線"
             )
         if code is RejectCode.WATCHDOG:
             return DeviceStateError(

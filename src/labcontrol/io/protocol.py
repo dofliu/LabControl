@@ -10,13 +10,14 @@ import math
 import struct
 import zlib
 from collections.abc import Container, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from types import MappingProxyType
 
 import numpy as np
 
 from labcontrol.core.errors import SpecError
+from labcontrol.io.authentication import NONCE_SIZE, PROOF_SIZE, TAG_SIZE, Seal
 from labcontrol.io.device import ChannelKind, ChannelSpec, Direction
 
 VERSION = 1
@@ -57,6 +58,8 @@ class MessageType(IntEnum):
     CONTROLLER = 0x06
     RESET = 0x07
     STEP = 0x08
+    CHALLENGE = 0x09
+    PROVE = 0x0A
     REJECT = 0xFF
 
 
@@ -75,6 +78,7 @@ class RejectCode(IntEnum):
     STEP = 9
     RESULT = 10
     CONFLICT = 11
+    IDENTITY = 12
 
     @property
     def label(self) -> str:
@@ -90,6 +94,7 @@ class RejectCode(IntEnum):
             9: "控制器還沒有重設，或步數不連續",
             10: "控制器的輸出不是有限的數值",
             11: "選用的通道共用硬體，不能同時使用",
+            12: "沒有證明身分，或金鑰不同",
         }[self.value]
 
 
@@ -99,7 +104,10 @@ class PayloadError(ValueError):
 
 @dataclass(frozen=True)
 class Frame:
-    """一個封包。``type`` 保留收到的整數，因為可能是不認得的代碼。"""
+    """一個封包。``type`` 保留收到的整數，因為可能是不認得的代碼。
+
+    收到的 ``payload`` 在證明身分之後還包含最後的識別碼，由 ``unsealed`` 移除。
+    """
 
     type: int
     session: int
@@ -111,21 +119,36 @@ class Frame:
 # 封包
 
 
-def encode(frame: Frame) -> bytes:
-    """轉成要送出的位元組，前後都有分隔的 0。"""
+def encode(frame: Frame, seal: Seal | None = None) -> bytes:
+    """轉成要送出的位元組，前後都有分隔的 0。``seal`` 在內容之後加上識別碼。"""
     if len(frame.payload) > MAX_PAYLOAD:
         raise PayloadError(f"內容有 {len(frame.payload)} 個位元組，最多 {MAX_PAYLOAD} 個")
-    body = _HEADER.pack(frame.version, frame.type, frame.session, frame.sequence) + frame.payload
+    body = _body(frame)
+    if seal is not None:
+        body += seal.tag(body)
     return b"\0" + _stuff(body + _CHECK.pack(zlib.crc32(body))) + b"\0"
+
+
+def unsealed(frame: Frame, seal: Seal) -> Frame | None:
+    """確認並移除識別碼；不正確時傳回 None。"""
+    payload, tag = frame.payload[:-TAG_SIZE], frame.payload[-TAG_SIZE:]
+    found = replace(frame, payload=payload)
+    return found if seal.matches(_body(found), tag) else None
+
+
+def _body(frame: Frame) -> bytes:
+    """檢查碼以外的內容。"""
+    return _HEADER.pack(frame.version, frame.type, frame.session, frame.sequence) + frame.payload
 
 
 class Decoder:
     """由收到的位元組找出完整且正確的封包，可以任意分段輸入。
 
-    不正確的片段直接捨棄並計入 ``discarded``，不嘗試修復。
+    不正確的片段直接捨棄並計入 ``discarded``，不嘗試修復。``sealed`` 表示內容可能多出識別碼。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, sealed: bool = False) -> None:
+        self._limit = _MAX_ENCODED + (TAG_SIZE if sealed else 0)
         self.discarded = 0
         self._buffer = bytearray()
         self._overflow = False
@@ -134,7 +157,7 @@ class Decoder:
         frames = []
         for byte in data:
             if byte != 0:
-                if len(self._buffer) < _MAX_ENCODED:
+                if len(self._buffer) < self._limit:
                     self._buffer.append(byte)
                 else:  # 不可能是封包，略過到下一個分隔
                     self._overflow = True
@@ -315,6 +338,24 @@ class ControllerInfo:
         if len(payload) != _CONTROLLER.size:
             raise PayloadError("控制器資料的長度不符")
         return cls(*_CONTROLLER.unpack(payload))
+
+
+def unpack_challenge(payload: bytes) -> bytes:
+    """裝置的亂數。"""
+    if len(payload) != NONCE_SIZE:
+        raise PayloadError("亂數的長度不符")
+    return payload
+
+
+def unpack_proof(payload: bytes) -> bytes:
+    if len(payload) != PROOF_SIZE:
+        raise PayloadError("證明的長度不符")
+    return payload
+
+
+def unpack_claim(payload: bytes) -> tuple[bytes, bytes]:
+    """電腦的亂數與證明。"""
+    return unpack_challenge(payload[:NONCE_SIZE]), unpack_proof(payload[NONCE_SIZE:])
 
 
 def pack_step(number: int, inputs: Sequence[float]) -> bytes:

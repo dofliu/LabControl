@@ -170,5 +170,5 @@ class BoardDialog(QDialog):
     def accept(self) -> None:
         if not self.connect_button.isEnabled():  # 按 Enter 也不可略過
             return
-        self.link = BoardLink(self.sources.driver, self.choice.address)
+        self.link = BoardLink(self.sources.driver, self.choice.address, self.sources.given_secrets)
         super().accept()

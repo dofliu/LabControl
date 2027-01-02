@@ -18,7 +18,14 @@ from labcontrol.core.documents import DocumentFormat, render
 from labcontrol.core.errors import LabControlError
 from labcontrol.io.calibration import CalibratedDevice, Calibration
 from labcontrol.io.device import ChannelKind, ChannelSpec, Device, Direction, is_number
-from labcontrol.io.drivers import DeviceSetup, Driver, ListedChannel, Setting, names_a_secret
+from labcontrol.io.drivers import (
+    DeviceSetup,
+    Driver,
+    ListedChannel,
+    Setting,
+    gather_secrets,
+    names_a_secret,
+)
 from labcontrol.io.simulated import SimulatedDevice
 
 SUFFIX = ".lcdevice"
@@ -210,32 +217,11 @@ def create_device(
             float(config.timeout),
             _check_values(config.settings, driver.settings, driver, None)[0],
             channels,
-            _gather_secrets(driver, secrets or {}, os.environ if environ is None else environ),
+            gather_secrets(driver, secrets, environ),
         )
     )
     device.name = config.name  # 通道由裝置查得的驅動不知道使用者取的名稱；同時使用多個時以它分辨
     return CalibratedDevice(device, config.calibrations) if config.calibrations else device
-
-
-def _gather_secrets(
-    driver: Driver, given: Mapping[str, str], environ: Mapping[str, str]
-) -> Mapping[str, str]:
-    """訊息只提到名稱，不含內容。"""
-    found = {}
-    for secret in driver.secrets:
-        variable = secret.variable(driver.type_id)
-        value = given.get(secret.name) or environ.get(variable, "")
-        if value:
-            found[secret.name] = value
-        elif secret.required:
-            raise DeviceConfigError(
-                f"「{driver.name}」需要{secret.label}",
-                fix=f"在連線時輸入，或設定環境變數 {variable}；不要寫入設定檔",
-            )
-    unknown = given.keys() - {secret.name for secret in driver.secrets}
-    if unknown:
-        raise DeviceConfigError(f"「{driver.name}」不使用「{min(unknown)}」", fix="不要提供這一項")
-    return MappingProxyType(found)
 
 
 # --- 存檔與載入 ---

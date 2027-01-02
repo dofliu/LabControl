@@ -36,6 +36,7 @@ from labcontrol.io.drivers import (
     DriverRegistry,
     ListedChannel,
     Secret,
+    SecretError,
     Setting,
     SimulatedDriver,
     Target,
@@ -321,10 +322,10 @@ def test_secrets_come_from_the_caller_or_the_environment():
     create_device(bus(), BUS, environ={variable: "乙"})
     assert dict(Bus.received.secrets) == {"password": "乙"}
     assert "乙" not in repr(Bus.received)
-    with pytest.raises(DeviceConfigError, match="需要密碼") as caught:
+    with pytest.raises(SecretError, match="需要密碼") as caught:
         create_device(bus(), BUS, environ={})
     assert variable in caught.value.fix
-    with pytest.raises(DeviceConfigError, match="不使用「pin」") as caught:
+    with pytest.raises(SecretError, match="不使用「pin」") as caught:
         create_device(bus(), BUS, {"password": "a", "pin": "hunter2"}, environ={})
     assert "hunter2" not in str(caught.value)
 

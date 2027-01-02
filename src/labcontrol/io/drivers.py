@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
@@ -35,6 +36,10 @@ DRIVER_GROUP = "labcontrol.drivers"
 
 class UnknownDriverError(LabControlError):
     """找不到這個驅動。"""
+
+
+class SecretError(LabControlError):
+    """沒有提供需要的密碼，或提供了驅動不使用的項目。"""
 
 
 @dataclass(frozen=True)
@@ -140,19 +145,23 @@ class Driver(ABC):
     def needs_config(self) -> bool:
         """是否只有位址還不夠，須先建立裝置設定。"""
         required = any(setting.required for setting in self.settings)
-        return required or self.channel_settings is not None or bool(self.secrets)
+        return required or self.channel_settings is not None
 
-    def identify(self, address: str, *, timeout: float = 1.0) -> Device:
+    def identify(
+        self, address: str, *, timeout: float = 1.0, secrets: Mapping[str, str] | None = None
+    ) -> Device:
         """讀取這個位置的裝置有哪些通道；傳回的裝置還沒有連線。
 
-        ``timeout`` 是之後每次讀寫最長等待的秒數。
+        ``timeout`` 是之後每次讀寫最長等待的秒數。``secrets`` 是密碼等內容，沒有提供的由環境變數取得。
         """
         if self.needs_config:
             raise DeviceError(
                 f"「{self.name}」不能只由位址得知通道", fix="先建立裝置設定，再由它產生裝置"
             )
         defaults = {setting.spec.name: setting.spec.default for setting in self.settings}
-        return self.create(DeviceSetup(address, address, timeout, defaults))
+        return self.create(
+            DeviceSetup(address, address, timeout, defaults, secrets=gather_secrets(self, secrets))
+        )
 
     def create(self, setup: DeviceSetup) -> Device:
         """由檢查過的設定產生裝置，並檢查它的通道。使用者的設定請經由 ``create_device``。"""
@@ -235,6 +244,30 @@ class SimulatedDriver(Driver):
             if noise:
                 device.set_noise(spec.name, noise)
         return device
+
+
+def gather_secrets(
+    driver: Driver,
+    given: Mapping[str, str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Mapping[str, str]:
+    """驅動需要的密碼；沒有提供的由環境變數取得。訊息只提到名稱，不含內容。"""
+    given, environ = given or {}, os.environ if environ is None else environ
+    found = {}
+    for secret in driver.secrets:
+        variable = secret.variable(driver.type_id)
+        value = given.get(secret.name) or environ.get(variable, "")
+        if value:
+            found[secret.name] = value
+        elif secret.required:
+            raise SecretError(
+                f"「{driver.name}」需要{secret.label}",
+                fix=f"在連線時輸入，或設定環境變數 {variable}；不要寫入設定檔",
+            )
+    unknown = given.keys() - {secret.name for secret in driver.secrets}
+    if unknown:
+        raise SecretError(f"「{driver.name}」不使用「{min(unknown)}」", fix="不要提供這一項")
+    return MappingProxyType(found)
 
 
 def _check_settings(cls: type[Driver]) -> None:
