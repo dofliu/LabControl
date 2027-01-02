@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "lc_sha256.h"
+
 namespace labcontrol {
 
 namespace {
@@ -15,6 +17,8 @@ enum Message : uint8_t {
   CONTROLLER = 6,
   RESET = 7,
   STEP = 8,
+  CHALLENGE = 9,
+  PROVE = 10,
 };
 const uint8_t REPLY = 0x80;
 const uint8_t REJECT = 0xFF;
@@ -32,6 +36,7 @@ enum Reject : uint8_t {
   BAD_STEP = 9,
   BAD_RESULT = 10,
   BAD_CONFLICT = 11,
+  BAD_IDENTITY = 12,
 };
 
 const uint8_t ITEM_SIZE = 5;  // 通道編號與單精度數值
@@ -99,49 +104,67 @@ bool wellFormed(const uint8_t *items, uint8_t size) {
   return true;
 }
 
+#if LC_IDENTITY
+// 時間和內容無關，因此不能由時間逐一猜出內容。
+bool same(const uint8_t *a, const uint8_t *b, uint8_t size) {
+  volatile uint8_t different = 0;
+  while (size--) different = different | (*a++ ^ *b++);
+  return !different;
+}
+#endif
+
 }  // namespace
 
 // 封包
 
-void Firmware::receive(uint8_t byte) {
+void Firmware::receive(Link &link, uint8_t byte) {
+  const uint8_t limit = MAX_FRAME + 1 + (link.sealed_ ? TAG_SIZE : 0);
   if (byte) {
-    if (received_ < sizeof in_)
-      in_[received_++] = byte;
+    if (link.received_ < limit && link.received_ < sizeof link.in_)
+      link.in_[link.received_++] = byte;
     else
-      overflow_ = true;  // 不可能是封包，略過到下一個分隔
+      link.overflow_ = true;  // 不可能是封包，略過到下一個分隔
     return;
   }
   poll();  // 先檢查：過期之後才到的寫入不可算數
-  uint8_t size = overflow_ ? 0 : unstuff(in_, received_);
-  received_ = 0;
-  overflow_ = false;
+  uint8_t size = link.overflow_ ? 0 : unstuff(link.in_, link.received_);
+  link.received_ = 0;
+  link.overflow_ = false;
   if (size < HEADER_SIZE + 4) return;
   size -= 4;
-  if (crc32(in_, size) == load32(in_ + size)) handle(size - HEADER_SIZE);
+  if (crc32(link.in_, size) == load32(link.in_ + size)) handle(link, size - HEADER_SIZE);
 }
 
-void Firmware::reply(uint8_t type, uint32_t session, uint32_t sequence) {
-  out_[0] = PROTOCOL_VERSION;
-  out_[1] = type;
-  store32(out_ + 2, session);
-  store32(out_ + 6, sequence);
+// tagged：在內容之後加上識別碼。
+void Firmware::reply(Link &link, uint8_t type, uint32_t session, uint32_t sequence, bool tagged) {
+  uint8_t *frame = out_ + FRONT;
+  frame[0] = PROTOCOL_VERSION;
+  frame[1] = type;
+  store32(frame + 2, session);
+  store32(frame + 6, sequence);
   uint8_t size = HEADER_SIZE + length_;
-  store32(out_ + size, crc32(out_, size));
-  size += 4;
-
-  // COBS：每一段不含 0 的資料前面放長度加 1。
-  const uint8_t delimiter = 0;
-  board_.send(&delimiter, 1);
-  for (uint8_t start = 0;;) {
-    uint8_t end = start;
-    while (end < size && out_[end]) end++;
-    uint8_t code = end - start + 1;
-    board_.send(&code, 1);
-    if (end > start) board_.send(out_ + start, end - start);
-    if (end == size) break;
-    start = end + 1;
+#if LC_IDENTITY
+  if (tagged) {
+    tag(frame, size, frame + size);
+    size += TAG_SIZE;
   }
-  board_.send(&delimiter, 1);
+#else
+  (void)tagged;
+#endif
+  store32(frame + size, crc32(frame, size));
+  size += FRONT + 4;
+
+  // COBS：每一段不含 0 的資料前面放長度加 1，剛好取代原本的 0。
+  out_[0] = 0;
+  uint8_t start = 1;
+  for (uint8_t i = FRONT; i < size; i++) {
+    if (out_[i]) continue;
+    out_[start] = i - start;
+    start = i;
+  }
+  out_[start] = size - start;
+  out_[size++] = 0;
+  link.send(out_, size);
 }
 
 void Firmware::putFloat(float value) {
@@ -151,7 +174,7 @@ void Firmware::putFloat(float value) {
 }
 
 void Firmware::putInteger(uint32_t value) {
-  store32(out_ + HEADER_SIZE + length_, value);
+  store32(out_ + FRONT + HEADER_SIZE + length_, value);
   length_ += 4;
 }
 
@@ -162,59 +185,157 @@ void Firmware::putText(const char *text) {
 
 // 連線
 
-void Firmware::handle(uint8_t size) {
-  uint8_t type = in_[1];
-  uint32_t session = load32(in_ + 2);
-  uint32_t sequence = load32(in_ + 6);
+void Firmware::handle(Link &link, uint8_t size) {
+  const uint8_t *in = link.in_;
+  const uint8_t type = in[1];
+  const uint32_t session = load32(in + 2);
+  const uint32_t sequence = load32(in + 6);
+  const bool sealed = link.sealed_;
   length_ = 0;
 
+#if LC_IDENTITY
+  if (sealed && !keySize_) return;  // 沒有金鑰時不可使用
+#endif
   if (type >= REPLY) return;  // 不回應「回應」，避免兩端互相觸發
-  if (in_[0] != PROTOCOL_VERSION) {
+  if (in[0] != PROTOCOL_VERSION) {
     put(BAD_VERSION);
-    return reply(REJECT, session, sequence);
+    return reply(link, REJECT, session, sequence);
   }
   if (type == HELLO) {
     put(info_.count);
     putText(info_.board);
     putText(info_.firmware);
-    return reply(HELLO | REPLY, offer(sequence), sequence);
+    return reply(link, HELLO | REPLY, offer(sealed, sequence), sequence);
   }
-  if (!recognized(session)) {
+#if LC_IDENTITY
+  if (sealed && offers_[1].open && session == offers_[1].session)
+    return identify(link, type, session, sequence, in + HEADER_SIZE, size);
+#endif
+  if (!recognized(sealed, session)) {
     put(BAD_SESSION);
-    return reply(REJECT, session, sequence);
+    return reply(link, REJECT, session, sequence);
   }
+#if LC_IDENTITY
+  if (sealed) {
+    // 不是由證明過身分的電腦送出時不回應；也不可更新序號，否則之後的命令會被略過。
+    uint8_t expected[TAG_SIZE];
+    if (size < TAG_SIZE) return;
+    size -= TAG_SIZE;
+    tag(in, HEADER_SIZE + size, expected);
+    if (!same(expected, in + HEADER_SIZE + size, TAG_SIZE)) return;
+  }
+#endif
   if (sequence <= sequence_) return;  // 重複或較晚到達的舊要求
   sequence_ = sequence;
 
-  uint8_t refused = execute(type, in_ + HEADER_SIZE, size);
+  uint8_t refused = execute(type, in + HEADER_SIZE, size);
   if (refused) {
     length_ = 0;
     put(refused);
   }
-  reply(refused ? REJECT : type | REPLY, session, sequence);
+  reply(link, refused ? REJECT : type | REPLY, session, sequence, sealed);
 }
 
 // 配給新的連線代碼；相同的亂數是重送，配給相同的代碼。
-uint32_t Firmware::offer(uint32_t nonce) {
-  if (!offered_ || offerNonce_ != nonce) {
+uint32_t Firmware::offer(bool sealed, uint32_t nonce) {
+  Offer &offer = offers_[sealed];
+  if (!offer.open || offer.nonce != nonce) {
     if (++token_ == 0) token_ = 1;
-    offered_ = true;
-    offerNonce_ = nonce;
-    offerSession_ = token_;
+    offer.open = true;
+    offer.nonce = nonce;
+    offer.session = token_;
+#if LC_IDENTITY
+    if (sealed) {
+      offerSequence_ = 0;
+      challenged_ = false;
+    }
+#endif
   }
-  return offerSession_;
+  return offer.session;
 }
 
 // 第一次使用新的代碼時才取代先前的連線，因此延遲的 HELLO 不會中斷使用中的連線。
-bool Firmware::recognized(uint32_t session) {
-  if (offered_ && session == offerSession_) {
+// 由 USB 建立的連線不能由網路使用，反過來也一樣。
+bool Firmware::recognized(bool sealed, uint32_t session) {
+  Offer &offer = offers_[sealed];
+  if (offer.open && session == offer.session) {
     session_ = session;
+    sealed_ = sealed;
     sequence_ = 0;
-    offered_ = false;
+    offer.open = false;
     phase_ = UNSET;  // 不可接續其他程式留下的狀態
   }
-  return session == session_ && session != 0;
+  return session == session_ && session != 0 && sealed == sealed_;
 }
+
+#if LC_IDENTITY
+
+// 身分驗證（docs/PROTOCOL.md 第 9 節）
+
+bool Firmware::secure(const char *key) {
+  key_ = key;
+  keySize_ = key ? keyLength(key) : 0;
+  return keySize_;
+}
+
+// 還沒有證明身分的連線。這裡的任何要求都不影響使用中的連線，直到證明成功。
+void Firmware::identify(Link &link, uint8_t type, uint32_t session, uint32_t sequence,
+                        const uint8_t *data, uint8_t size) {
+  if (sequence <= offerSequence_) return;
+  offerSequence_ = sequence;
+  if (type == CHALLENGE && !size) {
+    board_.random(challenge_, NONCE_SIZE);
+    challenged_ = true;
+    for (uint8_t i = 0; i < NONCE_SIZE; i++) put(challenge_[i]);
+    return reply(link, type | REPLY, session, sequence);
+  }
+  // 每個亂數只能嘗試一次，因此先前的證明不能重送，也不能對同一個亂數反覆嘗試。
+  const bool challenged = challenged_;
+  challenged_ = false;
+  uint8_t refused = ACCEPTED;
+  uint8_t proof[DIGEST_SIZE];
+  if (type != PROVE || !challenged) {
+    refused = BAD_IDENTITY;
+  } else if (size != NONCE_SIZE + DIGEST_SIZE) {
+    refused = BAD_PAYLOAD;
+  } else {
+    digest("LabControl 1 client", session, data, proof);
+    if (!same(proof, data + NONCE_SIZE, DIGEST_SIZE)) refused = BAD_IDENTITY;
+  }
+  if (refused) {
+    put(refused);
+    return reply(link, REJECT, session, sequence);
+  }
+  recognized(true, session);
+  sequence_ = sequence;
+  link.proven_ = ++proofs_;
+  digest("LabControl 1 session", session, data, sealKey_);
+  digest("LabControl 1 device", session, data, proof);
+  for (uint8_t i = 0; i < DIGEST_SIZE; i++) put(proof[i]);
+  reply(link, type | REPLY, session, sequence);
+}
+
+void Firmware::digest(const char *purpose, uint32_t session, const uint8_t *nonce,
+                      uint8_t *result) const {
+  uint8_t code[4];
+  store32(code, session);
+  Hmac hmac(reinterpret_cast<const uint8_t *>(key_), keySize_);
+  hmac.add(purpose, strlen(purpose));
+  hmac.add(code, sizeof code);
+  hmac.add(challenge_, NONCE_SIZE);
+  hmac.add(nonce, NONCE_SIZE);
+  hmac.finish(result);
+}
+
+void Firmware::tag(const uint8_t *data, uint8_t size, uint8_t *result) const {
+  uint8_t full[DIGEST_SIZE];
+  Hmac hmac(sealKey_, sizeof sealKey_);
+  hmac.add(data, size);
+  hmac.finish(full);
+  memcpy(result, full, TAG_SIZE);
+}
+
+#endif
 
 // 要求：傳回 0 代表接受，否則是拒絕的原因。
 

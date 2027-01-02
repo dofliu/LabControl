@@ -68,7 +68,9 @@ class SimulatedFirmware:
     整數，超過範圍時由另一端繼續。``outputs``
     是目前的輸出，還沒有驅動的腳位不在其中。
 
-    有 ``key`` 時，新的連線證明身分之後才會取代先前的連線，在此之前的其他要求都拒絕。
+    有 ``key`` 時，新的連線證明身分之後才會取代先前的連線，在此之前的其他要求都拒絕。``receive`` 的
+    ``local`` 代表資料來自 USB：不必證明身分，和網路分開解碼並分開配給連線代碼，但共用輸出；
+    一次仍只有一個連線，後來的取代先前的。
     """
 
     def __init__(
@@ -97,12 +99,15 @@ class SimulatedFirmware:
         ``salt`` 是連線代碼的起點。每次開機都必須不同，否則重新開機前的封包可能被當成有效。
         """
         self._decoder = Decoder(sealed=self._key is not None)
+        self._local_decoder = Decoder()
         self._start = self._clock()
         self._token = secrets.randbits(32) if salt is None else salt
-        self._offer: tuple[int, int] | None = None  # 電腦的亂數與配給的代碼
+        # 來源是否須證明身分；以及電腦的亂數與配給的代碼
+        self._offers: dict[bool, tuple[int, int]] = {}
         self._session = 0
         self._sequence = 0
-        self._seal: Seal | None = None  # 目前連線的識別碼
+        self._secured = False
+        self._seal: Seal | None = None  # 目前連線的識別碼；沒有時是不必證明身分的連線
         self._offer_sequence = 0  # 以下用於還沒有證明身分的連線
         self._challenge: bytes | None = None
         self._selected: dict[int, float] = {}  # 選用的通道與安全值
@@ -130,12 +135,16 @@ class SimulatedFirmware:
             self._park()
             self.tripped = True
 
-    def receive(self, data: bytes) -> bytes:
+    def receive(self, data: bytes, *, local: bool = False) -> bytes:
         self.poll()  # 先檢查：過期之後才到的寫入不可算數
-        return b"".join(self._handle(frame) for frame in self._decoder.feed(data))
+        decoder = self._local_decoder if local else self._decoder
+        key = None if local else self._key
+        return b"".join(self._handle(frame, key) for frame in decoder.feed(data))
 
-    def _handle(self, frame: Frame) -> bytes:
+    def _handle(self, frame: Frame, key: Key | None) -> bytes:
+        """``key`` 是這個來源須使用的金鑰；不必證明身分時是 None。"""
         seal: Seal | None = None
+        secured = key is not None
 
         def reply(kind: int, payload: bytes, session: int = frame.session) -> bytes:
             return encode(Frame(kind, session, frame.sequence, payload, self._version), seal)
@@ -145,10 +154,11 @@ class SimulatedFirmware:
         if frame.version != self._version:
             return reply(MessageType.REJECT, bytes([RejectCode.VERSION]))
         if frame.type == MessageType.HELLO:
-            return reply(MessageType.HELLO | REPLY, self._welcome(), self._offered(frame.sequence))
-        if self._key is not None and self._offer is not None and frame.session == self._offer[1]:
-            return self._identify(self._key, frame, reply)
-        if not self._recognized(frame.session):
+            return reply(MessageType.HELLO | REPLY, self._welcome(), self._offered(frame.sequence, secured))
+        if key is not None and secured in self._offers:
+            if frame.session == self._offers[secured][1]:
+                return self._identify(key, frame, reply)
+        if not self._recognized(frame.session, secured):
             return reply(MessageType.REJECT, bytes([RejectCode.SESSION]))
         if self._seal is not None:
             opened = unsealed(frame, self._seal)
@@ -170,13 +180,14 @@ class SimulatedFirmware:
     def _welcome(self) -> bytes:
         return Welcome(len(self.channels), "模擬控制板", "simulated").pack()
 
-    def _offered(self, nonce: int) -> int:
+    def _offered(self, nonce: int, secured: bool) -> int:
         """配給新的連線代碼；相同的亂數是重送，配給相同的代碼。"""
-        if self._offer is None or self._offer[0] != nonce:
+        if secured not in self._offers or self._offers[secured][0] != nonce:
             self._token = (self._token + 1) & 0xFFFFFFFF or 1
-            self._offer = (nonce, self._token)
-            self._offer_sequence, self._challenge = 0, None
-        return self._offer[1]
+            self._offers[secured] = (nonce, self._token)
+            if secured:
+                self._offer_sequence, self._challenge = 0, None
+        return self._offers[secured][1]
 
     def _identify(self, key: Key, frame: Frame, reply: Callable[[int, bytes], bytes]) -> bytes:
         """還沒有證明身分的連線。這裡的任何要求都不影響使用中的連線，直到證明成功。"""
@@ -196,19 +207,24 @@ class SimulatedFirmware:
             return reply(MessageType.REJECT, bytes([RejectCode.PAYLOAD]))
         if not same(key.client_proof(frame.session, challenge, nonce), proof):
             return reply(MessageType.REJECT, bytes([RejectCode.IDENTITY]))
-        self._recognized(frame.session)
+        self._recognized(frame.session, True)
         self._sequence = frame.sequence
         self._seal = key.seal(frame.session, challenge, nonce)
         return reply(frame.type | REPLY, key.device_proof(frame.session, challenge, nonce))
 
-    def _recognized(self, session: int) -> bool:
-        """第一次使用新的代碼時才取代先前的連線，因此延遲的 HELLO 不會中斷使用中的連線。"""
-        if self._offer is not None and session == self._offer[1]:
+    def _recognized(self, session: int, secured: bool) -> bool:
+        """第一次使用新的代碼時才取代先前的連線，因此延遲的 HELLO 不會中斷使用中的連線。
+
+        由 USB 建立的連線不能由網路使用，反過來也一樣。
+        """
+        if secured in self._offers and session == self._offers[secured][1]:
             self._session = session
+            self._secured = secured
             self._sequence = 0
-            self._offer = None
+            self._seal = None  # 證明身分之後才設定
+            del self._offers[secured]
             self._next, self._results = None, b""  # 不可接續其他程式留下的狀態
-        return session == self._session and session != 0
+        return session == self._session and session != 0 and secured == self._secured
 
     # 要求
 

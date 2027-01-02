@@ -200,7 +200,7 @@
 |---|---|---|---|---|
 | 模擬裝置 | 完成，可由圖形介面或 Python 操作 | `test_device.py`、`test_device_gui.py` | 不適用，沒有硬體 | M7a-1、M7a-8b |
 | 序列埠控制板（`labcontrol.serial`） | 電腦端完成，可由圖形介面或 Python 操作 | `test_serial.py`、`test_drivers.py`、`test_board_gui.py`：虛擬序列埠與模擬的韌體，包含逾時、拔除、重新開機與看門狗 | **尚未實機驗證** | M7a-6、M7a-8c |
-| 網路控制板 TCP、UDP（`labcontrol.tcp`、`labcontrol.udp`） | 電腦端完成；控制板的韌體還沒有網路功能（M7-7c） | `test_network.py`、`test_network_gui.py`：本機的連線與模擬的韌體，包含遺失、重複、亂序、合併與分段、拒絕連線、中斷、沒有回應與看門狗 | **尚未實機驗證** | M7-7b |
+| 網路控制板 TCP、UDP（`labcontrol.tcp`、`labcontrol.udp`） | 完成，可連接 ESP32 的韌體 0.5.0；沒有經過無線網路，**尚未實機驗證** | `test_network.py`、`test_network_gui.py`：本機的連線與模擬的韌體，包含遺失、重複、亂序、合併與分段、拒絕連線、中斷、沒有回應與看門狗 | **尚未實機驗證** | M7-7b |
 | 控制板韌體：Arduino Uno、Nano | 完成並編譯成功 | `test_firmware.py`：核心和參考實作比對；Uno 的執行檔以 simavr 執行；Nano 只編譯過 | **尚未實機驗證** | M7a-7 |
 | 控制板韌體：ESP32 | 完成並編譯成功 | `test_firmware.py`：核心和參考實作比對；操作腳位的程式只編譯過，沒有執行過 | **尚未實機驗證** | M7a-7 |
 
@@ -212,7 +212,7 @@
 
 驅動、位址、通道的對應與校正可以存成[裝置設定檔](USER_GUIDE.md#裝置設定檔)（`io/deviceconfig.py`，M7-4a，`test_deviceconfig.py`），由「裝置管理」編輯並在「連接裝置」選用（M7-4b，`test_device_manager.py`），也可以用 Python 與命令列；尚未實機驗證。
 
-控制板的[通訊協定](PROTOCOL.md)（M7a-5，`test_protocol.py`）在電腦上與 Uno 的模擬器中測試過，尚未實機驗證，由序列埠驅動使用。網路使用的[身分驗證](PROTOCOL.md#9-身分驗證)（M7-7a，`test_authentication.py`）由網路驅動使用；控制板的韌體還沒有這個功能。
+控制板的[通訊協定](PROTOCOL.md)（M7a-5，`test_protocol.py`）在電腦上與 Uno 的模擬器中測試過，尚未實機驗證，由序列埠驅動使用。網路使用的[身分驗證](PROTOCOL.md#9-身分驗證)（M7-7a，`test_authentication.py`）由網路驅動與 ESP32 的韌體使用（M7-7c，`test_wireless_firmware.py`）。
 
 把子系統轉成控制板的 C++ 程式（M7a-10a，`test_controller_code.py`），可以轉換的模組見[使用說明](USER_GUIDE.md#產生控制器程式)，包含離散狀態空間、狀態回授與狀態估計（M5-11b），以及編碼器換算（M7-6c）。韌體可以依電腦的要求計算控制器（M7a-10b，`test_firmware.py`），執行模型時可以由控制板以鎖步的方式計算（`apps/lockstep.py`，M7a-10c，`test_lockstep.py`），也可以配合實際時間執行並量測週期、抖動與逾時（M7a-10d）。圖形介面由選單「模擬」的「由控制板計算控制器…」使用（M7a-10e，`test_lockstep_gui.py`）。以上都尚未實機驗證。
 

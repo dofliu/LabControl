@@ -358,6 +358,12 @@ def test_unusable_arguments(r1, capsys, arguments, message):
     assert message in captured.out + captured.err
 
 
+def test_udp_needs_an_address(r1, capsys):
+    with pytest.raises(SystemExit):
+        r1.main(["--port", "COM3", "--udp"], answers())
+    assert "--udp 須和 --address 一起使用" in capsys.readouterr().err
+
+
 def test_port_is_never_chosen_automatically(r1, capsys):
     pytest.importorskip("serial")
     assert r1.main([], answers()) == 2
@@ -408,6 +414,36 @@ def test_over_a_serial_port(r1, board):
     assert name.startswith("R1-board-") and name.endswith(".json")  # 名稱只有中文
     assert any(tripped)  # 由控制板的看門狗停下，不是電腦
     assert board.firmware.outputs == {"DO0": False}
+
+
+@pytest.mark.parametrize("kind", ["tcp", "udp"])
+def test_over_the_network(r1, kind, libraries, monkeypatch, capsys):  # noqa: F811
+    """ESP32 韌體的 C++ 核心與網路程式在電腦上執行，腳位由記憶體模擬。"""
+    from network_board import TEXT
+    from test_wireless_firmware import Served
+
+    served = Served(libraries["ESP32"])
+    firmware, serve = served.firmware, served.firmware.serve
+
+    def wired(port):
+        firmware.inputs["AI34"] = 1.65 if firmware.outputs.get("DO27") else 0.0
+        return serve(port)
+
+    firmware.serve = wired
+    for name in ("LABCONTROL_TCP_KEY", "LABCONTROL_UDP_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("getpass.getpass", lambda prompt: TEXT)
+    arguments = ["--address", f"127.0.0.1:{served.port}", *(["--udp"] if kind == "udp" else [])]
+    try:
+        code = r1.main([*arguments, *FAST], answers("測試用", "", "", "ON"))
+    finally:
+        served.stop()
+    _, result = saved(r1)
+    assert failed(result) == [] and code == 0
+    assert result["driver"] == f"labcontrol.{kind}" and result["board"] == "ESP32，韌體 0.5.0"
+    assert firmware.outputs == {"DO27": False} and firmware.violations == 0
+    shown = json.dumps(result, ensure_ascii=False) + "".join(capsys.readouterr())
+    assert TEXT not in shown and "127.0.0.1" not in json.dumps(result)
 
 
 def test_unplugging_over_a_serial_port(r1, board, monkeypatch):

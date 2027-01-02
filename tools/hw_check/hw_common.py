@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import io
 import json
+import os
 import platform
 import re
 import sys
@@ -22,6 +24,7 @@ from labcontrol.io.device import ChannelKind, ChannelSpec, Device, Direction, Fa
 from labcontrol.io.drivers import load_drivers
 from labcontrol.io.protocol import VERSION as PROTOCOL_VERSION
 
+SERIAL, TCP, UDP = "labcontrol.serial", "labcontrol.tcp", "labcontrol.udp"
 RESULTS = Path(__file__).resolve().parents[2] / "docs" / "hw_tests" / "results"
 FORMAT_VERSION = 1
 
@@ -80,7 +83,7 @@ def open_board(port: str | None) -> Device:
     drivers = load_drivers()
     for problem in drivers.problems:
         print(problem)
-    driver = drivers.get("labcontrol.serial")
+    driver = drivers.get(SERIAL)
     if port is None:
         targets = "".join(f"\n  {t.address}  {t.description}" for t in driver.targets())
         raise Stopped(
@@ -88,6 +91,20 @@ def open_board(port: str | None) -> Device:
         )
     print(f"正在讀取「{port}」的通道…", flush=True)
     return driver.identify(port)
+
+
+def open_network_board(address: str, *, udp: bool) -> Device:
+    """經由網路讀取控制板的通道，還沒有連線。
+
+    金鑰由環境變數取得，沒有時詢問並且不顯示；不提供引數，因為指令會留在紀錄中。
+    """
+    driver = load_drivers().get(UDP if udp else TCP)
+    (secret,) = driver.secrets
+    given = {}
+    if not os.environ.get(secret.variable(driver.type_id)):
+        given[secret.name] = getpass.getpass("控制板的金鑰（不顯示）：")
+    print(f"正在讀取「{address}」的通道…", flush=True)
+    return driver.identify(address, secrets=given)
 
 
 def ask_details(ask: Ask) -> tuple[str, str]:
@@ -215,6 +232,7 @@ def finish(
     path: Path | None,
     folder: Path,
     tables: Mapping[str, str] | None = None,
+    driver: str = SERIAL,
     **settings: Any,
 ) -> int:
     """存檔並印出結論；傳回程式的結束代碼。
@@ -245,7 +263,7 @@ def finish(
             "tester": details[1],
             "board_model": details[0],
             "board": board,
-            "driver": None if simulated else "labcontrol.serial",
+            "driver": None if simulated else driver,
             "versions": versions(),
             **settings,
             "checks": report.checks,

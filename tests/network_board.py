@@ -1,6 +1,6 @@
 """接在本機網路上的模擬韌體，供 ``test_network.py`` 使用；可以遺失、重複、延遲、合併與分段資料。
 
-它不是 ESP32 的韌體（M7-7c），只用來確認電腦端。
+它不是 ESP32 的韌體，只用來確認電腦端；韌體的測試在 ``test_wireless_firmware.py``。
 """
 
 import heapq

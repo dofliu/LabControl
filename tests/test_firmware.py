@@ -75,6 +75,11 @@ MAX_RATE = 40000
 
 ROOT = Path(__file__).parents[1]
 SKETCH = ROOT / "firmware" / "labcontrol"
+CORE = [
+    ROOT / "tests/firmware/host.cpp",
+    *(SKETCH / name for name in ("firmware.cpp", "lc_sha256.cpp", "lan_server.cpp")),
+]
+VERSION = "0.5.0"
 VECTORS = json.loads((ROOT / "tests/data/protocol/v1.json").read_text(encoding="utf-8"))
 UNO, ESP32 = "-DARDUINO_AVR_UNO", "-DCONFIG_IDF_TARGET_ESP32"
 BOARDS = {  # 板子、是否加入控制器程式、計數的位元數
@@ -135,8 +140,7 @@ def libraries(tmp_path_factory):
     built = {}
     (folder / "controller.cpp").write_text(PI.source, encoding="utf-8")
     for number, (name, (flag, controller, bits)) in enumerate(BOARDS.items()):
-        sources = [ROOT / "tests/firmware/host.cpp", SKETCH / "firmware.cpp"]
-        sources += [SKETCH / "no_controller.cpp"]
+        sources = [*CORE, SKETCH / "no_controller.cpp"]
         sources += [folder / "controller.cpp"] if controller else []
         library = build(
             folder / f"host{number}.so",
@@ -167,6 +171,8 @@ def prepare(library):
     library.lc_phase.argtypes = [ctypes.c_bool] * 2
     library.lc_phase.restype = ctypes.c_uint8
     library.lc_step.restype = ctypes.c_int8
+    if hasattr(library, "lc_secure"):  # 只有 ESP32 有網路
+        library.lc_secure.restype = library.lc_serve.restype = ctypes.c_bool
     return library
 
 
@@ -183,6 +189,15 @@ class HostFirmware:
         self._library.lc_delete(self._self)
         self._self = ctypes.c_void_p(library.lc_new(ctypes.c_uint32(salt)))
 
+    def secure(self, key):
+        return bool(self._library.lc_secure(self._self, key.encode()))
+
+    def serve(self, port):
+        """處理一次網路的資料。"""
+        self._sync()
+        self._set_inputs()
+        return bool(self._library.lc_serve(self._self, ctypes.c_uint16(port)))
+
     def _sync(self):
         microseconds = round((self._clock() - self._start) * 1e6)
         self._library.lc_time(self._self, ctypes.c_uint64(microseconds))
@@ -191,8 +206,16 @@ class HostFirmware:
         self._sync()
         self._library.lc_poll(self._self)
 
-    def receive(self, data):
+    def receive(self, data, link=0):
+        """``link`` 是資料的來源：0 是 USB；ESP32 另有 1 與 2 兩個須證明身分的來源。"""
         self._sync()
+        self._set_inputs()
+        size = self._library.lc_receive(
+            self._self, ctypes.c_uint8(link), data, ctypes.c_size_t(len(data)), self._out
+        )
+        return self._out.raw[:size]
+
+    def _set_inputs(self):
         for index, channel in enumerate(getattr(self, "channels", ())):
             if channel.direction is Direction.INPUT and channel.name in self.inputs:
                 value = self.inputs[channel.name]
@@ -200,8 +223,6 @@ class HostFirmware:
                     self._library.lc_count(self._self, index, ctypes.c_uint32(value))
                 else:
                     self._library.lc_input(self._self, index, ctypes.c_float(value))
-        size = self._library.lc_receive(self._self, data, ctypes.c_size_t(len(data)), self._out)
-        return self._out.raw[:size]
 
     @property
     def tripped(self):
@@ -296,7 +317,7 @@ def reference_of(board):
         controller=board.controller,
         conflict=conflict if board.name == "Arduino Uno" else lambda a, b: False,
     )
-    reference._welcome = lambda: Welcome(len(board.channels), board.name, "0.4.0").pack()
+    reference._welcome = lambda: Welcome(len(board.channels), board.name, VERSION).pack()
     return reference
 
 
@@ -507,7 +528,7 @@ def test_largest_controller(libraries, tmp_path):
     harness.output(harness.add(CONSTANT, {"value": 7}))
     code = generate_controller(*harness.build())
     (tmp_path / "controller.cpp").write_text(code.source, encoding="utf-8")
-    sources = ROOT / "tests/firmware/host.cpp", SKETCH / "firmware.cpp", tmp_path / "controller.cpp"
+    sources = [*CORE, tmp_path / "controller.cpp"]
     library = build(
         tmp_path / "host.so",
         *(shutil.which("g++") or shutil.which("clang++"), "-std=c++11", "-O1", ESP32),

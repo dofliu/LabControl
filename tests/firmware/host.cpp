@@ -2,7 +2,11 @@
 //
 // 腳位由記憶體模擬，並檢查操作的順序：沒有設定成輸出就寫入、重複設定或同一支腳位有兩種用途，
 // 都計入 violations。ARDUINO_AVR_UNO 等巨集決定使用 config.h 的哪一份清單。
+#include <string.h>
+
 #include "../../firmware/labcontrol/config.h"
+#include "../../firmware/labcontrol/lan_server.h"
+#include "../../firmware/labcontrol/lc_sha256.h"
 
 using namespace labcontrol;
 
@@ -16,14 +20,16 @@ class Host : public Board {
   const Channel *driving[256] = {};
   const Channel *counting[256] = {};  // 使用中的計數通道，兩支腳位都記錄
   uint32_t counts[MAX_CHANNELS] = {};
-  uint8_t sent[4096];
-  size_t length = 0;
   int violations = 0;
+#if LC_IDENTITY
+  uint8_t nonces = 0;  // 第幾個亂數；內容可以預測，和 Python 的參考實作使用相同的值
+  void random(uint8_t *data, uint8_t size) override {
+    nonces++;
+    for (uint8_t i = 0; i < size; i++) data[i] = nonces + i;
+  }
+#endif
 
   uint64_t microseconds() override { return now; }
-  void send(const uint8_t *data, uint8_t size) override {
-    while (size-- && length < sizeof sent) sent[length++] = *data++;
-  }
   void pinName(uint8_t pin, char *text) override {
     *text++ = 'P';
     if (pin >= 10) *text++ = '0' + pin / 10;
@@ -64,9 +70,25 @@ class Host : public Board {
   }
 };
 
+// 記錄送回這個來源的內容。
+class Wire : public Link {
+ public:
+  using Link::Link;
+  uint8_t sent[4096];
+  size_t length = 0;
+  void send(const uint8_t *data, uint8_t size) override {
+    while (size-- && length < sizeof sent) sent[length++] = *data++;
+  }
+};
+
 struct Instance {
   Host host;
   Firmware firmware{host, LC_INFO};
+  Wire wires[3] = {Wire(false), Wire(true), Wire(true)};  // USB 與兩個網路連線
+#if LC_IDENTITY
+  char key[80];
+  LanServer server{firmware};
+#endif
 };
 
 struct Memory : Storage {
@@ -125,12 +147,30 @@ int32_t lc_change(int32_t last, int32_t value, int32_t limit) {
   return counterChange(last, value, limit);
 }
 
-size_t lc_receive(Instance *instance, const uint8_t *data, size_t size, uint8_t *out) {
-  instance->host.length = 0;
-  while (size--) instance->firmware.receive(*data++);
-  for (size_t i = 0; i < instance->host.length; i++) out[i] = instance->host.sent[i];
-  return instance->host.length;
+size_t lc_receive(Instance *instance, uint8_t which, const uint8_t *data, size_t size,
+                  uint8_t *out) {
+  Wire &wire = instance->wires[which];
+  for (Wire &each : instance->wires) each.length = 0;
+  while (size--) instance->firmware.receive(wire, *data++);
+  for (Wire &each : instance->wires) instance->host.violations += &each != &wire && each.length;
+  for (size_t i = 0; i < wire.length; i++) out[i] = wire.sent[i];
+  return wire.length;
 }
+
+#if LC_IDENTITY
+bool lc_secure(Instance *instance, const char *key) {
+  strncpy(instance->key, key, sizeof instance->key - 1);
+  return instance->firmware.secure(instance->key);
+}
+bool lc_serve(Instance *instance, uint16_t port) {
+  return instance->server.poll(port);
+}
+void lc_hmac(const uint8_t *key, uint8_t size, const uint8_t *data, size_t length, uint8_t *out) {
+  Hmac hmac(key, size);
+  hmac.add(data, length);
+  hmac.finish(out);
+}
+#endif
 
 // 這個通道正在驅動腳位時傳回 true。
 bool lc_output(Instance *instance, uint8_t index, float *value) {

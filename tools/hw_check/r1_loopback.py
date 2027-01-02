@@ -2,6 +2,7 @@
 
     python tools/hw_check/r1_loopback.py --simulate      # 先用模擬裝置練習，不輸出到任何硬體
     python tools/hw_check/r1_loopback.py --port COM3     # 實機
+    python tools/hw_check/r1_loopback.py --address 192.168.1.50     # 經由無線網路
 
 程式逐步提示接線，經使用者確認才啟用輸出，並把結果存成 JSON。接線與判讀見
 ``docs/hw_tests/R1.md``。
@@ -23,6 +24,9 @@ from pathlib import Path
 from hw_common import (
     COMMAND_TIMEOUT,
     RESULTS,
+    SERIAL,
+    TCP,
+    UDP,
     WATCHDOG,
     Ask,
     Gate,
@@ -35,6 +39,7 @@ from hw_common import (
     finish,
     milliseconds,
     open_board,
+    open_network_board,
     run_program,
     run_to_end,
 )
@@ -372,7 +377,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="R1 板子自我迴路的測試")
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--port", help="控制板的連接埠，例如 COM3 或 /dev/ttyACM0")
+    where.add_argument("--address", help="經由網路連接時的位址，例如 192.168.1.50；金鑰另外詢問")
     where.add_argument("--simulate", action="store_true", help="使用模擬裝置，不輸出到任何硬體")
+    parser.add_argument("--udp", action="store_true", help="和 --address 一起使用，改用 UDP")
     parser.add_argument("--out", dest="output_channel", metavar="通道", help="數位輸出的通道")
     parser.add_argument("--in", dest="input_channel", metavar="通道", help="類比輸入的通道")
     parser.add_argument("--r1", help="輸出端的電阻，例如 4.7k；省略時詢問")
@@ -383,7 +390,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _test(args: argparse.Namespace, ask: Ask) -> int:
-    device = SimulatedLoop() if args.simulate else open_board(args.port)
+    if args.address is not None:
+        device = open_network_board(args.address, udp=args.udp)
+    else:
+        device = SimulatedLoop() if args.simulate else open_board(args.port)
     label = device.verification_label()
     print(f"\n裝置：{device.name}（{label}）")
     output, read = _channels(device, args)
@@ -430,6 +440,7 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
         started=started,
         path=args.output,
         folder=RESULTS,
+        driver=SERIAL if args.address is None else UDP if args.udp else TCP,
         wiring={
             "output": output.name,
             "output_pin": output.pin,
@@ -443,6 +454,8 @@ def _test(args: argparse.Namespace, ask: Ask) -> int:
 
 
 def _problem(args: argparse.Namespace) -> str | None:
+    if args.udp and args.address is None:
+        return "--udp 須和 --address 一起使用"
     if math.isfinite(args.seconds) and 0 < args.seconds <= 3600:
         return None
     return "--seconds 須大於 0，且不超過 3600"

@@ -49,10 +49,13 @@ ISR(INT1_vect, ISR_ALIASOF(INT0_vect));
 
 #endif
 
-class ArduinoBoard : public labcontrol::Board {
+class UsbLink : public labcontrol::Link {
  public:
   void send(const uint8_t *data, uint8_t size) override { Serial.write(data, size); }
+};
 
+class ArduinoBoard : public labcontrol::Board {
+ public:
   void prepareInput(const Channel &channel) override {
     if (channel.type == labcontrol::COUNTER_IN) return startCounting(channel);
     pinMode(channel.pin, INPUT);
@@ -200,6 +203,9 @@ class ArduinoBoard : public labcontrol::Board {
 #elif defined(ARDUINO_ARCH_ESP32)
 
   uint64_t microseconds() override { return esp_timer_get_time(); }
+
+  // 無線電開啟時才是真正的亂數；這裡只在收到無線連線的要求時使用。
+  void random(uint8_t *data, uint8_t size) override { esp_fill_random(data, size); }
 
   // 計數器到達上下限時歸零，因此在主迴圈持續累計；兩次之間不可超過約 16,000 個計數。
   void poll() {

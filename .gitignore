@@ -10,3 +10,5 @@ htmlcov/
 .pio/
 # 使用者以 labcontrol controller 產生的控制器程式
 firmware/labcontrol/controller.cpp
+# 無線網路的密碼與金鑰
+wireless_secrets.h
